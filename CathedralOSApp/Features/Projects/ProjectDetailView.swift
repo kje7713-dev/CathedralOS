@@ -789,7 +789,7 @@ struct ProjectDetailView: View {
             } label: {
                 HStack(spacing: CathedralTheme.Spacing.sm) {
                     Image(systemName: "book.closed.fill")
-                    Text("EXPORT EPUB")
+                    Text("eReader Version Management")
                         .tracking(1.2)
                     Image(systemName: "arrow.up.right")
                         .imageScale(.small)
