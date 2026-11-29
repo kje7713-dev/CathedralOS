@@ -717,9 +717,6 @@ struct ProjectDetailView: View {
     @ViewBuilder
     private var readSections: some View {
         readStepButton("READ eREADER", icon: "book.closed", step: .ereader)
-        if expandedReadStep == .ereader {
-            epubExportSection
-        }
 
         readStepButton("READ BY SECTION", icon: "list.number", step: .bySection)
         if expandedReadStep == .bySection {
@@ -729,11 +726,19 @@ struct ProjectDetailView: View {
 
     private func readStepButton(_ title: String, icon: String, step: ReadStep) -> some View {
         Button {
-            withAnimation(.easeInOut(duration: 0.2)) {
-                expandedReadStep = expandedReadStep == step ? nil : step
+            if step == .ereader {
+                showKindleExport = true
+            } else {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    expandedReadStep = expandedReadStep == step ? nil : step
+                }
             }
         } label: {
-            collapseStepBlock(icon: icon, title: title, isExpanded: expandedReadStep == step)
+            collapseStepBlock(
+                icon: icon,
+                title: title,
+                isExpanded: step == .bySection && expandedReadStep == step
+            )
         }
         .buttonStyle(.plain)
         .listRowInsets(EdgeInsets(
@@ -780,40 +785,6 @@ struct ProjectDetailView: View {
     private func selectRecipe(_ pack: PromptPack) {
         RecipeSelectionService().setSelectedRecipe(id: pack.id, for: project)
         recipeSelectionRevision += 1
-    }
-
-    private var epubExportSection: some View {
-        Section {
-            Button {
-                showKindleExport = true
-            } label: {
-                HStack(spacing: CathedralTheme.Spacing.sm) {
-                    Image(systemName: "book.closed.fill")
-                    Text("eReader Version Management")
-                        .tracking(1.2)
-                    Image(systemName: "arrow.up.right")
-                        .imageScale(.small)
-                }
-                .font(CathedralTheme.Typography.label(12, weight: .bold))
-                .frame(maxWidth: .infinity)
-                .frame(height: 48)
-                .foregroundStyle(CathedralTheme.Colors.background)
-                .background(CathedralTheme.Colors.primaryText)
-                .clipShape(RoundedRectangle(cornerRadius: CathedralTheme.Radius.md))
-            }
-            .buttonStyle(.plain)
-            .listRowBackground(CathedralTheme.Colors.background)
-            .listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(
-                top: CathedralTheme.Spacing.sm,
-                leading: CathedralTheme.Spacing.base,
-                bottom: CathedralTheme.Spacing.sm,
-                trailing: CathedralTheme.Spacing.base
-            ))
-        } header: {
-            CathedralSectionHeader("Finish")
-                .listRowInsets(EdgeInsets(top: 0, leading: CathedralTheme.Spacing.base, bottom: 0, trailing: CathedralTheme.Spacing.base))
-        }
     }
 
     private var outlineSections: [OutlineSection] {
