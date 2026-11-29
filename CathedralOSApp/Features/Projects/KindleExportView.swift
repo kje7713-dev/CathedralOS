@@ -101,6 +101,11 @@ enum JobState {
 
 }
 
+private enum EReaderSection: String {
+    case versions
+    case create
+}
+
 // MARK: - KindleExportView
 
 struct KindleExportView: View {
@@ -171,6 +176,7 @@ struct KindleExportView: View {
     @State private var previousExports: [KindleExportHistoryItem] = []
     @State private var isLoadingPreviousExports = false
     @State private var previousExportsError: String?
+    @State private var expandedEReaderSection: EReaderSection?
 
     // Service (created lazily; uses default BackendClient)
     @State private var service: KindleExportService?
@@ -224,15 +230,25 @@ struct KindleExportView: View {
     var body: some View {
         NavigationStack {
             Form {
-                bookMetadataSection
-                coverImageSection
-                sectionPreviewSection
-                bookPartsSection
-                optionalMetadataSection
-                previousExportsSection
-                statusSection
+                eReaderSectionButton(
+                    "EReader Versions",
+                    icon: "books.vertical",
+                    section: .versions
+                )
+                if expandedEReaderSection == .versions {
+                    previousExportsSection
                 }
-            .navigationTitle("Export to eReader")
+
+                eReaderSectionButton(
+                    "Create New Version",
+                    icon: "plus.circle",
+                    section: .create
+                )
+                if expandedEReaderSection == .create {
+                    createVersionSections
+                }
+            }
+            .navigationTitle("Read eReader")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 exportToolbar
@@ -325,6 +341,61 @@ struct KindleExportView: View {
     }
 
     // MARK: - Sections
+
+    @ViewBuilder
+    private var createVersionSections: some View {
+        bookMetadataSection
+        coverImageSection
+        sectionPreviewSection
+        bookPartsSection
+        optionalMetadataSection
+        statusSection
+    }
+
+    private func eReaderSectionButton(
+        _ title: String,
+        icon: String,
+        section: EReaderSection
+    ) -> some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                expandedEReaderSection = expandedEReaderSection == section ? nil : section
+            }
+        } label: {
+            HStack(spacing: CathedralTheme.Spacing.md) {
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .semibold))
+                    .frame(width: 24)
+                    .foregroundStyle(CathedralTheme.Colors.primaryText)
+                Text(title)
+                    .font(CathedralTheme.Typography.headline(16, weight: .bold))
+                    .tracking(0.5)
+                    .foregroundStyle(CathedralTheme.Colors.primaryText)
+                Spacer(minLength: CathedralTheme.Spacing.sm)
+                Image(systemName: expandedEReaderSection == section ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(CathedralTheme.Colors.primaryText)
+            }
+            .padding(.horizontal, CathedralTheme.Spacing.base)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 64)
+            .background(CathedralTheme.Colors.surface)
+            .overlay(
+                RoundedRectangle(cornerRadius: CathedralTheme.Radius.md)
+                    .stroke(CathedralTheme.Colors.border, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: CathedralTheme.Radius.md))
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(
+            top: CathedralTheme.Spacing.xs,
+            leading: CathedralTheme.Spacing.base,
+            bottom: CathedralTheme.Spacing.xs,
+            trailing: CathedralTheme.Spacing.base
+        ))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
 
     private var bookMetadataSection: some View {
         Section("Book") {
