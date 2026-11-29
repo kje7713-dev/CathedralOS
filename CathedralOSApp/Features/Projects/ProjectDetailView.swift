@@ -76,6 +76,16 @@ private enum StoryStep: String {
     case people
 }
 
+private enum WriteStep: String {
+    case all
+    case bySection
+}
+
+private enum ReadStep: String {
+    case ereader
+    case bySection
+}
+
 /// Shared completion behavior for both ProjectDetailView resume paths. Keeping
 /// the canonical-project rebind in one seam prevents the polling-resume and
 /// already-running-resume callbacks from drifting apart.
@@ -148,6 +158,8 @@ struct ProjectDetailView: View {
     @State private var isDeletingAllOutputs = false
     @State private var expandedBuildStep: BuildStep?
     @State private var expandedStoryStep: StoryStep?
+    @State private var expandedWriteStep: WriteStep?
+    @State private var expandedReadStep: ReadStep?
     @State private var recipeSelectionRevision = 0
 
     @AppStorage("cathedralos.storyEditorMode") private var storyEditorModeRaw = StoryEditorMode.story.rawValue
@@ -292,10 +304,9 @@ struct ProjectDetailView: View {
                     case .outline:
                         buildSections
                     case .output:
-                        generationsSection
-                        epubExportSection
+                        readSections
                     case .compile:
-                        compileGenerateCTA
+                        writeSections
                     }
                 }
             }
@@ -539,7 +550,7 @@ struct ProjectDetailView: View {
                 expandedStoryStep = expandedStoryStep == step ? nil : step
             }
         } label: {
-            buildStepBlock(icon: icon, title: title, isExpanded: expandedStoryStep == step)
+            collapseStepBlock(icon: icon, title: title, isExpanded: expandedStoryStep == step)
         }
         .buttonStyle(.plain)
         .listRowInsets(EdgeInsets(
@@ -592,7 +603,7 @@ struct ProjectDetailView: View {
                 expandedBuildStep = expandedBuildStep == step ? nil : step
             }
         } label: {
-            buildStepBlock(icon: icon, title: title, isExpanded: expandedBuildStep == step)
+            collapseStepBlock(icon: icon, title: title, isExpanded: expandedBuildStep == step)
         }
         .buttonStyle(.plain)
         .listRowInsets(EdgeInsets(
@@ -610,7 +621,7 @@ struct ProjectDetailView: View {
             Button {
                 showAddPromptPack = true
             } label: {
-                buildStepBlock(
+                collapseStepBlock(
                     icon: "plus",
                     title: project.promptPacks.isEmpty ? "ADD A RECIPE" : "ADD ANOTHER RECIPE",
                     isExpanded: false
@@ -641,7 +652,101 @@ struct ProjectDetailView: View {
         .listRowSeparator(.hidden)
     }
 
-    private func buildStepBlock(icon: String, title: String, isExpanded: Bool) -> some View {
+    @ViewBuilder
+    private var writeSections: some View {
+        writeStepButton("WRITE ALL", icon: "play.fill", step: .all)
+        if expandedWriteStep == .all {
+            compileGenerateCTA
+        }
+
+        writeStepButton("WRITE BY SECTION", icon: "list.number", step: .bySection)
+        if expandedWriteStep == .bySection {
+            writeBySectionContent
+        }
+    }
+
+    private func writeStepButton(_ title: String, icon: String, step: WriteStep) -> some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                expandedWriteStep = expandedWriteStep == step ? nil : step
+            }
+        } label: {
+            collapseStepBlock(icon: icon, title: title, isExpanded: expandedWriteStep == step)
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(
+            top: CathedralTheme.Spacing.xs,
+            leading: CathedralTheme.Spacing.base,
+            bottom: CathedralTheme.Spacing.xs,
+            trailing: CathedralTheme.Spacing.base
+        ))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+
+    private var writeBySectionContent: some View {
+        VStack(alignment: .leading, spacing: CathedralTheme.Spacing.md) {
+            if project.promptPacks.isEmpty {
+                VStack(alignment: .leading, spacing: CathedralTheme.Spacing.md) {
+                    HStack(spacing: CathedralTheme.Spacing.sm) {
+                        Image(systemName: "info.circle")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(CathedralTheme.Colors.secondaryText)
+                        Text("Add a recipe to enable generation.")
+                            .font(CathedralTheme.Typography.caption())
+                            .foregroundStyle(CathedralTheme.Colors.secondaryText)
+                    }
+                    CathedralPrimaryButton(
+                        "Create first recipe",
+                        systemImage: "plus.circle"
+                    ) {
+                        showAddPromptPack = true
+                    }
+                }
+            } else {
+                sectionsToRunSection(showAllAction: false, showIndividualSections: true)
+            }
+        }
+        .padding(.horizontal, CathedralTheme.Spacing.base)
+        .padding(.vertical, CathedralTheme.Spacing.sm)
+        .listRowInsets(EdgeInsets())
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+
+    @ViewBuilder
+    private var readSections: some View {
+        readStepButton("READ eREADER", icon: "book.closed", step: .ereader)
+        if expandedReadStep == .ereader {
+            epubExportSection
+        }
+
+        readStepButton("READ BY SECTION", icon: "list.number", step: .bySection)
+        if expandedReadStep == .bySection {
+            generationsSection
+        }
+    }
+
+    private func readStepButton(_ title: String, icon: String, step: ReadStep) -> some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                expandedReadStep = expandedReadStep == step ? nil : step
+            }
+        } label: {
+            collapseStepBlock(icon: icon, title: title, isExpanded: expandedReadStep == step)
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(
+            top: CathedralTheme.Spacing.xs,
+            leading: CathedralTheme.Spacing.base,
+            bottom: CathedralTheme.Spacing.xs,
+            trailing: CathedralTheme.Spacing.base
+        ))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+
+    private func collapseStepBlock(icon: String, title: String, isExpanded: Bool) -> some View {
         HStack(spacing: CathedralTheme.Spacing.md) {
             Image(systemName: icon)
                 .font(.system(size: 18, weight: .semibold))
@@ -1458,7 +1563,7 @@ struct ProjectDetailView: View {
                     // Model selection belongs to the existing generation
                     // confirmation sheet. POV is canonical per outline section
                     // and is surfaced in each section row below.
-                    sectionsToRunSection
+                    sectionsToRunSection(showAllAction: true, showIndividualSections: false)
 
                     if let errorMessage = generationError {
                         errorBanner(errorMessage)
@@ -1605,7 +1710,7 @@ struct ProjectDetailView: View {
         return trimmed
     }
 
-    private var sectionsToRunSection: some View {
+    private func sectionsToRunSection(showAllAction: Bool, showIndividualSections: Bool) -> some View {
         VStack(alignment: .leading, spacing: CathedralTheme.Spacing.md) {
             if outlineSections.isEmpty {
                 Text("Add sections in Outline before writing the novel.")
@@ -1615,6 +1720,7 @@ struct ProjectDetailView: View {
                     storyEditorModeRaw = StoryEditorMode.build.rawValue
                 }
             } else {
+                if showAllAction {
                 if let resumableRun = projectRunStatus, resumableRun.isResumable {
                     Button {
                         Task { await resumeRun(resumableRun) }
@@ -1699,55 +1805,58 @@ struct ProjectDetailView: View {
                     .accessibilityLabel("Write all sections")
                     .accessibilityHint("Opens generation confirmation for all sections starting with the first section")
                 }
+                }
 
-                Text("INDIVIDUAL SECTIONS")
-                    .font(CathedralTheme.Typography.label(10, weight: .semibold))
-                    .tracking(1.5)
-                    .foregroundStyle(CathedralTheme.Colors.secondaryText)
-                    .padding(.top, CathedralTheme.Spacing.xs)
+                if showIndividualSections {
+                    Text("INDIVIDUAL SECTIONS")
+                        .font(CathedralTheme.Typography.label(10, weight: .semibold))
+                        .tracking(1.5)
+                        .foregroundStyle(CathedralTheme.Colors.secondaryText)
+                        .padding(.top, CathedralTheme.Spacing.xs)
 
-                ForEach(outlineSections.sorted(by: { $0.position < $1.position })) { section in
-                    CathedralObjectSurface {
-                        VStack(alignment: .leading, spacing: CathedralTheme.Spacing.sm) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(sectionLabel(section))
-                                    .font(CathedralTheme.Typography.headline(16, weight: .semibold))
-                                    .foregroundStyle(CathedralTheme.Colors.primaryText)
-                                    .lineLimit(2)
-                                Text(sectionSettingsLabel(section))
-                                    .font(CathedralTheme.Typography.caption())
-                                    .foregroundStyle(CathedralTheme.Colors.secondaryText)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                            HStack(spacing: CathedralTheme.Spacing.sm) {
-                                Button {
-                                    launchOutlineGeneration(sectionID: section.id, scope: "single")
-                                } label: {
-                                    Label("Write", systemImage: "play.fill")
-                                        .font(CathedralTheme.Typography.caption(12, weight: .semibold))
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 40)
-                                        .foregroundStyle(CathedralTheme.Colors.background)
-                                        .background(CathedralTheme.Colors.primaryText)
-                                        .clipShape(RoundedRectangle(cornerRadius: CathedralTheme.Radius.sm))
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Write \(sectionLabel(section))")
-
-                                Button {
-                                    storyEditorModeRaw = StoryEditorMode.build.rawValue
-                                } label: {
-                                    Label("Edit", systemImage: "pencil")
-                                        .font(CathedralTheme.Typography.caption(12, weight: .semibold))
-                                        .frame(height: 40)
-                                        .padding(.horizontal, CathedralTheme.Spacing.md)
+                    ForEach(outlineSections.sorted(by: { $0.position < $1.position })) { section in
+                        CathedralObjectSurface {
+                            VStack(alignment: .leading, spacing: CathedralTheme.Spacing.sm) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(sectionLabel(section))
+                                        .font(CathedralTheme.Typography.headline(16, weight: .semibold))
                                         .foregroundStyle(CathedralTheme.Colors.primaryText)
-                                        .background(CathedralTheme.Colors.surfaceRaised)
-                                        .clipShape(RoundedRectangle(cornerRadius: CathedralTheme.Radius.sm))
+                                        .lineLimit(2)
+                                    Text(sectionSettingsLabel(section))
+                                        .font(CathedralTheme.Typography.caption())
+                                        .foregroundStyle(CathedralTheme.Colors.secondaryText)
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Edit \(sectionLabel(section)) in Outline")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                                HStack(spacing: CathedralTheme.Spacing.sm) {
+                                    Button {
+                                        launchOutlineGeneration(sectionID: section.id, scope: "single")
+                                    } label: {
+                                        Label("Write", systemImage: "play.fill")
+                                            .font(CathedralTheme.Typography.caption(12, weight: .semibold))
+                                            .frame(maxWidth: .infinity)
+                                            .frame(height: 40)
+                                            .foregroundStyle(CathedralTheme.Colors.background)
+                                            .background(CathedralTheme.Colors.primaryText)
+                                            .clipShape(RoundedRectangle(cornerRadius: CathedralTheme.Radius.sm))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Write \(sectionLabel(section))")
+
+                                    Button {
+                                        storyEditorModeRaw = StoryEditorMode.build.rawValue
+                                    } label: {
+                                        Label("Edit", systemImage: "pencil")
+                                            .font(CathedralTheme.Typography.caption(12, weight: .semibold))
+                                            .frame(height: 40)
+                                            .padding(.horizontal, CathedralTheme.Spacing.md)
+                                            .foregroundStyle(CathedralTheme.Colors.primaryText)
+                                            .background(CathedralTheme.Colors.surfaceRaised)
+                                            .clipShape(RoundedRectangle(cornerRadius: CathedralTheme.Radius.sm))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Edit \(sectionLabel(section)) in Outline")
+                                }
                             }
                         }
                     }
