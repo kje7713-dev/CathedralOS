@@ -199,6 +199,11 @@ final class KindleExportDownloader {
 /// are intentionally non-fatal: the local cache keeps the reader usable offline.
 @MainActor
 final class EPUBReadingProgressStore {
+    private struct CloudLocator {
+        let locator: Locator
+        let updatedAt: Date?
+    }
+
     private let backend: (any BackendClient)?
     private let session: URLSession
     private let sessionProvider: any SupabaseSessionProvider
@@ -223,22 +228,32 @@ final class EPUBReadingProgressStore {
     }
 
     func loadLocator(publicationKey: String) async -> Locator? {
-        if let local = localLocator(publicationKey: publicationKey) {
-            // Cloud is authoritative when available, but local data gives us
-            // an immediate offline fallback if the request cannot be made.
-            if let cloud = try? await fetchCloudLocator(publicationKey: publicationKey) {
-                saveLocal(cloud, publicationKey: publicationKey)
-                return cloud
+        let local = localLocator(publicationKey: publicationKey)
+        let localUpdatedAt = localUpdateDate(publicationKey: publicationKey)
+
+        do {
+            guard let cloud = try await fetchCloudLocator(publicationKey: publicationKey) else {
+                return local
             }
+
+            // A speech checkpoint is written locally before its debounced cloud
+            // upload completes. Never replace that newer checkpoint with stale
+            // cloud state when the reader is reopened quickly.
+            let cloudIsNewer = local == nil
+                || localUpdatedAt == nil
+                || cloud.updatedAt == nil
+                || cloud.updatedAt! > localUpdatedAt!
+            guard cloudIsNewer else { return local }
+            saveLocal(cloud.locator, publicationKey: publicationKey, updatedAt: cloud.updatedAt ?? Date())
+            return cloud.locator
+        } catch {
+            // The local checkpoint remains the offline/reconnect fallback.
             return local
         }
-        guard let cloud = try? await fetchCloudLocator(publicationKey: publicationKey) else { return nil }
-        saveLocal(cloud, publicationKey: publicationKey)
-        return cloud
     }
 
     func save(_ locator: Locator, publicationKey: String) {
-        saveLocal(locator, publicationKey: publicationKey)
+        saveLocal(locator, publicationKey: publicationKey, updatedAt: Date())
         latestUpload = (locator, publicationKey)
         pendingUpload?.cancel()
         pendingUpload = Task { [weak self] in
@@ -252,9 +267,10 @@ final class EPUBReadingProgressStore {
     func flush() {
         pendingUpload?.cancel()
         guard let latestUpload else { return }
+        let upload = latestUpload
         pendingUpload = Task { [weak self] in
             guard let self else { return }
-            try? await self.upsertCloud(latestUpload.0, publicationKey: latestUpload.1)
+            try? await self.upsertCloud(upload.0, publicationKey: upload.1)
         }
     }
 
@@ -263,22 +279,31 @@ final class EPUBReadingProgressStore {
         return localPrefix + userKey + "." + publicationKey
     }
 
+    private func localUpdatedAtKey(_ publicationKey: String) -> String {
+        localKey(publicationKey) + ".updatedAt"
+    }
+
     private func localLocator(publicationKey: String) -> Locator? {
         guard let data = defaults.data(forKey: localKey(publicationKey)) else { return nil }
         return try? Locator(jsonData: data)
     }
 
-    private func saveLocal(_ locator: Locator, publicationKey: String) {
-        guard let data = try? locator.jsonData() else { return }
-        defaults.set(data, forKey: localKey(publicationKey))
+    private func localUpdateDate(publicationKey: String) -> Date? {
+        defaults.object(forKey: localUpdatedAtKey(publicationKey)) as? Date
     }
 
-    private func fetchCloudLocator(publicationKey: String) async throws -> Locator? {
+    private func saveLocal(_ locator: Locator, publicationKey: String, updatedAt: Date) {
+        guard let data = try? locator.jsonData() else { return }
+        defaults.set(data, forKey: localKey(publicationKey))
+        defaults.set(updatedAt, forKey: localUpdatedAtKey(publicationKey))
+    }
+
+    private func fetchCloudLocator(publicationKey: String) async throws -> CloudLocator? {
         let (client, token, _) = try await authenticatedClientAndToken()
         var components = URLComponents(url: restURL(client: client), resolvingAgainstBaseURL: false)
         components?.queryItems = [
             URLQueryItem(name: "publication_key", value: "eq.\(publicationKey)"),
-            URLQueryItem(name: "select", value: "publication_key,locator_json"),
+            URLQueryItem(name: "select", value: "publication_key,locator_json,updated_at"),
             URLQueryItem(name: "limit", value: "1")
         ]
         guard let url = components?.url else { throw BackendClientError.networkError(URLError(.badURL)) }
@@ -290,7 +315,10 @@ final class EPUBReadingProgressStore {
               let locatorObject = records.first?["locator_json"],
               let locatorData = try? JSONSerialization.data(withJSONObject: locatorObject),
               let locator = try? Locator(jsonData: locatorData) else { return nil }
-        return locator
+        let updatedAt = (records.first?["updated_at"] as? String).flatMap {
+            ISO8601DateFormatter().date(from: $0)
+        }
+        return CloudLocator(locator: locator, updatedAt: updatedAt)
     }
 
     private func upsertCloud(_ locator: Locator, publicationKey: String) async throws {

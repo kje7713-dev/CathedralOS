@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import MediaPlayer
 import UIKit
 import ReadiumNavigator
 import ReadiumShared
@@ -58,7 +59,7 @@ struct KindleExportReaderView: View {
 
     var body: some View {
         NavigationStack {
-            ReadiumEPUBView(fileURL: fileURL, speech: speech, publicationKey: publicationKey) { message in
+            ReadiumEPUBView(fileURL: fileURL, bookTitle: bookTitle, speech: speech, publicationKey: publicationKey) { message in
                 loadError = message
             }
             .ignoresSafeArea()
@@ -139,34 +140,59 @@ struct KindleExportReaderView: View {
 
 private struct ReadiumEPUBView: UIViewControllerRepresentable {
     let fileURL: URL
+    let bookTitle: String
     let speech: EPUBSpeechModel
     let publicationKey: String?
     let onError: @MainActor (String) -> Void
 
     func makeUIViewController(context: Context) -> ReadiumEPUBViewController {
-        ReadiumEPUBViewController(fileURL: fileURL, speech: speech, publicationKey: publicationKey, onError: onError)
+        ReadiumEPUBViewController(fileURL: fileURL, bookTitle: bookTitle, speech: speech, publicationKey: publicationKey, onError: onError)
     }
 
     func updateUIViewController(_ viewController: ReadiumEPUBViewController, context: Context) {}
 }
 
+/// Gives Apple's on-device speech voices a calmer audiobook-style delivery.
+/// Readium exposes this hook so we can tune AVSpeechUtterance without replacing
+/// the engine or adding a billable voice provider.
+@MainActor
+private final class AppleNarrationUtteranceDelegate: NSObject, AVTTSEngineDelegate {
+    private let rate: Float
+
+    init(rate: Float = AVSpeechUtteranceDefaultSpeechRate * 0.92) {
+        self.rate = rate
+        super.init()
+    }
+
+    func avTTSEngine(_ engine: AVTTSEngine, didCreateUtterance utterance: AVSpeechUtterance) {
+        utterance.rate = rate
+        utterance.pitchMultiplier = 1.0
+        utterance.preUtteranceDelay = 0.04
+        utterance.postUtteranceDelay = 0.08
+    }
+}
+
 @MainActor
 private final class ReadiumEPUBViewController: UIViewController {
     private let fileURL: URL
+    private let bookTitle: String
     private let speech: EPUBSpeechModel
     private let publicationKey: String?
     private let progressStore = EPUBReadingProgressStore()
     private let onError: @MainActor (String) -> Void
     private var navigator: EPUBNavigatorViewController?
     private var speechSynthesizer: PublicationSpeechSynthesizer?
+    private var narrationUtteranceDelegate: AppleNarrationUtteranceDelegate?
     private var loadTask: Task<Void, Never>?
     private var interruptionObserver: NSObjectProtocol?
     private var lifecycleObservers: [NSObjectProtocol] = []
+    private var remoteCommandTokens: [(MPRemoteCommand, Any)] = []
     private var wasPlayingBeforeInterruption = false
     private var wasPlayingBeforeBackground = false
 
-    init(fileURL: URL, speech: EPUBSpeechModel, publicationKey: String?, onError: @escaping @MainActor (String) -> Void) {
+    init(fileURL: URL, bookTitle: String, speech: EPUBSpeechModel, publicationKey: String?, onError: @escaping @MainActor (String) -> Void) {
         self.fileURL = fileURL
+        self.bookTitle = bookTitle
         self.speech = speech
         self.publicationKey = publicationKey
         self.onError = onError
@@ -192,6 +218,7 @@ private final class ReadiumEPUBViewController: UIViewController {
                 }
             }
         }
+        configureRemoteCommands()
     }
 
     @available(*, unavailable)
@@ -212,11 +239,54 @@ private final class ReadiumEPUBViewController: UIViewController {
             NotificationCenter.default.removeObserver(interruptionObserver)
         }
         lifecycleObservers.forEach(NotificationCenter.default.removeObserver)
+        remoteCommandTokens.forEach { $0.0.removeTarget($0.1) }
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         progressStore.flush()
+    }
+
+    private func configureRemoteCommands() {
+        let commandCenter = MPRemoteCommandCenter.shared()
+        commandCenter.playCommand.isEnabled = true
+        commandCenter.pauseCommand.isEnabled = true
+        commandCenter.stopCommand.isEnabled = true
+        remoteCommandTokens = [
+            (commandCenter.playCommand, commandCenter.playCommand.addTarget { [weak self] _ in
+                guard let self else { return .commandFailed }
+                Task { @MainActor [weak self] in
+                    if self?.speech.state == .paused { self?.toggleSpeech() }
+                }
+                return .success
+            }),
+            (commandCenter.pauseCommand, commandCenter.pauseCommand.addTarget { [weak self] _ in
+                guard let self else { return .commandFailed }
+                Task { @MainActor [weak self] in
+                    if self?.speech.state == .playing { self?.toggleSpeech() }
+                }
+                return .success
+            }),
+            (commandCenter.stopCommand, commandCenter.stopCommand.addTarget { [weak self] _ in
+                guard let self else { return .commandFailed }
+                Task { @MainActor [weak self] in
+                    self?.stopSpeech()
+                }
+                return .success
+            }),
+        ]
+    }
+
+    private func updateNowPlaying(isPlaying: Bool) {
+        var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+        info[MPMediaItemPropertyTitle] = bookTitle
+        info[MPMediaItemPropertyArtist] = "StoryDonkey"
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func clearNowPlaying() {
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
     func toggleSpeech() {
@@ -242,6 +312,7 @@ private final class ReadiumEPUBViewController: UIViewController {
         wasPlayingBeforeBackground = false
         speechSynthesizer?.stop()
         deactivateAudioSession()
+        clearNowPlaying()
         speech.state = .ready
     }
 
@@ -253,6 +324,7 @@ private final class ReadiumEPUBViewController: UIViewController {
             // handling keep narration alive when the device is locked.
             try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
             try session.setActive(true)
+            UIApplication.shared.beginReceivingRemoteControlEvents()
             return true
         } catch {
             onError("Narration could not access audio playback.")
@@ -376,6 +448,7 @@ private final class ReadiumEPUBViewController: UIViewController {
             navigator.didMove(toParent: self)
             self.navigator = navigator
 
+            let narrationUtteranceDelegate = AppleNarrationUtteranceDelegate()
             if let synthesizer = PublicationSpeechSynthesizer(
                 publication: publication,
                 audioSessionConfig: .init(
@@ -383,9 +456,11 @@ private final class ReadiumEPUBViewController: UIViewController {
                     mode: .spokenAudio,
                     options: [.duckOthers]
                 ),
+                engineFactory: { AVTTSEngine(delegate: narrationUtteranceDelegate) },
                 delegate: self
             ) {
                 speechSynthesizer = synthesizer
+                self.narrationUtteranceDelegate = narrationUtteranceDelegate
                 let preferredLanguage = (Locale.current.languageCode ?? "en").lowercased()
                 let voices = synthesizer.availableVoices
                     .filter { $0.language.code.bcp47.lowercased().hasPrefix(preferredLanguage) }
@@ -395,7 +470,7 @@ private final class ReadiumEPUBViewController: UIViewController {
                    voices.contains(where: { $0.identifier == saved }) {
                     speech.selectedVoiceIdentifier = saved
                     synthesizer.config.voiceIdentifier = saved
-                } else if let preferred = voices.first {
+                } else if let preferred = voices.first(where: { $0.qualityRank >= 4 }) ?? voices.first {
                     speech.selectedVoiceIdentifier = preferred.identifier
                     synthesizer.config.voiceIdentifier = preferred.identifier
                 }
@@ -443,12 +518,22 @@ extension ReadiumEPUBViewController: EPUBNavigatorDelegate, PublicationSpeechSyn
         switch state {
         case .stopped:
             wasPlayingBeforeBackground = false
+            updateNowPlaying(isPlaying: false)
             speech.state = .ready
-        case .paused:
+        case let .paused(utterance):
+            saveSpeechLocator(utterance.locator)
+            updateNowPlaying(isPlaying: false)
             speech.state = .paused
-        case .playing:
+        case let .playing(utterance, range):
+            saveSpeechLocator(range ?? utterance.locator)
+            updateNowPlaying(isPlaying: true)
             speech.state = .playing
         }
+    }
+
+    private func saveSpeechLocator(_ locator: Locator) {
+        guard let publicationKey else { return }
+        progressStore.save(locator, publicationKey: publicationKey)
     }
 
     func publicationSpeechSynthesizer(
