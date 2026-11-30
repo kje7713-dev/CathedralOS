@@ -1,0 +1,220 @@
+//
+//  KokoroTTSEngine.swift
+//  JustR
+//
+//  CoreML-only Kokoro TTS backend.
+//
+//  - Provisioning: downloads the asset snapshot from S3, sha256-verifies, caches
+//    under Documents/KokoroTTSModel/ (manifest paths place files at Models/kokoro/…).
+//  - Inference: text → CoreML G2P → vocab tokens → voice embedding slices →
+//    vendored KokoroAne 7-stage CoreML pipeline → [Float] @ 24 kHz.
+//
+//  Assets: https://justr-kokoro-tts.s3.us-east-1.amazonaws.com/kokoro/v1/
+//
+
+import Foundation
+import CryptoKit
+
+/// Returns 24 kHz mono float samples, matching `JRAudioPlayer.loadAudio(samples:sampleRate:)`.
+protocol KokoroTTSSynthesizing: Sendable {
+    func provision(offlineOnly: Bool, progress: @Sendable @escaping (Double) -> Void) async throws
+    func warmUp() async throws
+    func synthesize(text: String, voice: String, speed: Float) async throws -> [Float]
+    func removeAssets() async throws
+}
+
+enum KokoroTTSError: LocalizedError {
+    case notProvisioned
+    case checksumMismatch(path: String)
+    case badManifest
+
+    var errorDescription: String? {
+        switch self {
+        case .notProvisioned:
+            return "Voice models aren't downloaded yet."
+        case .checksumMismatch(let path):
+            return "A downloaded voice file was corrupted (\(path)). Please try again."
+        case .badManifest:
+            return "Could not read the voice model manifest."
+        }
+    }
+}
+
+actor KokoroTTSEngine: KokoroTTSSynthesizing {
+
+    private let baseURL: URL
+    private let cacheDirectory: URL
+    private let store: KokoroAneModelStore
+    private let g2p: G2PModel
+    private var didWarmUp = false
+
+    init(baseURL: URL, cacheDirectory: URL) {
+        self.baseURL = baseURL
+        self.cacheDirectory = cacheDirectory
+        // Flat asset directory the provisioned snapshot unpacks into.
+        let modelsDir = cacheDirectory
+            .appendingPathComponent("Models")
+            .appendingPathComponent("kokoro")
+        // The Simulator lacks the ANE/MPSGraph backend, so the default per-stage
+        // compute units (which use `.all`/GPU) throw "MpsGraph backend ... incompatible OS".
+        // Force CPU-only there so synthesis is testable in the Simulator; real devices
+        // use the optimal Neural-Engine config.
+        #if targetEnvironment(simulator)
+        self.store = KokoroAneModelStore(directory: modelsDir, computeUnits: .cpuOnly, variant: .english)
+        #else
+        self.store = KokoroAneModelStore(directory: modelsDir, computeUnits: .default, variant: .english)
+        #endif
+        self.g2p = G2PModel(modelsDirectory: modelsDir)
+    }
+
+    private var localManifestURL: URL {
+        cacheDirectory.appendingPathComponent("manifest.json")
+    }
+
+    // MARK: - KokoroTTSSynthesizing
+
+    func warmUp() async throws {
+        guard !didWarmUp else { return }
+        try await store.loadIfNeeded()       // loads 7 CoreML models + vocab + default voice
+        try await g2p.ensureModelsAvailable()
+        didWarmUp = true
+    }
+
+    /// English-only KokoroAne. The US/GB accent is determined by the voice id
+    /// prefix (`a*` = American, `b*` = British), so no language argument is needed.
+    func synthesize(text: String, voice: String, speed: Float) async throws -> [Float] {
+        try await warmUp()
+
+        let vocab = try await store.vocabulary()
+        let phonemes = try await phonemize(text)
+        let inputIds = try vocab.encode(phonemes)
+
+        let pack = try await store.voicePack(voice)
+        let (styleS, styleTimbre) = pack.slice(for: inputIds.count)
+
+        let result = try await KokoroAneSynthesizer.synthesize(
+            inputIds: inputIds,
+            styleS: styleS,
+            styleTimbre: styleTimbre,
+            speed: speed,
+            store: store
+        )
+        return result.samples
+    }
+
+    func removeAssets() async throws {
+        await store.cleanup()
+        didWarmUp = false
+        try? FileManager.default.removeItem(at: cacheDirectory)
+    }
+
+    // MARK: - G2P
+
+    /// Phonemize text word-by-word via the CoreML G2P model and join to an IPA string.
+    private func phonemize(_ text: String) async throws -> String {
+        let words = text
+            .split(whereSeparator: { $0 == " " || $0.isNewline || $0 == "\t" })
+            .map(String.init)
+        var parts: [String] = []
+        parts.reserveCapacity(words.count)
+        for word in words {
+            if let phs = try await g2p.phonemize(word: word) {
+                parts.append(phs.joined())
+            }
+        }
+        return parts.joined(separator: " ")
+    }
+
+    // MARK: - Provisioning (S3 → cache, sha256-verified)
+
+    func provision(offlineOnly: Bool, progress: @Sendable @escaping (Double) -> Void) async throws {
+        let manifest = try await loadManifest(offlineOnly: offlineOnly)
+        let total = max(manifest.files.reduce(0) { $0 + $1.bytes }, 1)
+        var done = 0
+
+        for file in manifest.files {
+            let dest = cacheDirectory.appendingPathComponent(file.path)
+
+            if fileMatches(dest, sha256: file.sha256) {
+                done += file.bytes
+                progress(Double(done) / Double(total))
+                continue
+            }
+
+            guard !offlineOnly else {
+                throw KokoroTTSError.notProvisioned
+            }
+
+            try await downloadFile(file, to: dest)
+            done += file.bytes
+            progress(Double(done) / Double(total))
+        }
+    }
+
+    private func loadManifest(offlineOnly: Bool) async throws -> KokoroManifest {
+        if offlineOnly {
+            guard let data = try? Data(contentsOf: localManifestURL) else {
+                throw KokoroTTSError.notProvisioned
+            }
+            return try decodeManifest(data)
+        }
+
+        let (data, response) = try await URLSession.shared.data(from: baseURL.appendingPathComponent("manifest.json"))
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw KokoroTTSError.badManifest
+        }
+        let manifest = try decodeManifest(data)
+        try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        try? data.write(to: localManifestURL, options: .atomic)
+        return manifest
+    }
+
+    private func decodeManifest(_ data: Data) throws -> KokoroManifest {
+        guard let manifest = try? JSONDecoder().decode(KokoroManifest.self, from: data) else {
+            throw KokoroTTSError.badManifest
+        }
+        return manifest
+    }
+
+    private func downloadFile(_ file: KokoroManifest.File, to dest: URL) async throws {
+        let (data, response) = try await URLSession.shared.data(from: baseURL.appendingPathComponent(file.path))
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw KokoroTTSError.checksumMismatch(path: file.path)
+        }
+        guard Self.sha256(of: data) == file.sha256 else {
+            throw KokoroTTSError.checksumMismatch(path: file.path)
+        }
+        try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: dest, options: .atomic)
+    }
+
+    private func fileMatches(_ url: URL, sha256: String) -> Bool {
+        guard let actual = Self.sha256OfFile(url) else { return false }
+        return actual == sha256
+    }
+
+    private static func sha256(of data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func sha256OfFile(_ url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+private struct KokoroManifest: Decodable {
+    struct File: Decodable {
+        let path: String
+        let bytes: Int
+        let sha256: String
+    }
+    let version: String
+    let sampleRate: Int
+    let files: [File]
+}
