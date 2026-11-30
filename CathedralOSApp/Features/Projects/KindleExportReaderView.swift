@@ -248,14 +248,10 @@ private final class ReadiumEPUBViewController: UIViewController {
     private func activateAudioSession() -> Bool {
         do {
             let session = AVAudioSession.sharedInstance()
-            // Long-form audio is the policy intended for spoken playback that must
-            // continue while the device is locked or the app is backgrounded.
-            try session.setCategory(
-                .playback,
-                mode: .spokenAudio,
-                policy: .longFormAudio,
-                options: [.duckOthers]
-            )
+            // Keep the foreground activation compatible with the device's active
+            // audio route. The app's audio background mode and Readium's lifecycle
+            // handling keep narration alive when the device is locked.
+            try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
             try session.setActive(true)
             return true
         } catch {
@@ -385,7 +381,6 @@ private final class ReadiumEPUBViewController: UIViewController {
                 audioSessionConfig: .init(
                     category: .playback,
                     mode: .spokenAudio,
-                    routeSharingPolicy: .longFormAudio,
                     options: [.duckOthers]
                 ),
                 delegate: self
