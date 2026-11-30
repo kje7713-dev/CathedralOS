@@ -185,10 +185,8 @@ private final class ReadiumEPUBViewController: UIViewController {
     private var narrationUtteranceDelegate: AppleNarrationUtteranceDelegate?
     private var loadTask: Task<Void, Never>?
     private var interruptionObserver: NSObjectProtocol?
-    private var lifecycleObservers: [NSObjectProtocol] = []
     private var remoteCommandTokens: [(MPRemoteCommand, Any)] = []
     private var wasPlayingBeforeInterruption = false
-    private var wasPlayingBeforeBackground = false
 
     init(fileURL: URL, bookTitle: String, speech: EPUBSpeechModel, publicationKey: String?, onError: @escaping @MainActor (String) -> Void) {
         self.fileURL = fileURL
@@ -205,17 +203,6 @@ private final class ReadiumEPUBViewController: UIViewController {
         ) { [weak self] notification in
             Task { @MainActor [weak self] in
                 self?.handleAudioInterruption(notification)
-            }
-        }
-        let notificationCenter = NotificationCenter.default
-        lifecycleObservers = [
-            UIApplication.willResignActiveNotification,
-            UIApplication.didEnterBackgroundNotification,
-        ].map { name in
-            notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
-                Task { @MainActor [weak self] in
-                    self?.handleAppLifecycle(notification)
-                }
             }
         }
         configureRemoteCommands()
@@ -238,7 +225,6 @@ private final class ReadiumEPUBViewController: UIViewController {
         if let interruptionObserver {
             NotificationCenter.default.removeObserver(interruptionObserver)
         }
-        lifecycleObservers.forEach(NotificationCenter.default.removeObserver)
         remoteCommandTokens.forEach { $0.0.removeTarget($0.1) }
     }
 
@@ -293,13 +279,8 @@ private final class ReadiumEPUBViewController: UIViewController {
         guard let speechSynthesizer else { return }
         switch speech.state {
         case .ready:
-            guard activateAudioSession() else {
-                speech.state = .paused
-                return
-            }
             speechSynthesizer.start(from: navigator?.currentLocation)
         case .playing:
-            wasPlayingBeforeBackground = false
             speechSynthesizer.pause()
         case .paused:
             speechSynthesizer.resume()
@@ -309,34 +290,9 @@ private final class ReadiumEPUBViewController: UIViewController {
     }
 
     func stopSpeech() {
-        wasPlayingBeforeBackground = false
         speechSynthesizer?.stop()
-        deactivateAudioSession()
         clearNowPlaying()
         speech.state = .ready
-    }
-
-    private func activateAudioSession() -> Bool {
-        do {
-            let session = AVAudioSession.sharedInstance()
-            // Keep the foreground activation compatible with the device's active
-            // audio route. The app's audio background mode and Readium's lifecycle
-            // handling keep narration alive when the device is locked.
-            try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-            try session.setActive(true)
-            UIApplication.shared.beginReceivingRemoteControlEvents()
-            return true
-        } catch {
-            onError("Narration could not access audio playback.")
-            return false
-        }
-    }
-
-    private func deactivateAudioSession() {
-        try? AVAudioSession.sharedInstance().setActive(
-            false,
-            options: [.notifyOthersOnDeactivation]
-        )
     }
 
     private func handleAudioInterruption(_ notification: Notification) {
@@ -355,33 +311,11 @@ private final class ReadiumEPUBViewController: UIViewController {
         case .ended:
             guard wasPlayingBeforeInterruption else { return }
             wasPlayingBeforeInterruption = false
-            guard activateAudioSession() else { return }
             if let optionsRaw = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt,
                AVAudioSession.InterruptionOptions(rawValue: optionsRaw).contains(.shouldResume) {
                 speechSynthesizer?.resume()
             }
         @unknown default:
-            break
-        }
-    }
-
-    private func handleAppLifecycle(_ notification: Notification) {
-        switch notification.name {
-        case UIApplication.willResignActiveNotification:
-            // Locking the device makes the scene inactive before backgrounding.
-            // Remember only active narration; an intentional user pause must stay
-            // paused when the phone is locked.
-            wasPlayingBeforeBackground = speech.state == .playing
-            if wasPlayingBeforeBackground {
-                _ = activateAudioSession()
-            }
-        case UIApplication.didEnterBackgroundNotification:
-            guard wasPlayingBeforeBackground else { return }
-            _ = activateAudioSession()
-            if speech.state == .paused {
-                speechSynthesizer?.resume()
-            }
-        default:
             break
         }
     }
@@ -454,6 +388,7 @@ private final class ReadiumEPUBViewController: UIViewController {
                 audioSessionConfig: .init(
                     category: .playback,
                     mode: .spokenAudio,
+                    routeSharingPolicy: .longFormAudio,
                     options: [.duckOthers]
                 ),
                 engineFactory: { AVTTSEngine(delegate: narrationUtteranceDelegate) },
@@ -517,7 +452,6 @@ extension ReadiumEPUBViewController: EPUBNavigatorDelegate, PublicationSpeechSyn
     ) {
         switch state {
         case .stopped:
-            wasPlayingBeforeBackground = false
             updateNowPlaying(isPlaying: false)
             speech.state = .ready
         case let .paused(utterance):
