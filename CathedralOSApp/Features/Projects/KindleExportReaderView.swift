@@ -185,8 +185,10 @@ private final class ReadiumEPUBViewController: UIViewController {
     private var narrationUtteranceDelegate: AppleNarrationUtteranceDelegate?
     private var loadTask: Task<Void, Never>?
     private var interruptionObserver: NSObjectProtocol?
+    private var lifecycleObservers: [NSObjectProtocol] = []
     private var remoteCommandTokens: [(MPRemoteCommand, Any)] = []
     private var wasPlayingBeforeInterruption = false
+    private var lastSpeechLocator: Locator?
 
     init(fileURL: URL, bookTitle: String, speech: EPUBSpeechModel, publicationKey: String?, onError: @escaping @MainActor (String) -> Void) {
         self.fileURL = fileURL
@@ -203,6 +205,18 @@ private final class ReadiumEPUBViewController: UIViewController {
         ) { [weak self] notification in
             Task { @MainActor [weak self] in
                 self?.handleAudioInterruption(notification)
+            }
+        }
+        let notificationCenter = NotificationCenter.default
+        lifecycleObservers = [
+            UIApplication.willResignActiveNotification,
+            UIApplication.didEnterBackgroundNotification,
+            UIApplication.willEnterForegroundNotification,
+        ].map { name in
+            notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+                Task { @MainActor [weak self] in
+                    self?.handleAppLifecycle(notification)
+                }
             }
         }
         configureRemoteCommands()
@@ -225,11 +239,13 @@ private final class ReadiumEPUBViewController: UIViewController {
         if let interruptionObserver {
             NotificationCenter.default.removeObserver(interruptionObserver)
         }
+        lifecycleObservers.forEach(NotificationCenter.default.removeObserver)
         remoteCommandTokens.forEach { $0.0.removeTarget($0.1) }
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        persistLatestSpeechPosition()
         progressStore.flush()
     }
 
@@ -279,6 +295,7 @@ private final class ReadiumEPUBViewController: UIViewController {
         guard let speechSynthesizer else { return }
         switch speech.state {
         case .ready:
+            UIApplication.shared.beginReceivingRemoteControlEvents()
             speechSynthesizer.start(from: navigator?.currentLocation)
         case .playing:
             speechSynthesizer.pause()
@@ -290,9 +307,16 @@ private final class ReadiumEPUBViewController: UIViewController {
     }
 
     func stopSpeech() {
+        persistLatestSpeechPosition()
         speechSynthesizer?.stop()
         clearNowPlaying()
         speech.state = .ready
+        progressStore.flush()
+    }
+
+    private func persistLatestSpeechPosition() {
+        guard let lastSpeechLocator, let publicationKey else { return }
+        progressStore.save(lastSpeechLocator, publicationKey: publicationKey)
     }
 
     private func handleAudioInterruption(_ notification: Notification) {
@@ -316,6 +340,23 @@ private final class ReadiumEPUBViewController: UIViewController {
                 speechSynthesizer?.resume()
             }
         @unknown default:
+            break
+        }
+    }
+
+    private func handleAppLifecycle(_ notification: Notification) {
+        switch notification.name {
+        case UIApplication.willResignActiveNotification:
+            persistLatestSpeechPosition()
+            progressStore.flush()
+        case UIApplication.didEnterBackgroundNotification where speech.state == .playing:
+            // Readium owns the session lifecycle. This is a recovery activation only:
+            // it never deactivates or changes the category while narration is running.
+            UIApplication.shared.beginReceivingRemoteControlEvents()
+            try? AVAudioSession.sharedInstance().setActive(true)
+        case UIApplication.willEnterForegroundNotification where speech.state == .playing:
+            try? AVAudioSession.sharedInstance().setActive(true)
+        default:
             break
         }
     }
@@ -467,6 +508,7 @@ extension ReadiumEPUBViewController: EPUBNavigatorDelegate, PublicationSpeechSyn
 
     private func saveSpeechLocator(_ locator: Locator) {
         guard let publicationKey else { return }
+        lastSpeechLocator = locator
         progressStore.save(locator, publicationKey: publicationKey)
     }
 
