@@ -136,6 +136,11 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
         modelActor = KokoroExperimentalModelActor(modelURL: modelURL, cacheDirectory: cacheURL)
         text = Self.shortSample
         audioEngine.attach(playerNode)
+        // AVAudioEngine requires every attached player to be connected before
+        // prepare()/start(). Leaving this graph implicit causes AVFAudio to
+        // raise an Objective-C exception on physical devices.
+        let playbackFormat = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)!
+        audioEngine.connect(playerNode, to: audioEngine.mainMixerNode, format: playbackFormat)
         configureObservers()
         configureRemoteCommands()
         diagnosticLines = [
