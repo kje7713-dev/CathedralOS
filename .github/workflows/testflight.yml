@@ -33,6 +33,11 @@ jobs:
           PRIVACY_POLICY_URL: ${{ secrets.PRIVACY_POLICY_URL }}
           TERMS_OF_USE_URL: ${{ secrets.TERMS_OF_USE_URL }}
           SUPPORT_URL: ${{ secrets.SUPPORT_URL }}
+          # Kokoro substantially increases the Swift source graph. Give
+          # xcodebuild enough time to answer gym's build-settings probe on
+          # hosted macOS runners before declaring the archive failed.
+          FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT: 30
+          FASTLANE_XCODEBUILD_SETTINGS_RETRIES: 4
         run: |
           echo "SUPABASE_PROJECT_URL present: $([[ -n "$SUPABASE_PROJECT_URL" ]] && echo yes || echo no)"
           echo "SUPABASE_ANON_KEY present: $([[ -n "$SUPABASE_ANON_KEY" ]] && echo yes || echo no)"
