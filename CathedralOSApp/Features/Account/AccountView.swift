@@ -411,6 +411,11 @@ struct AccountView: View {
             } label: {
                 Label("Diagnostics", systemImage: "stethoscope")
             }
+            NavigationLink {
+                KokoroExperimentalNarrationView()
+            } label: {
+                Label("Experimental Kokoro narration", systemImage: "waveform.and.mic")
+            }
         }
     }
 
