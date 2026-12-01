@@ -123,8 +123,11 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
     private var observers: [NSObjectProtocol] = []
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
     private var wasInterrupted = false
+    private var wasPlayingBeforeInterruption = false
+    private var shouldResumeAfterInterruption = false
     private var wasPlayingBeforeBackground = false
     private var enteredBackgroundAt: Date?
+    private var recoveryTask: Task<Void, Never>?
 
     private let lowerBufferSeconds = 30.0
     private let upperBufferSeconds = 60.0
@@ -154,6 +157,7 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
     }
 
     deinit {
+        recoveryTask?.cancel()
         observers.forEach(NotificationCenter.default.removeObserver)
         remoteTargets.forEach { $0.0.removeTarget($0.1) }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -188,13 +192,7 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
             status = "Enter text before playing."
             return
         }
-        let spokenSource = KokoroSpeechTextNormalizer.normalize(source)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !spokenSource.isEmpty else {
-            status = "Enter spoken text before playing."
-            return
-        }
-        segments = KokoroExperimentalTextSegmenter.segments(from: spokenSource)
+        segments = KokoroExperimentalTextSegmenter.segments(from: source)
         guard !segments.isEmpty else {
             status = "Enter spoken text before playing."
             return
@@ -213,15 +211,18 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
 
     func pause() {
         guard isPlaying else { return }
+        recoveryTask?.cancel()
         playerNode.pause()
         generationTask?.cancel()
         isPlaying = false
         wasPlayingBeforeBackground = false
+        shouldResumeAfterInterruption = false
         status = "Paused."
         refreshDiagnostics()
     }
 
     func stop() {
+        recoveryTask?.cancel()
         generationID = UUID()
         generationTask?.cancel()
         generationTask = nil
@@ -230,6 +231,7 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
         isPlaying = false
         wasPlayingBeforeBackground = false
+        shouldResumeAfterInterruption = false
         hasStarted = false
         segments = []
         nextSegmentIndex = 0
@@ -381,7 +383,7 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
                 if KokoroBackgroundPlayback.shouldResume(
                     wasPlayingBeforeBackground: self.wasPlayingBeforeBackground,
                     isPlaying: self.isPlaying
-                ) { self.recoverAudioSession() }
+                ) { self.scheduleRecovery() }
             }
         })
         observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
@@ -389,21 +391,26 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
                 guard let self else { return }
                 self.wasPlayingBeforeBackground = self.wasPlayingBeforeBackground || self.isPlaying
                 self.enteredBackgroundAt = self.enteredBackgroundAt ?? Date()
-                if KokoroBackgroundPlayback.shouldResume(
+                // If the lock also generated an audio interruption, the
+                // interruption-ended notification is the safe recovery point.
+                // Retrying here covers devices that do not emit a matching
+                // interruption for the lock-screen transition.
+                if KokoroBackgroundPlayback.shouldScheduleRecovery(
+                    wasInterrupted: self.wasInterrupted,
                     wasPlayingBeforeBackground: self.wasPlayingBeforeBackground,
                     isPlaying: self.isPlaying
-                ) { self.recoverAudioSession() }
+                ) { self.scheduleRecovery() }
                 self.refreshDiagnostics()
             }
         })
         observers.append(center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if KokoroBackgroundPlayback.shouldResume(
+                if KokoroBackgroundPlayback.shouldScheduleRecovery(
+                    wasInterrupted: self.wasInterrupted,
                     wasPlayingBeforeBackground: self.wasPlayingBeforeBackground,
                     isPlaying: self.isPlaying
-                ) { self.recoverAudioSession() }
-                self.wasPlayingBeforeBackground = false
+                ) { self.scheduleRecovery() }
                 self.enteredBackgroundAt = nil
                 self.refreshDiagnostics()
             }
@@ -414,30 +421,55 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
         guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         if type == .began {
+            recoveryTask?.cancel()
             wasInterrupted = true
+            wasPlayingBeforeInterruption = isPlaying
             playerNode.pause()
             isPlaying = false
             status = "Interrupted; waiting to recover…"
             refreshDiagnostics()
         }
-        if type == .ended, let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt,
-           wasInterrupted,
-           AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume) {
+        if type == .ended, wasInterrupted {
+            let options = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt)
+                .map(AVAudioSession.InterruptionOptions.init(rawValue:)) ?? []
+            let shouldResume = KokoroBackgroundPlayback.shouldResumeAfterInterruption(
+                wasPlayingBeforeInterruption: wasPlayingBeforeInterruption,
+                wasPlayingBeforeBackground: wasPlayingBeforeBackground,
+                systemRequestedResume: options.contains(.shouldResume)
+            )
             wasInterrupted = false
-            recoverAudioSession()
+            wasPlayingBeforeInterruption = false
+            shouldResumeAfterInterruption = shouldResume
+            if shouldResume { scheduleRecovery() }
+        }
+    }
+
+    private func scheduleRecovery() {
+        recoveryTask?.cancel()
+        recoveryTask = Task { @MainActor [weak self] in
+            // iOS can deliver background/interruption notifications before the
+            // audio session has finished deactivating. Let that transition
+            // settle before reactivating the engine and player node.
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            guard let self, !self.wasInterrupted else { return }
+            self.recoverAudioSession()
         }
     }
 
     private func recoverAudioSession() {
+        guard !wasInterrupted else { return }
         guard hasStarted,
               KokoroBackgroundPlayback.shouldResume(
                   wasPlayingBeforeBackground: wasPlayingBeforeBackground,
                   isPlaying: isPlaying
-              ),
+              ) || shouldResumeAfterInterruption,
               nextSegmentIndex < segments.count || bufferedSeconds > 0.05
         else { return }
         do {
-            try AVAudioSession.sharedInstance().setActive(true)
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .spokenAudio, policy: .longFormAudio, options: [])
+            try session.setActive(true)
             if !audioEngine.isRunning {
                 audioEngine.prepare()
                 try audioEngine.start()
@@ -449,6 +481,8 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
         }
         playerNode.play()
         isPlaying = true
+        wasPlayingBeforeBackground = false
+        shouldResumeAfterInterruption = false
         updateNowPlaying()
         startGenerationIfNeeded()
     }
@@ -526,5 +560,24 @@ enum KokoroPlaybackRun {
 enum KokoroBackgroundPlayback {
     static func shouldResume(wasPlayingBeforeBackground: Bool, isPlaying: Bool) -> Bool {
         wasPlayingBeforeBackground || isPlaying
+    }
+
+    static func shouldScheduleRecovery(
+        wasInterrupted: Bool,
+        wasPlayingBeforeBackground: Bool,
+        isPlaying: Bool
+    ) -> Bool {
+        !wasInterrupted && shouldResume(
+            wasPlayingBeforeBackground: wasPlayingBeforeBackground,
+            isPlaying: isPlaying
+        )
+    }
+
+    static func shouldResumeAfterInterruption(
+        wasPlayingBeforeInterruption: Bool,
+        wasPlayingBeforeBackground: Bool,
+        systemRequestedResume _: Bool
+    ) -> Bool {
+        return wasPlayingBeforeInterruption || wasPlayingBeforeBackground
     }
 }

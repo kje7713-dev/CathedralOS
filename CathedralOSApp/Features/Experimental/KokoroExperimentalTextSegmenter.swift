@@ -1,19 +1,22 @@
 import Foundation
 
 /// Pure, deterministic segmentation for the experimental player.
-/// It preserves source order and content while keeping synthesis requests
-/// bounded by sentence count and approximate character length.
+/// It preserves spoken source order and content while removing quote delimiters and normalizing boundary
+/// whitespace and keeping synthesis requests bounded by sentence count and approximate character length.
 enum KokoroExperimentalTextSegmenter {
     static let maximumCharacters = 700
 
     static func segments(from source: String) -> [String] {
+        let passages = dialoguePassages(from: source)
         var sentences: [String] = []
-        source.enumerateSubstrings(
-            in: source.startIndex..<source.endIndex,
-            options: [.bySentences, .substringNotRequired]
-        ) { _, range, _, _ in
-            let value = String(source[range]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !value.isEmpty { sentences.append(value) }
+        for passage in passages {
+            passage.enumerateSubstrings(
+                in: passage.startIndex..<passage.endIndex,
+                options: [.bySentences, .substringNotRequired]
+            ) { _, range, _, _ in
+                let value = String(passage[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !value.isEmpty { sentences.append(value) }
+            }
         }
 
         var result: [String] = []
@@ -36,17 +39,98 @@ enum KokoroExperimentalTextSegmenter {
         }
         return result
     }
-}
 
-/// Prepares visible prose for speech without changing the words the user
-/// entered. Quotation marks are typography, not spoken content; leaving them
-/// in the acoustic input can create an unnatural pause or a clipped onset.
-enum KokoroSpeechTextNormalizer {
-    static func normalize(_ source: String) -> String {
-        source.replacingOccurrences(of: "\"", with: "")
-            .replacingOccurrences(of: "“", with: "")
-            .replacingOccurrences(of: "”", with: "")
-            .replacingOccurrences(of: "‘", with: "'")
-            .replacingOccurrences(of: "’", with: "'")
+    /// Gives quoted dialogue its own synthesis request. Kokoro then gets a
+    /// complete conversational phrase instead of trying to perform prose,
+    /// attribution, and quote delimiters in one acoustic span.
+    private static func dialoguePassages(from source: String) -> [String] {
+        var passages: [String] = []
+        var outside = ""
+        var dialogue = ""
+        var inDialogue = false
+        var quoteStyle: QuoteStyle?
+        var quoteDepth = 0
+
+        func appendOutside() {
+            let value = spokenBoundary(outside)
+            if !value.isEmpty { passages.append(value) }
+            outside = ""
+        }
+
+        func appendDialogue() {
+            let value = spokenBoundary(dialogue)
+            if !value.isEmpty { passages.append(value) }
+            dialogue = ""
+        }
+
+        for character in source {
+            if let style = quoteStyle {
+                if character == style.openingDelimiter {
+                    quoteDepth += 1
+                    dialogue.append(character)
+                    continue
+                }
+                guard character == style.closingDelimiter else {
+                    dialogue.append(character)
+                    continue
+                }
+                quoteDepth -= 1
+                if quoteDepth == 0 {
+                    quoteStyle = nil
+                    inDialogue = false
+                    appendOutside()
+                    appendDialogue()
+                } else {
+                    dialogue.append(character)
+                }
+                continue
+            }
+            if let style = QuoteStyle(openingDelimiter: character) {
+                quoteStyle = style
+                quoteDepth = 1
+                inDialogue = true
+            } else {
+                outside.append(character)
+            }
+        }
+
+        if inDialogue {
+            outside.append(contentsOf: dialogue)
+            dialogue = ""
+        }
+        appendDialogue()
+        appendOutside()
+        return passages
+    }
+
+    private static func spokenBoundary(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private enum QuoteStyle {
+        case curly
+        case straight
+
+        init?(openingDelimiter: Character) {
+            switch openingDelimiter {
+            case "“": self = .curly
+            case "\"": self = .straight
+            default: return nil
+            }
+        }
+
+        var closingDelimiter: Character {
+            switch self {
+            case .curly: return "”"
+            case .straight: return "\""
+            }
+        }
+
+        var openingDelimiter: Character {
+            switch self {
+            case .curly: return "“"
+            case .straight: return "\""
+            }
+        }
     }
 }
