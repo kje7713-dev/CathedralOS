@@ -82,4 +82,20 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
             isPlaying: true, nextSegmentIndex: 7, segmentCount: 7
         ))
     }
+
+    func testSpeechNormalizerRemovesQuoteDelimitersButPreservesDialogue() {
+        XCTAssertEqual(
+            KokoroSpeechTextNormalizer.normalize("“You came after all,” said Thomas."),
+            "You came after all, said Thomas."
+        )
+    }
+
+    func testBackgroundPlaybackResumesOnlyForActiveNarration() {
+        XCTAssertTrue(KokoroBackgroundPlayback.shouldResume(
+            wasPlayingBeforeBackground: true, isPlaying: false
+        ))
+        XCTAssertFalse(KokoroBackgroundPlayback.shouldResume(
+            wasPlayingBeforeBackground: false, isPlaying: false
+        ))
+    }
 }

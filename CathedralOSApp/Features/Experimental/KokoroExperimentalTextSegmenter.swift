@@ -37,3 +37,16 @@ enum KokoroExperimentalTextSegmenter {
         return result
     }
 }
+
+/// Prepares visible prose for speech without changing the words the user
+/// entered. Quotation marks are typography, not spoken content; leaving them
+/// in the acoustic input can create an unnatural pause or a clipped onset.
+enum KokoroSpeechTextNormalizer {
+    static func normalize(_ source: String) -> String {
+        source.replacingOccurrences(of: "\"", with: "")
+            .replacingOccurrences(of: "“", with: "")
+            .replacingOccurrences(of: "”", with: "")
+            .replacingOccurrences(of: "‘", with: "'")
+            .replacingOccurrences(of: "’", with: "'")
+    }
+}
