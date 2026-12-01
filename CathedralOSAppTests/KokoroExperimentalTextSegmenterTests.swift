@@ -104,7 +104,7 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
     func testNestedStraightQuotesInsideCurlyDialogueStayInOnePassage() {
         XCTAssertEqual(
             KokoroExperimentalTextSegmenter.segments(from: "“She said \"run\" and left.”"),
-            ["She said \"run\" and left."]
+            ["She said run and left."]
         )
     }
 
@@ -118,7 +118,17 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
     func testNestedCurlyQuotesStayInOnePassage() {
         XCTAssertEqual(
             KokoroExperimentalTextSegmenter.segments(from: "“She whispered “run” and left.”"),
-            ["She whispered “run” and left."]
+            ["She whispered run and left."]
+        )
+    }
+
+    func testPassagesExposeNarrationAndDialogueKinds() {
+        XCTAssertEqual(
+            KokoroExperimentalTextSegmenter.passages(from: "She said, “Run!”"),
+            [
+                .init(text: "She said,", kind: .narration),
+                .init(text: "Run!", kind: .dialogue),
+            ]
         )
     }
 
@@ -139,15 +149,20 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         ))
     }
 
-    func testBackgroundRecoveryIsSuppressedDuringInterruption() {
-        XCTAssertFalse(KokoroBackgroundPlayback.shouldScheduleRecovery(
-            wasInterrupted: true,
-            wasPlayingBeforeBackground: true,
+    func testBackgroundRecoveryPreservesPreInterruptionPlaybackIntent() {
+        XCTAssertTrue(KokoroBackgroundPlayback.shouldScheduleRecovery(
+            wasPlayingBeforeBackground: false,
+            wasPlayingBeforeInterruption: true,
             isPlaying: false
         ))
         XCTAssertTrue(KokoroBackgroundPlayback.shouldScheduleRecovery(
-            wasInterrupted: false,
             wasPlayingBeforeBackground: true,
+            wasPlayingBeforeInterruption: false,
+            isPlaying: false
+        ))
+        XCTAssertFalse(KokoroBackgroundPlayback.shouldScheduleRecovery(
+            wasPlayingBeforeBackground: false,
+            wasPlayingBeforeInterruption: false,
             isPlaying: false
         ))
     }
