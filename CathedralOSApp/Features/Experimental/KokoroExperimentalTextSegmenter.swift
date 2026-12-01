@@ -17,35 +17,40 @@ enum KokoroExperimentalTextSegmenter {
     }
 
     static func segments(from source: String) -> [String] {
-        let passageTexts = passages(from: source).map(\.text)
+        boundedPassages(from: source).map(\.text)
+    }
+
+    static func boundedPassages(from source: String) -> [Passage] {
+        passages(from: source).flatMap { boundedPassages(from: $0) }
+    }
+
+    private static func boundedPassages(from passage: Passage) -> [Passage] {
         var sentences: [String] = []
-        for passage in passageTexts {
-            passage.enumerateSubstrings(
-                in: passage.startIndex..<passage.endIndex,
+        passage.text.enumerateSubstrings(
+                in: passage.text.startIndex..<passage.text.endIndex,
                 options: [.bySentences, .substringNotRequired]
             ) { _, range, _, _ in
-                let value = String(passage[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let value = String(passage.text[range]).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !value.isEmpty { sentences.append(value) }
             }
-        }
 
-        var result: [String] = []
+        var result: [Passage] = []
         for sentence in sentences {
             if sentence.count <= maximumCharacters {
-                result.append(sentence)
+                result.append(Passage(text: sentence, kind: passage.kind))
                 continue
             }
             var current = ""
             for word in sentence.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" }) {
                 let candidate = current.isEmpty ? String(word) : "\(current) \(word)"
                 if candidate.count > maximumCharacters, !current.isEmpty {
-                    result.append(current)
+                    result.append(Passage(text: current, kind: passage.kind))
                     current = String(word)
                 } else {
                     current = candidate
                 }
             }
-            if !current.isEmpty { result.append(current) }
+            if !current.isEmpty { result.append(Passage(text: current, kind: passage.kind)) }
         }
         return result
     }
