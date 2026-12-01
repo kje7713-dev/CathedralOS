@@ -159,7 +159,7 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
             return try decodeManifest(data)
         }
 
-        let (data, response) = try await URLSession.shared.data(from: baseURL.appendingPathComponent("manifest.json"))
+        let (data, response) = try await fetch(baseURL.appendingPathComponent("manifest.json"))
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             throw KokoroTTSError.badManifest
         }
@@ -177,7 +177,7 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
     }
 
     private func downloadFile(_ file: KokoroManifest.File, to dest: URL) async throws {
-        let (data, response) = try await URLSession.shared.data(from: baseURL.appendingPathComponent(file.path))
+        let (data, response) = try await fetch(baseURL.appendingPathComponent(file.path))
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             throw KokoroTTSError.checksumMismatch(path: file.path)
         }
@@ -186,6 +186,25 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
         }
         try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: dest, options: .atomic)
+    }
+
+    /// S3 occasionally returns a URLSession cancellation for a large object
+    /// without the app task itself being cancelled. Retry those transient
+    /// transport failures, while respecting genuine task cancellation.
+    private func fetch(_ url: URL, attempts: Int = 3) async throws -> (Data, URLResponse) {
+        var lastError: Error?
+        for attempt in 0..<attempts {
+            do {
+                return try await URLSession.shared.data(from: url)
+            } catch {
+                lastError = error
+                if Task.isCancelled || attempt == attempts - 1 {
+                    throw error
+                }
+                try await Task.sleep(for: .seconds(1 << attempt))
+            }
+        }
+        throw lastError ?? KokoroTTSError.badManifest
     }
 
     private func fileMatches(_ url: URL, sha256: String) -> Bool {

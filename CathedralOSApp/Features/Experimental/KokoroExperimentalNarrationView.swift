@@ -251,16 +251,26 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
         voice: String,
         speed: Float
     ) async {
+        // Provisioning downloads a large snapshot in many requests. Keep that
+        // work independent from the cancellable playback task so a SwiftUI
+        // lifecycle cancellation does not strand a partially provisioned model.
+        let provisioningTask = Task.detached(priority: .userInitiated) {
+            try await model.provision { _ in }
+        }
+
         do {
             status = "Preparing on-device model…"
-            try await model.provision { [weak self] progress in
-                Task { @MainActor [weak self] in
-                    self?.status = String(format: "Downloading model… %.0f%%", progress * 100)
-                }
-            }
+            try await provisioningTask.value
         } catch {
             isPreparing = false
-            status = "Model preparation failed: \(error.localizedDescription)"
+            if !Task.isCancelled {
+                status = "Model preparation failed: \(error.localizedDescription)"
+            }
+            return
+        }
+
+        guard !Task.isCancelled, id == generationID else {
+            isPreparing = false
             return
         }
 
