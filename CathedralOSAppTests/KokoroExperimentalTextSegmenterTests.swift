@@ -132,6 +132,36 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         )
     }
 
+    func testBoundedPassagesPreserveDialogueKindAndCharacterLimit() {
+        let input = "“" + String(repeating: "word ", count: 180) + "finished.”"
+        let passages = KokoroExperimentalTextSegmenter.boundedPassages(from: input)
+
+        XCTAssertGreaterThan(passages.count, 1)
+        XCTAssertTrue(passages.allSatisfy { $0.kind == .dialogue })
+        XCTAssertTrue(passages.allSatisfy {
+            $0.text.count <= KokoroExperimentalTextSegmenter.maximumCharacters
+        })
+    }
+
+    func testVoiceSelectionUsesDialogueVoiceOnlyForDialoguePassages() {
+        XCTAssertEqual(
+            KokoroExperimentalVoiceSelection.rawValue(
+                for: .narration,
+                narrationVoice: "narrator",
+                dialogueVoice: "character"
+            ),
+            "narrator"
+        )
+        XCTAssertEqual(
+            KokoroExperimentalVoiceSelection.rawValue(
+                for: .dialogue,
+                narrationVoice: "narrator",
+                dialogueVoice: "character"
+            ),
+            "character"
+        )
+    }
+
     func testInterruptionDoesNotResumeExplicitlyPausedNarration() {
         XCTAssertFalse(KokoroBackgroundPlayback.shouldResumeAfterInterruption(
             wasPlayingBeforeInterruption: false,

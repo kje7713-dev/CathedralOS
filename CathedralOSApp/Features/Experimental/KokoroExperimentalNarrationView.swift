@@ -25,7 +25,12 @@ struct KokoroExperimentalNarrationView: View {
             }
 
             Section("Voice") {
-                Picker("Kokoro voice", selection: $controller.voice) {
+                Picker("Narration voice", selection: $controller.voice) {
+                    ForEach(KokoroExperimentalVoice.allCases) { voice in
+                        Text(voice.label).tag(voice)
+                    }
+                }
+                Picker("Dialogue voice", selection: $controller.dialogueVoice) {
                     ForEach(KokoroExperimentalVoice.allCases) { voice in
                         Text(voice.label).tag(voice)
                     }
@@ -73,7 +78,7 @@ private enum KokoroSampleSelection: Hashable {
     case custom
 }
 
-private enum KokoroExperimentalVoice: String, CaseIterable, Identifiable {
+enum KokoroExperimentalVoice: String, CaseIterable, Identifiable {
     case afHeart = "af_heart"
     case afBella = "af_bella"
     case amAdam = "am_adam"
@@ -100,6 +105,7 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
     }
     @Published var text = ""
     @Published var voice: KokoroExperimentalVoice = .afHeart
+    @Published var dialogueVoice: KokoroExperimentalVoice = .afBella
     @Published var speed: Float = 1.0
     @Published private(set) var status = "Ready. The first run downloads the on-device model snapshot."
     @Published private(set) var diagnosticLines: [String] = []
@@ -112,7 +118,7 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
     private let playerNode = AVAudioPlayerNode()
     private var generationTask: Task<Void, Never>?
     private var generationID = UUID()
-    private var segments: [String] = []
+    private var segments: [KokoroExperimentalTextSegmenter.Passage] = []
     private var nextSegmentIndex = 0
     private var bufferedSeconds = 0.0
     private var generatedPassages = 0
@@ -192,7 +198,7 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
             status = "Enter text before playing."
             return
         }
-        segments = KokoroExperimentalTextSegmenter.segments(from: source)
+        segments = KokoroExperimentalTextSegmenter.boundedPassages(from: source)
         guard !segments.isEmpty else {
             status = "Enter spoken text before playing."
             return
@@ -270,19 +276,27 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
         let id = UUID()
         generationID = id
         let model = modelActor
-        let selectedVoice = voice.rawValue
+        let selectedNarrationVoice = voice.rawValue
+        let selectedDialogueVoice = dialogueVoice.rawValue
         let selectedSpeed = speed
         isPreparing = true
         generationTask = Task { [weak self] in
             guard let self else { return }
-            await self.generate(id: id, model: model, voice: selectedVoice, speed: selectedSpeed)
+            await self.generate(
+                id: id,
+                model: model,
+                narrationVoice: selectedNarrationVoice,
+                dialogueVoice: selectedDialogueVoice,
+                speed: selectedSpeed
+            )
         }
     }
 
     private func generate(
         id: UUID,
         model: KokoroExperimentalModelActor,
-        voice: String,
+        narrationVoice: String,
+        dialogueVoice: String,
         speed: Float
     ) async {
         // Provisioning downloads a large snapshot in many requests. Keep that
@@ -315,11 +329,16 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
             }
 
             let segment = segments[nextSegmentIndex]
+            let selectedVoice = KokoroExperimentalVoiceSelection.rawValue(
+                for: segment.kind,
+                narrationVoice: narrationVoice,
+                dialogueVoice: dialogueVoice
+            )
             let started = Date()
             do {
                 let samples = try await model.synthesize(
-                    text: segment,
-                    voice: VoiceStyle(rawValue: voice) ?? .afHeart,
+                    text: segment.text,
+                    voice: VoiceStyle(rawValue: selectedVoice) ?? .afHeart,
                     speed: speed
                 )
                 guard !Task.isCancelled, id == generationID else { return }
@@ -387,7 +406,10 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
                 if KokoroBackgroundPlayback.shouldResume(
                     wasPlayingBeforeBackground: self.wasPlayingBeforeBackground,
                     isPlaying: self.isPlaying
-                ) { self.scheduleRecovery() }
+                ) {
+                    self.recoverAudioSession()
+                    self.scheduleRecovery()
+                }
             }
         })
         observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
@@ -403,7 +425,10 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
                     wasPlayingBeforeBackground: self.wasPlayingBeforeBackground,
                     wasPlayingBeforeInterruption: self.wasPlayingBeforeInterruption,
                     isPlaying: self.isPlaying
-                ) { self.scheduleRecovery() }
+                ) {
+                    self.recoverAudioSession()
+                    self.scheduleRecovery()
+                }
                 self.refreshDiagnostics()
             }
         })
@@ -428,7 +453,6 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
             recoveryTask?.cancel()
             wasInterrupted = true
             wasPlayingBeforeInterruption = isPlaying
-            playerNode.pause()
             isPlaying = false
             status = "Interrupted; waiting to recover…"
             refreshDiagnostics()
@@ -554,6 +578,16 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
 
     Their journey would cross the old railway, the flooded valley, and a town whose name appeared differently in every surviving record. By dawn they would need to choose between the safe road and the true one.
     """
+}
+
+enum KokoroExperimentalVoiceSelection {
+    static func rawValue(
+        for kind: KokoroExperimentalTextSegmenter.PassageKind,
+        narrationVoice: String,
+        dialogueVoice: String
+    ) -> String {
+        kind == .dialogue ? dialogueVoice : narrationVoice
+    }
 }
 
 /// Identifies a completed narration that can be started again from its first
