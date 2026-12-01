@@ -46,6 +46,7 @@
 		0000000000000000000000D4 /* PromptPackAssemblerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0000000000000000000000E5 /* PromptPackAssemblerTests.swift */; };
 		0000000000000000000000B1 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0000000000000000000000B0 /* Assets.xcassets */; };
 		0000000000000000000001C1 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 0000000000000000000001C0 /* PrivacyInfo.xcprivacy */; };
+		KOKOROLEXICON00000000000001 /* us_gold.json in Resources */ = {isa = PBXBuildFile; fileRef = KOKOROLEXICON00000000000002 /* us_gold.json */; };
 		0000000000000000000000B2 /* CathedralTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0000000000000000000000B3 /* CathedralTheme.swift */; };
 		0000000000000000000000B6 /* StoryProject.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0000000000000000000000B5 /* StoryProject.swift */; };
 		0000000000000000000000B8 /* StoryCharacter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0000000000000000000000B7 /* StoryCharacter.swift */; };
@@ -465,6 +466,7 @@
 		AABBCCDD000000000000F01E /* KokoroAneVoicePack.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Pipeline/KokoroAneVoicePack.swift"; sourceTree = "<group>"; };
 		AABBCCDD000000000000F020 /* AudioConverter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shared/AudioConverter.swift"; sourceTree = "<group>"; };
 		AABBCCDD000000000000F022 /* AudioPostProcessor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shared/AudioPostProcessor.swift"; sourceTree = "<group>"; };
+		KOKOROLEXICON00000000000002 /* us_gold.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "Assets/us_gold.json"; sourceTree = "<group>"; };
 		8D8D8D8D8D8D8D8D8D8D8D8D /* LLMPromptDebugView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LLMPromptDebugView.swift; sourceTree = "<group>"; };
 		FF0000000000000000000A01 /* ChapterReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChapterReaderView.swift; sourceTree = "<group>"; };
 		CE081CFD695E4DA88E45692C /* KindleExportService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KindleExportService.swift; sourceTree = "<group>"; };
@@ -906,6 +908,7 @@
 		AABBCCDD000000000000F025 /* KokoroAne */ = {
 			isa = PBXGroup;
 			children = (
+				KOKOROLEXICON00000000000002 /* us_gold.json */,
 				AABBCCDD000000000000F00C /* KokoroAneVocab.swift */,
 				AABBCCDD000000000000F00E /* G2PModel.swift */,
 				AABBCCDD000000000000F010 /* KokoroAneConstants.swift */,
@@ -1072,6 +1075,7 @@
 			files = (
 				0000000000000000000000B1 /* Assets.xcassets in Resources */,
 				0000000000000000000001C1 /* PrivacyInfo.xcprivacy in Resources */,
+				KOKOROLEXICON00000000000001 /* us_gold.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
