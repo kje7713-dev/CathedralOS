@@ -83,16 +83,51 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         ))
     }
 
-    func testSpeechNormalizerRemovesQuoteDelimitersButPreservesDialogue() {
+    func testQuotedDialogueGetsItsOwnSpeechPassage() {
         XCTAssertEqual(
-            KokoroSpeechTextNormalizer.normalize("“You came after all,” said Thomas."),
-            "You came after all, said Thomas."
+            KokoroExperimentalTextSegmenter.segments(from: "“You came after all,” said Thomas."),
+            ["You came after all,", "said Thomas."]
         )
-        XCTAssertTrue(
-            KokoroSpeechTextNormalizer.normalize("“”")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .isEmpty
+    }
+
+    func testDialoguePreservesQuestionAndExclamationCadence() {
+        XCTAssertEqual(
+            KokoroExperimentalTextSegmenter.segments(from: "She asked, “Are you ready?” He shouted, “Run!”"),
+            ["She asked,", "Are you ready?", "He shouted,", "Run!"]
         )
+    }
+
+    func testQuoteOnlyInputProducesNoEmptySegments() {
+        XCTAssertEqual(KokoroExperimentalTextSegmenter.segments(from: "“”"), [])
+    }
+
+    func testNestedStraightQuotesInsideCurlyDialogueStayInOnePassage() {
+        XCTAssertEqual(
+            KokoroExperimentalTextSegmenter.segments(from: "“She said \"run\" and left.”"),
+            ["She said \"run\" and left."]
+        )
+    }
+
+    func testUnmatchedCurlyQuoteKeepsAttributionWithDialogue() {
+        XCTAssertEqual(
+            KokoroExperimentalTextSegmenter.segments(from: "He said “hello."),
+            ["He said hello."]
+        )
+    }
+
+    func testNestedCurlyQuotesStayInOnePassage() {
+        XCTAssertEqual(
+            KokoroExperimentalTextSegmenter.segments(from: "“She whispered “run” and left.”"),
+            ["She whispered “run” and left."]
+        )
+    }
+
+    func testInterruptionDoesNotResumeExplicitlyPausedNarration() {
+        XCTAssertFalse(KokoroBackgroundPlayback.shouldResumeAfterInterruption(
+            wasPlayingBeforeInterruption: false,
+            wasPlayingBeforeBackground: false,
+            systemRequestedResume: true
+        ))
     }
 
     func testBackgroundPlaybackResumesOnlyForActiveNarration() {
@@ -101,6 +136,37 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         ))
         XCTAssertFalse(KokoroBackgroundPlayback.shouldResume(
             wasPlayingBeforeBackground: false, isPlaying: false
+        ))
+    }
+
+    func testBackgroundRecoveryIsSuppressedDuringInterruption() {
+        XCTAssertFalse(KokoroBackgroundPlayback.shouldScheduleRecovery(
+            wasInterrupted: true,
+            wasPlayingBeforeBackground: true,
+            isPlaying: false
+        ))
+        XCTAssertTrue(KokoroBackgroundPlayback.shouldScheduleRecovery(
+            wasInterrupted: false,
+            wasPlayingBeforeBackground: true,
+            isPlaying: false
+        ))
+    }
+
+    func testInterruptionRecoveryDoesNotDependOnShouldResumeOption() {
+        XCTAssertTrue(KokoroBackgroundPlayback.shouldResumeAfterInterruption(
+            wasPlayingBeforeInterruption: true,
+            wasPlayingBeforeBackground: false,
+            systemRequestedResume: false
+        ))
+        XCTAssertTrue(KokoroBackgroundPlayback.shouldResumeAfterInterruption(
+            wasPlayingBeforeInterruption: false,
+            wasPlayingBeforeBackground: true,
+            systemRequestedResume: false
+        ))
+        XCTAssertFalse(KokoroBackgroundPlayback.shouldResumeAfterInterruption(
+            wasPlayingBeforeInterruption: false,
+            wasPlayingBeforeBackground: false,
+            systemRequestedResume: false
         ))
     }
 }
