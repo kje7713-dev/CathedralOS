@@ -123,6 +123,7 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
     private var observers: [NSObjectProtocol] = []
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
     private var wasInterrupted = false
+    private var wasPlayingBeforeBackground = false
     private var enteredBackgroundAt: Date?
 
     private let lowerBufferSeconds = 30.0
@@ -187,7 +188,17 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
             status = "Enter text before playing."
             return
         }
-        segments = KokoroExperimentalTextSegmenter.segments(from: source)
+        let spokenSource = KokoroSpeechTextNormalizer.normalize(source)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !spokenSource.isEmpty else {
+            status = "Enter spoken text before playing."
+            return
+        }
+        segments = KokoroExperimentalTextSegmenter.segments(from: spokenSource)
+        guard !segments.isEmpty else {
+            status = "Enter spoken text before playing."
+            return
+        }
         nextSegmentIndex = 0
         bufferedSeconds = 0
         generatedPassages = 0
@@ -205,6 +216,7 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
         playerNode.pause()
         generationTask?.cancel()
         isPlaying = false
+        wasPlayingBeforeBackground = false
         status = "Paused."
         refreshDiagnostics()
     }
@@ -217,6 +229,7 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
         audioEngine.stop()
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
         isPlaying = false
+        wasPlayingBeforeBackground = false
         hasStarted = false
         segments = []
         nextSegmentIndex = 0
@@ -340,6 +353,7 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
                 self.playedPassages += 1
                 if self.nextSegmentIndex >= self.segments.count, self.bufferedSeconds <= 0.05 {
                     self.isPlaying = false
+                    self.wasPlayingBeforeBackground = false
                     self.status = "Finished."
                 }
                 self.refreshDiagnostics()
@@ -359,16 +373,39 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
         observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in self?.recoverAudioSession() }
         })
+        observers.append(center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.wasPlayingBeforeBackground = self.isPlaying
+                self.enteredBackgroundAt = Date()
+                if KokoroBackgroundPlayback.shouldResume(
+                    wasPlayingBeforeBackground: self.wasPlayingBeforeBackground,
+                    isPlaying: self.isPlaying
+                ) { self.recoverAudioSession() }
+            }
+        })
         observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.enteredBackgroundAt = Date()
-                self?.refreshDiagnostics()
+                guard let self else { return }
+                self.wasPlayingBeforeBackground = self.wasPlayingBeforeBackground || self.isPlaying
+                self.enteredBackgroundAt = self.enteredBackgroundAt ?? Date()
+                if KokoroBackgroundPlayback.shouldResume(
+                    wasPlayingBeforeBackground: self.wasPlayingBeforeBackground,
+                    isPlaying: self.isPlaying
+                ) { self.recoverAudioSession() }
+                self.refreshDiagnostics()
             }
         })
         observers.append(center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.enteredBackgroundAt = nil
-                self?.refreshDiagnostics()
+                guard let self else { return }
+                if KokoroBackgroundPlayback.shouldResume(
+                    wasPlayingBeforeBackground: self.wasPlayingBeforeBackground,
+                    isPlaying: self.isPlaying
+                ) { self.recoverAudioSession() }
+                self.wasPlayingBeforeBackground = false
+                self.enteredBackgroundAt = nil
+                self.refreshDiagnostics()
             }
         })
     }
@@ -392,7 +429,13 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
     }
 
     private func recoverAudioSession() {
-        guard hasStarted else { return }
+        guard hasStarted,
+              KokoroBackgroundPlayback.shouldResume(
+                  wasPlayingBeforeBackground: wasPlayingBeforeBackground,
+                  isPlaying: isPlaying
+              ),
+              nextSegmentIndex < segments.count || bufferedSeconds > 0.05
+        else { return }
         do {
             try AVAudioSession.sharedInstance().setActive(true)
             if !audioEngine.isRunning {
@@ -477,5 +520,11 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
 enum KokoroPlaybackRun {
     static func needsReplay(isPlaying: Bool, nextSegmentIndex: Int, segmentCount: Int) -> Bool {
         !isPlaying && segmentCount > 0 && nextSegmentIndex >= segmentCount
+    }
+}
+
+enum KokoroBackgroundPlayback {
+    static func shouldResume(wasPlayingBeforeBackground: Bool, isPlaying: Bool) -> Bool {
+        wasPlayingBeforeBackground || isPlaying
     }
 }
