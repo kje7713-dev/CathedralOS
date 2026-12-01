@@ -13,6 +13,10 @@ downloaded once from the configured static asset manifest, verified by SHA-256,
 and cached on the device. This is model provisioning, not a cloud TTS service;
 the production decision should bundle or otherwise formally host these assets.
 
+The bundled `us_gold.json` pronunciation lexicon is the Apache-2.0 Misaki US
+gold lexicon from `hexgrad/misaki`. It is consulted before the on-device G2P
+fallback so its stress markers are retained for known words.
+
 The current repository deployment target is iOS 17.0. The POC currently
 supports English voices and is not production-integrated.
 

@@ -46,6 +46,7 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
     private let cacheDirectory: URL
     private let store: KokoroAneModelStore
     private let g2p: G2PModel
+    private let lexicon: KokoroUSLexicon
     private var didWarmUp = false
 
     init(baseURL: URL, cacheDirectory: URL) {
@@ -69,6 +70,8 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
         self.store = KokoroAneModelStore(directory: modelsDir, computeUnits: .allAne, variant: .english)
         #endif
         self.g2p = G2PModel(modelsDirectory: modelsDir)
+        self.lexicon = KokoroUSLexicon.load(from: Bundle.main.url(
+            forResource: "us_gold", withExtension: "json"))
     }
 
     private var localManifestURL: URL {
@@ -127,10 +130,14 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
             for part in token {
                 switch part {
                 case .word(let word):
-                    guard let phs = try await g2p.phonemize(word: word) else {
-                        throw KokoroAneError.phonemizationFailed(word: word)
+                    if let pronunciation = lexicon.pronunciation(for: word) {
+                        tokenOutput.append(contentsOf: pronunciation)
+                    } else {
+                        guard let phs = try await g2p.phonemize(word: word) else {
+                            throw KokoroAneError.phonemizationFailed(word: word)
+                        }
+                        tokenOutput.append(contentsOf: phs.joined())
                     }
-                    tokenOutput.append(contentsOf: phs.joined())
                 case .punctuation(let punctuation):
                     tokenOutput.append(punctuation)
                 }
@@ -298,6 +305,40 @@ enum KokoroTextNormalizer {
         case "–", "‑": return "-"
         default: return character
         }
+    }
+}
+
+/// Kokoro's gold US lexicon is the authoritative pronunciation tier. It
+/// includes stress markers; the Core ML G2P remains the OOV fallback.
+struct KokoroUSLexicon: Sendable {
+    private let entries: [String: String]
+
+    init(entries: [String: String]) {
+        self.entries = entries
+    }
+
+    static func load(from url: URL?) -> KokoroUSLexicon {
+        guard let url,
+              let data = try? Data(contentsOf: url),
+              let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            return KokoroUSLexicon(entries: [:])
+        }
+        var entries: [String: String] = [:]
+        entries.reserveCapacity(raw.count)
+        for (word, value) in raw {
+            if let pronunciation = value as? String {
+                entries[word] = pronunciation
+            } else if let variants = value as? [String: Any],
+                      let pronunciation = variants["DEFAULT"] as? String {
+                entries[word] = pronunciation
+            }
+        }
+        return KokoroUSLexicon(entries: entries)
+    }
+
+    func pronunciation(for word: String) -> String? {
+        entries[word] ?? entries[word.lowercased()]
     }
 }
 

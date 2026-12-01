@@ -44,4 +44,30 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
             }
         }
     }
+
+    func testUSLexiconPreservesStressForKnownWords() {
+        let lexicon = KokoroUSLexicon(entries: ["record": "ɹˈɛkɚd"])
+
+        XCTAssertEqual(lexicon.pronunciation(for: "record"), "ɹˈɛkɚd")
+        XCTAssertEqual(lexicon.pronunciation(for: "Record"), "ɹˈɛkɚd")
+    }
+
+    func testUSLexiconReturnsNilForOOVFallback() {
+        let lexicon = KokoroUSLexicon(entries: ["station": "stˈeɪʃən"])
+
+        XCTAssertNil(lexicon.pronunciation(for: "unlistedword"))
+    }
+
+    func testUSLexiconSupportsDefaultVariantForHeteronyms() throws {
+        let data = try JSONSerialization.data(withJSONObject: [
+            "record": ["DEFAULT": "ɹˈɛkəɹd", "VERB": "ɹəkˈɔɹd"]
+        ])
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kokoro-us-gold-test.json")
+        try data.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let lexicon = KokoroUSLexicon.load(from: url)
+        XCTAssertEqual(lexicon.pronunciation(for: "record"), "ɹˈɛkəɹd")
+    }
 }
