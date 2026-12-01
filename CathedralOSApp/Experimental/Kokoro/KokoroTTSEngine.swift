@@ -115,16 +115,27 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
     // MARK: - G2P
 
     /// Phonemize text word-by-word via the CoreML G2P model and join to an IPA string.
+    /// Punctuation is kept out of G2P input, then restored in the acoustic
+    /// stream. A failed word is an error; omitting it produces deceptively
+    /// successful audio that no longer matches the source text.
     private func phonemize(_ text: String) async throws -> String {
-        let words = text
-            .split(whereSeparator: { $0 == " " || $0.isNewline || $0 == "\t" })
-            .map(String.init)
+        let tokens = KokoroTextNormalizer.tokens(from: text)
         var parts: [String] = []
-        parts.reserveCapacity(words.count)
-        for word in words {
-            if let phs = try await g2p.phonemize(word: word) {
-                parts.append(phs.joined())
+        parts.reserveCapacity(tokens.count)
+        for token in tokens {
+            var tokenOutput = ""
+            for part in token {
+                switch part {
+                case .word(let word):
+                    guard let phs = try await g2p.phonemize(word: word) else {
+                        throw KokoroAneError.phonemizationFailed(word: word)
+                    }
+                    tokenOutput.append(contentsOf: phs.joined())
+                case .punctuation(let punctuation):
+                    tokenOutput.append(punctuation)
+                }
             }
+            if !tokenOutput.isEmpty { parts.append(tokenOutput) }
         }
         return parts.joined(separator: " ")
     }
@@ -228,6 +239,65 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
             hasher.update(data: chunk)
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// The CoreML G2P model accepts lexical words, not attached quote and comma
+/// characters. Keep punctuation as its own part so it survives synthesis.
+enum KokoroTextPart: Equatable, Sendable {
+    case word(String)
+    case punctuation(Character)
+}
+
+enum KokoroTextNormalizer {
+    static func parts(from text: String) -> [KokoroTextPart] {
+        tokens(from: text).flatMap { $0 }
+    }
+
+    static func tokens(from text: String) -> [[KokoroTextPart]] {
+        text.split(whereSeparator: { $0.isWhitespace }).map(partsInWhitespaceToken)
+    }
+
+    private static func partsInWhitespaceToken(_ token: Substring) -> [KokoroTextPart] {
+        let characters = Array(token)
+        var result: [KokoroTextPart] = []
+        var word = ""
+
+        func flushWord() {
+            guard !word.isEmpty else { return }
+            result.append(.word(word))
+            word.removeAll(keepingCapacity: true)
+        }
+
+        for index in characters.indices {
+            let character = normalized(characters[index])
+            if character.isLetter || character.isNumber {
+                word.append(character)
+                continue
+            }
+
+            let isConnector = (character == "'" || character == "-")
+                && !word.isEmpty
+                && characters.indices.contains(index + 1)
+                && normalized(characters[index + 1]).isLetter
+            if isConnector {
+                word.append(character)
+            } else {
+                flushWord()
+                result.append(.punctuation(character))
+            }
+        }
+        flushWord()
+        return result
+    }
+
+    private static func normalized(_ character: Character) -> Character {
+        switch character {
+        case "’", "‘": return "'"
+        case "“", "”": return "\""
+        case "–", "‑": return "-"
+        default: return character
+        }
     }
 }
 

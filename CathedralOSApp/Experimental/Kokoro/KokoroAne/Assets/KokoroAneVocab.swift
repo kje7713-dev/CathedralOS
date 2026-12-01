@@ -34,8 +34,8 @@ struct KokoroAneVocab: Sendable {
     }
 
     /// Encode an IPA phoneme string into `[BOS, ...ids, EOS]` int32 tokens.
-    /// Phonemes not in the vocab are silently dropped (matches the Python
-    /// reference: `filter(lambda i: i is not None, map(lambda p: vocab.get(p), ps))`).
+    /// Every phoneme must be representable. Silently dropping a symbol changes
+    /// the spoken text and can make a whole word sound missing.
     func encode(_ phonemes: String) throws -> [Int32] {
         if phonemes.count > KokoroAneConstants.maxPhonemeLength {
             throw KokoroAneError.phonemeSequenceTooLong(phonemes.count)
@@ -44,9 +44,10 @@ struct KokoroAneVocab: Sendable {
         ids.reserveCapacity(phonemes.count + 2)
         ids.append(KokoroAneConstants.bosTokenId)
         for ch in phonemes {
-            if let id = map[ch] {
-                ids.append(id)
+            guard let id = map[ch] else {
+                throw KokoroAneError.unknownPhoneme(ch)
             }
+            ids.append(id)
         }
         ids.append(KokoroAneConstants.eosTokenId)
         return ids

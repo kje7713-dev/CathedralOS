@@ -9,6 +9,8 @@ enum KokoroAneError: Error, LocalizedError {
     case voicePackMissing(URL)
     case invalidVoicePack(String)
     case phonemeSequenceTooLong(Int)
+    case phonemizationFailed(word: String)
+    case unknownPhoneme(Character)
     case inputProcessingFailed(String)
     case acousticFramesExceedCap(have: Int, cap: Int)
     case predictionFailed(stage: String, underlying: Error)
@@ -31,6 +33,10 @@ enum KokoroAneError: Error, LocalizedError {
             return "KokoroAne voice pack is invalid: \(detail)"
         case .phonemeSequenceTooLong(let n):
             return "KokoroAne phoneme sequence has \(n) characters (max \(KokoroAneConstants.maxPhonemeLength))."
+        case .phonemizationFailed(let word):
+            return "KokoroAne could not phonemize the word '\(word)'."
+        case .unknownPhoneme(let phoneme):
+            return "KokoroAne acoustic vocabulary is missing phoneme '\(phoneme)'."
         case .inputProcessingFailed(let detail):
             return "KokoroAne input processing failed: \(detail)"
         case .acousticFramesExceedCap(let have, let cap):
