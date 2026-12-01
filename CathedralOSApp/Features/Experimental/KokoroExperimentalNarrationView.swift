@@ -216,6 +216,8 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
         generationTask?.cancel()
         isPlaying = false
         wasPlayingBeforeBackground = false
+        wasPlayingBeforeInterruption = false
+        wasInterrupted = false
         shouldResumeAfterInterruption = false
         status = "Paused."
         refreshDiagnostics()
@@ -231,6 +233,8 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
         isPlaying = false
         wasPlayingBeforeBackground = false
+        wasPlayingBeforeInterruption = false
+        wasInterrupted = false
         shouldResumeAfterInterruption = false
         hasStarted = false
         segments = []
@@ -396,8 +400,8 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
                 // Retrying here covers devices that do not emit a matching
                 // interruption for the lock-screen transition.
                 if KokoroBackgroundPlayback.shouldScheduleRecovery(
-                    wasInterrupted: self.wasInterrupted,
                     wasPlayingBeforeBackground: self.wasPlayingBeforeBackground,
+                    wasPlayingBeforeInterruption: self.wasPlayingBeforeInterruption,
                     isPlaying: self.isPlaying
                 ) { self.scheduleRecovery() }
                 self.refreshDiagnostics()
@@ -407,8 +411,8 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if KokoroBackgroundPlayback.shouldScheduleRecovery(
-                    wasInterrupted: self.wasInterrupted,
                     wasPlayingBeforeBackground: self.wasPlayingBeforeBackground,
+                    wasPlayingBeforeInterruption: self.wasPlayingBeforeInterruption,
                     isPlaying: self.isPlaying
                 ) { self.scheduleRecovery() }
                 self.enteredBackgroundAt = nil
@@ -452,18 +456,20 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
             // settle before reactivating the engine and player node.
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled else { return }
-            guard let self, !self.wasInterrupted else { return }
+            guard let self,
+                  !self.wasInterrupted || self.wasPlayingBeforeInterruption || self.shouldResumeAfterInterruption
+            else { return }
             self.recoverAudioSession()
         }
     }
 
     private func recoverAudioSession() {
-        guard !wasInterrupted else { return }
+        guard !wasInterrupted || wasPlayingBeforeInterruption || shouldResumeAfterInterruption else { return }
         guard hasStarted,
               KokoroBackgroundPlayback.shouldResume(
                   wasPlayingBeforeBackground: wasPlayingBeforeBackground,
                   isPlaying: isPlaying
-              ) || shouldResumeAfterInterruption,
+              ) || wasPlayingBeforeInterruption || shouldResumeAfterInterruption,
               nextSegmentIndex < segments.count || bufferedSeconds > 0.05
         else { return }
         do {
@@ -481,6 +487,8 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
         }
         playerNode.play()
         isPlaying = true
+        wasInterrupted = false
+        wasPlayingBeforeInterruption = false
         wasPlayingBeforeBackground = false
         shouldResumeAfterInterruption = false
         updateNowPlaying()
@@ -563,14 +571,14 @@ enum KokoroBackgroundPlayback {
     }
 
     static func shouldScheduleRecovery(
-        wasInterrupted: Bool,
         wasPlayingBeforeBackground: Bool,
+        wasPlayingBeforeInterruption: Bool,
         isPlaying: Bool
     ) -> Bool {
-        !wasInterrupted && shouldResume(
+        shouldResume(
             wasPlayingBeforeBackground: wasPlayingBeforeBackground,
             isPlaying: isPlaying
-        )
+        ) || wasPlayingBeforeInterruption
     }
 
     static func shouldResumeAfterInterruption(

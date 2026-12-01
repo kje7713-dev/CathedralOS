@@ -6,10 +6,20 @@ import Foundation
 enum KokoroExperimentalTextSegmenter {
     static let maximumCharacters = 700
 
+    enum PassageKind: Equatable {
+        case narration
+        case dialogue
+    }
+
+    struct Passage: Equatable {
+        let text: String
+        let kind: PassageKind
+    }
+
     static func segments(from source: String) -> [String] {
-        let passages = dialoguePassages(from: source)
+        let passageTexts = passages(from: source).map(\.text)
         var sentences: [String] = []
-        for passage in passages {
+        for passage in passageTexts {
             passage.enumerateSubstrings(
                 in: passage.startIndex..<passage.endIndex,
                 options: [.bySentences, .substringNotRequired]
@@ -43,8 +53,8 @@ enum KokoroExperimentalTextSegmenter {
     /// Gives quoted dialogue its own synthesis request. Kokoro then gets a
     /// complete conversational phrase instead of trying to perform prose,
     /// attribution, and quote delimiters in one acoustic span.
-    private static func dialoguePassages(from source: String) -> [String] {
-        var passages: [String] = []
+    static func passages(from source: String) -> [Passage] {
+        var passages: [Passage] = []
         var outside = ""
         var dialogue = ""
         var inDialogue = false
@@ -53,13 +63,13 @@ enum KokoroExperimentalTextSegmenter {
 
         func appendOutside() {
             let value = spokenBoundary(outside)
-            if !value.isEmpty { passages.append(value) }
+            if !value.isEmpty { passages.append(Passage(text: value, kind: .narration)) }
             outside = ""
         }
 
         func appendDialogue() {
-            let value = spokenBoundary(dialogue)
-            if !value.isEmpty { passages.append(value) }
+            let value = spokenDialogue(dialogue)
+            if !value.isEmpty { passages.append(Passage(text: value, kind: .dialogue)) }
             dialogue = ""
         }
 
@@ -105,6 +115,13 @@ enum KokoroExperimentalTextSegmenter {
 
     private static func spokenBoundary(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func spokenDialogue(_ value: String) -> String {
+        spokenBoundary(value)
+            .replacingOccurrences(of: "“", with: "")
+            .replacingOccurrences(of: "”", with: "")
+            .replacingOccurrences(of: "\"", with: "")
     }
 
     private enum QuoteStyle {
