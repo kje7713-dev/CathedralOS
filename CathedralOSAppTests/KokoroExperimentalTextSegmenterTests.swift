@@ -88,6 +88,11 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
             KokoroSpeechTextNormalizer.normalize("“You came after all,” said Thomas."),
             "You came after all, said Thomas."
         )
+        XCTAssertTrue(
+            KokoroSpeechTextNormalizer.normalize("“”")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .isEmpty
+        )
     }
 
     func testBackgroundPlaybackResumesOnlyForActiveNarration() {
