@@ -62,7 +62,11 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
         #if targetEnvironment(simulator)
         self.store = KokoroAneModelStore(directory: modelsDir, computeUnits: .cpuOnly, variant: .english)
         #else
-        self.store = KokoroAneModelStore(directory: modelsDir, computeUnits: .default, variant: .english)
+        // The default profile sends Prosody, Noise, and Tail through `.all`.
+        // On iPhone15,4/iOS 27.2.1 that selected MPSGraph's GPU reshape path,
+        // which aborts inside Metal during inference. Keep the device POC on
+        // CPU + Neural Engine for stability; the simulator remains CPU-only.
+        self.store = KokoroAneModelStore(directory: modelsDir, computeUnits: .allAne, variant: .english)
         #endif
         self.g2p = G2PModel(modelsDirectory: modelsDir)
     }
