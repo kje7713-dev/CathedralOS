@@ -17,4 +17,31 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         XCTAssertTrue(segments.allSatisfy { $0.count <= KokoroExperimentalTextSegmenter.maximumCharacters })
         XCTAssertEqual(segments.joined(separator: " "), input)
     }
+
+    func testTextNormalizerSeparatesPunctuationFromG2PWords() {
+        XCTAssertEqual(
+            KokoroTextNormalizer.parts(from: "“You came,” said Thomas."),
+            [
+                .punctuation("\""), .word("You"), .word("came"),
+                .punctuation(","), .punctuation("\""),
+                .word("said"), .word("Thomas"), .punctuation("."),
+            ]
+        )
+    }
+
+    func testTextNormalizerPreservesContractionsAndHyphenatedWords() {
+        XCTAssertEqual(
+            KokoroTextNormalizer.parts(from: "They’d re-check it."),
+            [.word("They'd"), .word("re-check"), .word("it"), .punctuation(".")]
+        )
+    }
+
+    func testAcousticVocabRejectsUnknownPhonemesInsteadOfDroppingThem() {
+        let vocab = KokoroAneVocab(map: ["a": 1, " ": 2])
+        XCTAssertThrowsError(try vocab.encode("a?")) { error in
+            guard case KokoroAneError.unknownPhoneme("?") = error else {
+                return XCTFail("Expected unknown phoneme error, got \(error)")
+            }
+        }
+    }
 }
