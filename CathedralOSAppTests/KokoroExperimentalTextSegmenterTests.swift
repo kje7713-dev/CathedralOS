@@ -70,4 +70,16 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         let lexicon = KokoroUSLexicon.load(from: url)
         XCTAssertEqual(lexicon.pronunciation(for: "record"), "ɹˈɛkəɹd")
     }
+
+    func testCompletedPlaybackCanReplayFromFirstSegment() {
+        XCTAssertTrue(KokoroPlaybackRun.needsReplay(
+            isPlaying: false, nextSegmentIndex: 7, segmentCount: 7
+        ))
+        XCTAssertFalse(KokoroPlaybackRun.needsReplay(
+            isPlaying: false, nextSegmentIndex: 3, segmentCount: 7
+        ))
+        XCTAssertFalse(KokoroPlaybackRun.needsReplay(
+            isPlaying: true, nextSegmentIndex: 7, segmentCount: 7
+        ))
+    }
 }

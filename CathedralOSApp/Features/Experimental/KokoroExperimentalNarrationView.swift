@@ -163,6 +163,21 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
             return
         }
         if hasStarted, !segments.isEmpty {
+            if KokoroPlaybackRun.needsReplay(
+                isPlaying: isPlaying,
+                nextSegmentIndex: nextSegmentIndex,
+                segmentCount: segments.count
+            ) {
+                generationTask = nil
+                generationID = UUID()
+                nextSegmentIndex = 0
+                bufferedSeconds = 0
+                generatedPassages = 0
+                playedPassages = 0
+                underruns = 0
+                firstAudioAt = nil
+                playbackStartedAt = Date()
+            }
             activateAndPlay()
             startGenerationIfNeeded()
             return
@@ -454,4 +469,13 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
 
     Their journey would cross the old railway, the flooded valley, and a town whose name appeared differently in every surviving record. By dawn they would need to choose between the safe road and the true one.
     """
+}
+
+/// Identifies a completed narration that can be started again from its first
+/// segment. Paused playback has not exhausted its segment list and therefore
+/// continues from its current position.
+enum KokoroPlaybackRun {
+    static func needsReplay(isPlaying: Bool, nextSegmentIndex: Int, segmentCount: Int) -> Bool {
+        !isPlaying && segmentCount > 0 && nextSegmentIndex >= segmentCount
+    }
 }
