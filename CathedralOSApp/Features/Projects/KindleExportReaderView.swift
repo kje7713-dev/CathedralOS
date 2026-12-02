@@ -175,33 +175,35 @@ struct KindleExportReaderView: View {
             }
             .sheet(isPresented: $showingVoicePicker) {
                 NavigationStack {
-                    if speech.provider == .kokoro {
-                        List {
-                            Section("Narration voice") {
-                                ForEach(VoiceStyle.allCases, id: \.self) { voice in
-                                    kokoroVoiceButton(voice, dialogue: false)
-                                }
-                            }
-                            Section("Dialogue voice") {
-                                ForEach(VoiceStyle.allCases, id: \.self) { voice in
-                                    kokoroVoiceButton(voice, dialogue: true)
-                                }
-                            }
-                        }
-                    } else {
-                        List(speech.voices, id: \.identifier) { voice in
-                            Button {
-                                speech.selectVoice(voice)
-                                showingVoicePicker = false
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(voice.name).foregroundStyle(.primary)
-                                        Text("\(voice.language.code.bcp47) · \(voice.qualityLabel)")
-                                            .font(.caption).foregroundStyle(.secondary)
+                    Group {
+                        if speech.provider == .kokoro {
+                            List {
+                                Section("Narration voice") {
+                                    ForEach(VoiceStyle.allCases, id: \.self) { voice in
+                                        kokoroVoiceButton(voice, dialogue: false)
                                     }
-                                    Spacer()
-                                    if voice.identifier == speech.selectedVoiceIdentifier { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                                }
+                                Section("Dialogue voice") {
+                                    ForEach(VoiceStyle.allCases, id: \.self) { voice in
+                                        kokoroVoiceButton(voice, dialogue: true)
+                                    }
+                                }
+                            }
+                        } else {
+                            List(speech.voices, id: \.identifier) { voice in
+                                Button {
+                                    speech.selectVoice(voice)
+                                    showingVoicePicker = false
+                                } label: {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(voice.name).foregroundStyle(.primary)
+                                            Text("\(voice.language.code.bcp47) · \(voice.qualityLabel)")
+                                                .font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        if voice.identifier == speech.selectedVoiceIdentifier { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                                    }
                                 }
                             }
                         }
