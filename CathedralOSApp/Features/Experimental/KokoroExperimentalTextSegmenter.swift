@@ -168,21 +168,53 @@ enum KokoroExperimentalTextSegmenter {
 actor KokoroReadiumPassageStream {
     private let iterator: ContentIterator
     private var pending: [KokoroExperimentalTextSegmenter.Passage] = []
+    private var resumeAfter: Locator?
 
-    init(iterator: ContentIterator) {
+    init(iterator: ContentIterator, resumeAfter: Locator? = nil) {
         self.iterator = iterator
+        self.resumeAfter = resumeAfter
     }
 
     func next() async throws -> KokoroExperimentalTextSegmenter.Passage? {
-        if !pending.isEmpty { return pending.removeFirst() }
-        while let element = try await iterator.next() {
+        while true {
+            if !pending.isEmpty {
+                if let resumeAfter,
+                   let highlight = resumeAfter.text.highlight,
+                   let index = pending.firstIndex(where: {
+                       $0.text == highlight
+                           && (resumeAfter.text.before == nil || $0.locator?.text.before == resumeAfter.text.before)
+                   }) {
+                    pending.removeFirst(index + 1)
+                    self.resumeAfter = nil
+                    continue
+                }
+                self.resumeAfter = nil
+                return pending.removeFirst()
+            }
+
+            guard let element = try await iterator.next() else { return nil }
             guard let text = (element as? TextualContentElement)?.text,
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            pending = KokoroExperimentalTextSegmenter.boundedPassages(from: text).map {
-                .init(text: $0.text, kind: $0.kind, locator: element.locator)
+            let passages = KokoroExperimentalTextSegmenter.boundedPassages(from: text)
+            pending = passages.enumerated().map { index, passage in
+                .init(
+                    text: passage.text,
+                    kind: passage.kind,
+                    locator: KokoroReadiumPassageLocator.make(
+                        text: passage.text,
+                        before: index > 0 ? passages[index - 1].text : nil,
+                        from: element.locator
+                    )
+                )
             }
-            if !pending.isEmpty { return pending.removeFirst() }
         }
-        return nil
+    }
+}
+
+enum KokoroReadiumPassageLocator {
+    static func make(text: String, before: String?, from locator: Locator) -> Locator {
+        locator.copy(text: {
+            $0 = Locator.Text(before: before, highlight: text)
+        })
     }
 }

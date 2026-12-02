@@ -538,7 +538,10 @@ private final class ReadiumEPUBViewController: UIViewController {
         guard let publication,
               let content = publication.content(from: lastKokoroLocator ?? navigator?.currentLocation),
               let kokoroController else { return }
-        let stream = KokoroReadiumPassageStream(iterator: content.iterator())
+        let stream = KokoroReadiumPassageStream(
+            iterator: content.iterator(),
+            resumeAfter: lastKokoroLocator
+        )
         kokoroPassageStream = stream
         kokoroController.play(passages: { try await stream.next() })
         speech.state = .playing

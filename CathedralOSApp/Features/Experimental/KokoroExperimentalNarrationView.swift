@@ -242,6 +242,15 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
             refreshDiagnostics()
             return
         }
+        if KokoroPlaybackRun.shouldResumeLazySource(
+            isPlaying: isPlaying,
+            hasStarted: hasStarted,
+            hasPassageProvider: passageProvider != nil
+        ) {
+            guard activateAndPlay() else { return }
+            startGenerationIfNeeded()
+            return
+        }
         if hasStarted, !segments.isEmpty {
             if KokoroPlaybackRun.needsReplay(
                 isPlaying: isPlaying,
@@ -978,6 +987,14 @@ enum KokoroExperimentalVoiceSelection {
 /// segment. Paused playback has not exhausted its segment list and therefore
 /// continues from its current position.
 enum KokoroPlaybackRun {
+    static func shouldResumeLazySource(
+        isPlaying: Bool,
+        hasStarted: Bool,
+        hasPassageProvider: Bool
+    ) -> Bool {
+        !isPlaying && hasStarted && hasPassageProvider
+    }
+
     static func needsReplay(isPlaying: Bool, nextSegmentIndex: Int, segmentCount: Int) -> Bool {
         !isPlaying && segmentCount > 0 && nextSegmentIndex >= segmentCount
     }

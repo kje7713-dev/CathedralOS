@@ -232,6 +232,33 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         XCTAssertTrue(passages.allSatisfy { $0.locator == locator })
     }
 
+    func testReadiumPassageLocatorsIdentifyTheCompletedSentence() {
+        let elementLocator = Locator(href: URL(string: "chapter.xhtml")!, mediaType: .xhtml)
+        let locator = KokoroReadiumPassageLocator.make(
+            text: "The second sentence.",
+            before: "The first sentence.",
+            from: elementLocator
+        )
+
+        XCTAssertEqual(locator.href, elementLocator.href)
+        XCTAssertEqual(locator.locations, elementLocator.locations)
+        XCTAssertEqual(locator.text.highlight, "The second sentence.")
+        XCTAssertEqual(locator.text.before, "The first sentence.")
+    }
+
+    func testPausedLazyReadiumPlaybackCanResumeBeforeFirstPassageIsGenerated() {
+        XCTAssertTrue(KokoroPlaybackRun.shouldResumeLazySource(
+            isPlaying: false,
+            hasStarted: true,
+            hasPassageProvider: true
+        ))
+        XCTAssertFalse(KokoroPlaybackRun.shouldResumeLazySource(
+            isPlaying: false,
+            hasStarted: true,
+            hasPassageProvider: false
+        ))
+    }
+
     func testProductionNarrationProviderKeepsAppleFallbackAvailable() {
         XCTAssertEqual(EPUBNarrationProvider.allCases, [.kokoro, .apple])
         XCTAssertEqual(VoiceStyle.allCases.count, 28)
