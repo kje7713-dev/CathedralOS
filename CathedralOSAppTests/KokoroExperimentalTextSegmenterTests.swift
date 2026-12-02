@@ -223,7 +223,7 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
     }
 
     func testBoundedReadiumPassagesPreserveTheirLocator() {
-        let locator = Locator(href: "chapter.xhtml", mediaType: .xhtml)
+        let locator = Locator(href: URL(string: "chapter.xhtml")!, mediaType: .xhtml)
         let passages = KokoroExperimentalTextSegmenter.boundedPassages(
             from: .init(text: "The first sentence. The second sentence.", kind: .narration, locator: locator)
         )
@@ -244,7 +244,7 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let store = EPUBReadingProgressStore(defaults: defaults)
-        let locator = Locator(href: "chapter.xhtml", mediaType: .xhtml)
+        let locator = Locator(href: URL(string: "chapter.xhtml")!, mediaType: .xhtml)
         store.saveNarrationCheckpoint(locator, publicationKey: "book")
 
         XCTAssertEqual(
