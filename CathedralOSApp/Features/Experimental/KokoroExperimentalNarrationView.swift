@@ -13,6 +13,7 @@ struct KokoroExperimentalNarrationView: View {
             Section("Text") {
                 Picker("Sample", selection: $controller.sampleSelection) {
                     Text("Short fiction sample").tag(KokoroSampleSelection.short)
+                    Text("Long Kokoro stress sample (~10 min)").tag(KokoroSampleSelection.long)
                     Text("Custom text").tag(KokoroSampleSelection.custom)
                 }
                 if controller.sampleSelection == .custom {
@@ -107,6 +108,7 @@ struct KokoroExperimentalNarrationView: View {
 
 private enum KokoroSampleSelection: Hashable {
     case short
+    case long
     case custom
 }
 
@@ -114,7 +116,14 @@ private enum KokoroSampleSelection: Hashable {
 private final class KokoroExperimentalNarrationController: NSObject, ObservableObject, @preconcurrency AVAudioPlayerDelegate {
     @Published var sampleSelection: KokoroSampleSelection = .short {
         didSet {
-            if sampleSelection == .short { text = Self.shortSample }
+            switch sampleSelection {
+            case .short:
+                text = Self.shortSample
+            case .long:
+                text = Self.longSample
+            case .custom:
+                break
+            }
         }
     }
     @Published var text = ""
@@ -838,6 +847,11 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
 
     Their journey would cross the old railway, the flooded valley, and a town whose name appeared differently in every surviving record. By dawn they would need to choose between the safe road and the true one.
     """
+
+    /// A deterministic multi-minute stress run that preserves both narration
+    /// and dialogue passages while exercising sustained on-device synthesis.
+    private static let longSample = Array(repeating: shortSample, count: 16)
+        .joined(separator: "\n\n")
 }
 
 extension VoiceStyle {
