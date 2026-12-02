@@ -555,13 +555,25 @@ private final class ReadiumEPUBViewController: UIViewController {
         guard speech.provider != provider else { return }
         let wasPlaying = shouldPlay ?? (speech.state == .playing)
         let checkpoint = transitionCheckpoint ?? currentNarrationCheckpoint()
-        speechSynthesizer?.stop()
+        let oldSpeechSynthesizer = speechSynthesizer
+        speechSynthesizer = nil
+        oldSpeechSynthesizer?.stop()
         kokoroController?.stop()
         kokoroPassageStream = nil
         clearNowPlaying()
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        if provider == .apple {
+            guard let replacement = makeAppleSynthesizer() else {
+                speech.state = .unavailable
+                return
+            }
+            speechSynthesizer = replacement
+            if let selectedVoiceIdentifier = speech.selectedVoiceIdentifier {
+                replacement.config.voiceIdentifier = selectedVoiceIdentifier
+            }
+        }
+        let previousProvider = speech.provider
         speech.provider = provider
-        UserDefaults.standard.set(provider.rawValue, forKey: "cathedralos.reader.narration-provider")
         if provider == .kokoro {
             lastKokoroLocator = checkpoint
         } else {
@@ -573,11 +585,34 @@ private final class ReadiumEPUBViewController: UIViewController {
         }
         speech.state = provider == .kokoro ? .ready : (speechSynthesizer == nil ? .unavailable : .ready)
         guard speech.state != .unavailable else { return }
+        let started: Bool
         if provider == .kokoro {
-            startKokoroNarration(from: checkpoint, shouldPlay: wasPlaying)
+            started = startKokoroNarration(from: checkpoint, shouldPlay: wasPlaying)
         } else {
-            startAppleNarration(from: checkpoint, shouldPlay: wasPlaying)
+            started = startAppleNarration(from: checkpoint, shouldPlay: wasPlaying)
         }
+        guard started else {
+            speech.provider = previousProvider
+            speechSynthesizer = nil
+            speech.state = .unavailable
+            return
+        }
+        UserDefaults.standard.set(provider.rawValue, forKey: "cathedralos.reader.narration-provider")
+    }
+
+    private func makeAppleSynthesizer() -> PublicationSpeechSynthesizer? {
+        guard let publication, let narrationUtteranceDelegate else { return nil }
+        return PublicationSpeechSynthesizer(
+            publication: publication,
+            audioSessionConfig: .init(
+                category: .playback,
+                mode: .spokenAudio,
+                routeSharingPolicy: .longFormAudio,
+                options: [.duckOthers]
+            ),
+            engineFactory: { AVTTSEngine(delegate: narrationUtteranceDelegate) },
+            delegate: self
+        )
     }
 
     private func currentNarrationCheckpoint() -> Locator? {
@@ -589,14 +624,15 @@ private final class ReadiumEPUBViewController: UIViewController {
         }
     }
 
-    private func startAppleNarration(from locator: Locator?, shouldPlay: Bool) {
+    private func startAppleNarration(from locator: Locator?, shouldPlay: Bool) -> Bool {
         guard let speechSynthesizer else {
             speech.state = .unavailable
-            return
+            return false
         }
         pauseAppleAfterStart = !shouldPlay
         UIApplication.shared.beginReceivingRemoteControlEvents()
         speechSynthesizer.start(from: locator)
+        return true
     }
 
     func offerAppleFallback() {
@@ -622,7 +658,7 @@ private final class ReadiumEPUBViewController: UIViewController {
         }
     }
 
-    private func startKokoroNarration(from explicitLocator: Locator? = nil, shouldPlay: Bool = true) {
+    private func startKokoroNarration(from explicitLocator: Locator? = nil, shouldPlay: Bool = true) -> Bool {
         let currentLocation = navigator?.currentLocation
         let contentStart = explicitLocator ?? currentLocation ?? lastKokoroLocator
         let resumeLocator = explicitLocator ?? (
@@ -634,7 +670,7 @@ private final class ReadiumEPUBViewController: UIViewController {
         )
         guard let publication,
               let content = publication.content(from: contentStart),
-              let kokoroController else { return }
+              let kokoroController else { return false }
         let stream = KokoroReadiumPassageStream(
             iterator: content.iterator(),
             resumeAfter: resumeLocator
@@ -647,6 +683,7 @@ private final class ReadiumEPUBViewController: UIViewController {
             kokoroController.pause()
             speech.state = .paused
         }
+        return true
     }
 
     private func saveKokoroLocator(_ locator: Locator) {

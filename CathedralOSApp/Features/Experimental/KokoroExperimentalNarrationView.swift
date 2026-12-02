@@ -151,6 +151,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
     private var segments: [KokoroExperimentalTextSegmenter.Passage] = []
     private var passageProvider: (@Sendable () async throws -> KokoroExperimentalTextSegmenter.Passage?)?
     private var sourceExhausted = true
+    private var scheduledPassages: [KokoroExperimentalTextSegmenter.Passage] = []
     private var nextSegmentIndex = 0
     private var bufferedSeconds = 0.0
     private var generatedPassages = 0
@@ -380,6 +381,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         shouldResumeAfterInterruption = false
         hasStarted = false
         segments = []
+        scheduledPassages = []
         passageProvider = nil
         sourceExhausted = true
         nextSegmentIndex = 0
@@ -446,7 +448,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         nextSegmentIndex = 0
         bufferedSeconds = 0
         guard activateAndPlay() else { return }
-        schedule(samples: samples, locator: nil)
+        schedule(samples: samples, passage: nil)
         isPreparing = false
         status = "Playing pregenerated PCM diagnostic (120.0s)."
         recordDiagnostic("pregenerated PCM diagnostic started; duration=120.0s")
@@ -531,6 +533,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         dialogueVoice: String,
         speed: Float
     ) async {
+        guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
         recordDiagnostic("inference started; computeMode=\(computeMode.rawValue), passages=\(segments.count)")
         // Provisioning downloads a large snapshot in many requests. Keep that
         // work independent from the cancellable playback task so a SwiftUI
@@ -547,18 +550,17 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         }
 
         do {
+            guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
             status = "Preparing on-device model…"
             try await provisioningTask.value
         } catch {
             provisioningTask.cancel()
-            guard id == generationID else { return }
+            guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
             playerNode.pause()
             isPlaying = false
             isPreparing = false
             generationTask = nil
-            if Task.isCancelled {
-                recordDiagnostic("inference cancelled during provisioning")
-            } else if KokoroModelProvisioningRecovery.shouldPromptForDownload(
+            if KokoroModelProvisioningRecovery.shouldPromptForDownload(
                 error: error,
                 allowModelDownload: allowModelDownload
             ) {
@@ -631,7 +633,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
                 )
                 guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
                 let latency = Date().timeIntervalSince(started)
-                schedule(samples: samples, locator: segment.locator)
+                schedule(samples: samples, passage: segment)
                 nextSegmentIndex += 1
                 generatedPassages += 1
                 if firstAudioAt == nil { firstAudioAt = Date() }
@@ -661,7 +663,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         completePlaybackIfReady()
     }
 
-    private func schedule(samples: [Float], locator: Locator?) {
+    private func schedule(samples: [Float], passage: KokoroExperimentalTextSegmenter.Passage?) {
         guard !samples.isEmpty else { return }
         guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)) else { return }
@@ -671,17 +673,21 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         }
         let duration = Double(samples.count) / sampleRate
         bufferedSeconds += duration
+        if let passage { scheduledPassages.append(passage) }
         let scheduledPlaybackID = playbackID
         playerNode.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, scheduledPlaybackID == self.playbackID else { return }
                 self.bufferedSeconds = max(0, self.bufferedSeconds - duration)
                 self.playedPassages += 1
-                if !self.segments.isEmpty {
-                    self.segments.removeFirst()
-                    self.nextSegmentIndex = max(0, self.nextSegmentIndex - 1)
+                if let playedPassage = self.scheduledPassages.first {
+                    self.scheduledPassages.removeFirst()
+                    if let index = self.segments.firstIndex(of: playedPassage), index < self.nextSegmentIndex {
+                        self.segments.remove(at: index)
+                        self.nextSegmentIndex -= 1
+                    }
                 }
-                if let locator { self.onPassagePlayed?(locator) }
+                if let locator = passage?.locator { self.onPassagePlayed?(locator) }
                 self.recordDiagnostic("buffer played; remaining=\(String(format: "%.1f", self.bufferedSeconds))s")
                 self.completePlaybackIfReady()
                 self.refreshDiagnostics()
@@ -718,6 +724,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         hasStarted = false
         segments.removeAll(keepingCapacity: false)
         passageProvider = nil
+        scheduledPassages.removeAll(keepingCapacity: false)
         sourceExhausted = true
         nextSegmentIndex = 0
         bufferedSeconds = 0

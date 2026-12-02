@@ -181,7 +181,9 @@ actor KokoroReadiumPassageStream {
                 if let resumeAfter,
                    let highlight = resumeAfter.text.highlight,
                    let index = pending.firstIndex(where: {
-                       $0.text == highlight
+                       $0.locator?.href == resumeAfter.href
+                           && $0.locator?.locations == resumeAfter.locations
+                           && $0.text == highlight
                            && (resumeAfter.text.before == nil || $0.locator?.text.before == resumeAfter.text.before)
                    }) {
                     pending.removeFirst(index + 1)
