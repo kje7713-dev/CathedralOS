@@ -993,7 +993,6 @@ extension ReadiumEPUBViewController: EPUBNavigatorDelegate, PublicationSpeechSyn
         didFailWithError error: PublicationSpeechSynthesizer.Error
     ) {
         guard speech.provider == .apple, let activeSynthesizer = speechSynthesizer, synthesizer === activeSynthesizer else { return }
-        clearPendingProviderPreference()
         speech.state = .paused
     }
 }
