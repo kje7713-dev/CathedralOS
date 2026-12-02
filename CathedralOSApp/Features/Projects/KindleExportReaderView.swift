@@ -7,6 +7,13 @@ import ReadiumShared
 import ReadiumStreamer
 import SwiftUI
 
+enum EPUBNarrationProvider: String, CaseIterable {
+    case kokoro
+    case apple
+
+    var title: String { rawValue.capitalized }
+}
+
 @MainActor
 private final class EPUBSpeechModel: ObservableObject {
     enum State: Equatable {
@@ -19,6 +26,12 @@ private final class EPUBSpeechModel: ObservableObject {
     @Published var state: State = .unavailable
     @Published var voices: [TTSVoice] = []
     @Published var selectedVoiceIdentifier: String?
+    @Published var provider: EPUBNarrationProvider = .kokoro
+    @Published var kokoroNarrationVoice: VoiceStyle = .afHeart
+    @Published var kokoroDialogueVoice: VoiceStyle = .afBella
+    @Published var kokoroDownloadRequired = false
+    @Published var kokoroDownloadProgress = 0.0
+    @Published var kokoroSupported = true
     weak var reader: ReadiumEPUBViewController?
 
     var isAvailable: Bool { state != .unavailable }
@@ -36,6 +49,24 @@ private final class EPUBSpeechModel: ObservableObject {
         UserDefaults.standard.set(voice.identifier, forKey: "cathedralos.reader.voice")
         reader?.selectVoice(voice)
     }
+
+    func selectProvider(_ provider: EPUBNarrationProvider) {
+        self.provider = provider
+        UserDefaults.standard.set(provider.rawValue, forKey: "cathedralos.reader.narration-provider")
+        reader?.selectProvider(provider)
+    }
+
+    func selectKokoroNarrationVoice(_ voice: VoiceStyle) {
+        kokoroNarrationVoice = voice
+        UserDefaults.standard.set(voice.rawValue, forKey: "cathedralos.reader.kokoro-narration-voice")
+        reader?.selectKokoroNarrationVoice(voice)
+    }
+
+    func selectKokoroDialogueVoice(_ voice: VoiceStyle) {
+        kokoroDialogueVoice = voice
+        UserDefaults.standard.set(voice.rawValue, forKey: "cathedralos.reader.kokoro-dialogue-voice")
+        reader?.selectKokoroDialogueVoice(voice)
+    }
 }
 
 /// In-app EPUB reader backed by Readium's EPUB navigator.
@@ -49,12 +80,22 @@ struct KindleExportReaderView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var loadError: String?
     @State private var showingVoicePicker = false
+    @State private var showingProviderPicker = false
     @StateObject private var speech = EPUBSpeechModel()
 
     init(fileURL: URL, bookTitle: String, publicationKey: String? = nil) {
         self.fileURL = fileURL
         self.bookTitle = bookTitle
         self.publicationKey = publicationKey
+    }
+
+    @ViewBuilder
+    private func voiceRow(_ label: String, selected: Bool) -> some View {
+        HStack {
+            Text(label).foregroundStyle(.primary)
+            Spacer()
+            if selected { Image(systemName: "checkmark").foregroundStyle(.tint) }
+        }
     }
 
     var body: some View {
@@ -74,7 +115,12 @@ struct KindleExportReaderView: View {
                 }
                 if speech.isAvailable {
                     ToolbarItemGroup(placement: .primaryAction) {
-                        if !speech.voices.isEmpty {
+                        Button {
+                            showingProviderPicker = true
+                        } label: {
+                            Label(speech.provider.title, systemImage: "waveform")
+                        }
+                        if speech.provider == .kokoro || !speech.voices.isEmpty {
                             Button {
                                 showingVoicePicker = true
                             } label: {
@@ -95,6 +141,10 @@ struct KindleExportReaderView: View {
                             Label("Stop", systemImage: "stop.fill")
                         }
                         .disabled(speech.state == .ready)
+                        if speech.kokoroDownloadProgress > 0 && speech.kokoroDownloadProgress < 1 {
+                            ProgressView(value: speech.kokoroDownloadProgress)
+                                .frame(width: 70)
+                        }
                     }
                 }
             }
@@ -108,23 +158,41 @@ struct KindleExportReaderView: View {
             }
             .sheet(isPresented: $showingVoicePicker) {
                 NavigationStack {
-                    List(speech.voices, id: \.identifier) { voice in
-                        Button {
-                            speech.selectVoice(voice)
-                            showingVoicePicker = false
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(voice.name)
-                                        .foregroundStyle(.primary)
-                                    Text("\(voice.language.code.bcp47) · \(voice.qualityLabel)")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                    if speech.provider == .kokoro {
+                        List {
+                            Section("Narration voice") {
+                                ForEach(VoiceStyle.allCases, id: \.self) { voice in
+                                    Button {
+                                        speech.selectKokoroNarrationVoice(voice)
+                                    } label: {
+                                        voiceRow(voice.displayName, selected: voice == speech.kokoroNarrationVoice)
+                                    }
                                 }
-                                Spacer()
-                                if voice.identifier == speech.selectedVoiceIdentifier {
-                                    Image(systemName: "checkmark")
-                                        .foregroundStyle(.tint)
+                            }
+                            Section("Dialogue voice") {
+                                ForEach(VoiceStyle.allCases, id: \.self) { voice in
+                                    Button {
+                                        speech.selectKokoroDialogueVoice(voice)
+                                    } label: {
+                                        voiceRow(voice.displayName, selected: voice == speech.kokoroDialogueVoice)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        List(speech.voices, id: \.identifier) { voice in
+                            Button {
+                                speech.selectVoice(voice)
+                                showingVoicePicker = false
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(voice.name).foregroundStyle(.primary)
+                                        Text("\(voice.language.code.bcp47) · \(voice.qualityLabel)")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if voice.identifier == speech.selectedVoiceIdentifier { Image(systemName: "checkmark").foregroundStyle(.tint) }
                                 }
                             }
                         }
@@ -133,6 +201,40 @@ struct KindleExportReaderView: View {
                     .navigationBarTitleDisplayMode(.inline)
                 }
                 .presentationDetents([.medium, .large])
+            }
+            .confirmationDialog(
+                "Download Kokoro narration model?",
+                isPresented: $speech.kokoroDownloadRequired,
+                titleVisibility: .visible
+            ) {
+                Button("Download (~159 MB)") {
+                    speech.reader?.confirmKokoroDownload()
+                }
+                Button("Use Apple narration") {
+                    speech.selectProvider(.apple)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Kokoro runs on this iPhone after a one-time model download. You can use Apple narration while it is unavailable.")
+            }
+            .sheet(isPresented: $showingProviderPicker) {
+                NavigationStack {
+                    List(EPUBNarrationProvider.allCases.filter { $0 == .apple || speech.kokoroSupported }, id: \.self) { provider in
+                        Button {
+                            speech.selectProvider(provider)
+                            showingProviderPicker = false
+                        } label: {
+                            HStack {
+                                Text(provider.title)
+                                Spacer()
+                                if provider == speech.provider { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                    .navigationTitle("Narration Provider")
+                    .navigationBarTitleDisplayMode(.inline)
+                }
+                .presentationDetents([.medium])
             }
         }
     }
@@ -181,7 +283,10 @@ private final class ReadiumEPUBViewController: UIViewController {
     private let progressStore = EPUBReadingProgressStore()
     private let onError: @MainActor (String) -> Void
     private var navigator: EPUBNavigatorViewController?
+    private var publication: Publication?
     private var speechSynthesizer: PublicationSpeechSynthesizer?
+    private var kokoroController: KokoroNarrationController?
+    private var kokoroPassageStream: KokoroReadiumPassageStream?
     private var narrationUtteranceDelegate: AppleNarrationUtteranceDelegate?
     private var loadTask: Task<Void, Never>?
     private var interruptionObserver: NSObjectProtocol?
@@ -189,6 +294,7 @@ private final class ReadiumEPUBViewController: UIViewController {
     private var remoteCommandTokens: [(MPRemoteCommand, Any)] = []
     private var wasPlayingBeforeInterruption = false
     private var lastSpeechLocator: Locator?
+    private var lastKokoroLocator: Locator?
 
     init(fileURL: URL, bookTitle: String, speech: EPUBSpeechModel, publicationKey: String?, onError: @escaping @MainActor (String) -> Void) {
         self.fileURL = fileURL
@@ -198,6 +304,24 @@ private final class ReadiumEPUBViewController: UIViewController {
         self.onError = onError
         super.init(nibName: nil, bundle: nil)
         speech.reader = self
+        let savedProvider = UserDefaults.standard.string(forKey: "cathedralos.reader.narration-provider")
+        speech.provider = EPUBNarrationProvider(rawValue: savedProvider ?? "kokoro") ?? .kokoro
+        let kokoro = KokoroNarrationController(ownsRemoteCommands: false)
+        kokoro.allowModelDownload = false
+        kokoro.onModelDownloadRequired = { [weak speech] in
+            speech?.kokoroDownloadRequired = true
+            speech?.state = .ready
+        }
+        kokoro.onModelDownloadProgress = { [weak speech] progress in
+            speech?.kokoroDownloadProgress = progress
+        }
+        kokoro.onPassagePlayed = { [weak self] locator in
+            self?.saveKokoroLocator(locator)
+        }
+        kokoro.onPlaybackFinished = { [weak speech] in
+            speech?.state = .ready
+        }
+        kokoroController = kokoro
         interruptionObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: AVAudioSession.sharedInstance(),
@@ -280,6 +404,7 @@ private final class ReadiumEPUBViewController: UIViewController {
     }
 
     private func updateNowPlaying(isPlaying: Bool) {
+        guard speech.provider == .apple else { return }
         var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
         info[MPMediaItemPropertyTitle] = bookTitle
         info[MPMediaItemPropertyArtist] = "StoryDonkey"
@@ -292,6 +417,21 @@ private final class ReadiumEPUBViewController: UIViewController {
     }
 
     func toggleSpeech() {
+        if speech.provider == .kokoro {
+            switch speech.state {
+            case .ready:
+                startKokoroNarration()
+            case .playing:
+                kokoroController?.pause()
+                speech.state = .paused
+            case .paused:
+                kokoroController?.play()
+                speech.state = .playing
+            case .unavailable:
+                break
+            }
+            return
+        }
         guard let speechSynthesizer else { return }
         switch speech.state {
         case .ready:
@@ -309,6 +449,8 @@ private final class ReadiumEPUBViewController: UIViewController {
     func stopSpeech() {
         persistLatestSpeechPosition()
         speechSynthesizer?.stop()
+        kokoroController?.stop()
+        kokoroPassageStream = nil
         clearNowPlaying()
         speech.state = .ready
         progressStore.flush()
@@ -320,6 +462,7 @@ private final class ReadiumEPUBViewController: UIViewController {
     }
 
     private func handleAudioInterruption(_ notification: Notification) {
+        guard speech.provider == .apple else { return }
         guard
             let userInfo = notification.userInfo,
             let rawType = userInfo[AVAudioSessionInterruptionTypeKey] as? UInt,
@@ -345,6 +488,7 @@ private final class ReadiumEPUBViewController: UIViewController {
     }
 
     private func handleAppLifecycle(_ notification: Notification) {
+        guard speech.provider == .apple else { return }
         switch notification.name {
         case UIApplication.willResignActiveNotification:
             persistLatestSpeechPosition()
@@ -363,6 +507,36 @@ private final class ReadiumEPUBViewController: UIViewController {
 
     func selectVoice(_ voice: TTSVoice) {
         speechSynthesizer?.config.voiceIdentifier = voice.identifier
+    }
+
+    func selectProvider(_ provider: EPUBNarrationProvider) {
+        guard speech.provider != provider else { return }
+        stopSpeech()
+        speech.provider = provider
+        speech.state = provider == .kokoro ? .ready : (speechSynthesizer == nil ? .unavailable : .ready)
+    }
+
+    func confirmKokoroDownload() {
+        kokoroController?.confirmModelDownload()
+        if speech.provider == .kokoro, speech.state == .ready {
+            startKokoroNarration()
+        }
+    }
+
+    private func startKokoroNarration() {
+        guard let publication,
+              let content = publication.content(from: lastKokoroLocator ?? navigator?.currentLocation),
+              let kokoroController else { return }
+        let stream = KokoroReadiumPassageStream(iterator: content.iterator())
+        kokoroPassageStream = stream
+        kokoroController.play(passages: { try await stream.next() })
+        speech.state = .playing
+    }
+
+    private func saveKokoroLocator(_ locator: Locator) {
+        lastKokoroLocator = locator
+        guard let publicationKey else { return }
+        progressStore.saveNarrationCheckpoint(locator, publicationKey: publicationKey)
     }
 
     private func loadPublication() async {
@@ -399,10 +573,21 @@ private final class ReadiumEPUBViewController: UIViewController {
             return
         }
 
+        self.publication = publication
+        let supportsKokoro = publication.metadata.languages.isEmpty
+            || publication.metadata.languages.contains { $0.lowercased().hasPrefix("en") }
+        speech.kokoroSupported = supportsKokoro
+        if !supportsKokoro {
+            speech.provider = .apple
+        }
+
         do {
             let savedLocation: Locator?
             if let publicationKey {
-                savedLocation = await progressStore.loadLocator(publicationKey: publicationKey)
+                let narrationCheckpoint = progressStore.loadNarrationCheckpoint(publicationKey: publicationKey)
+                lastKokoroLocator = narrationCheckpoint
+                savedLocation = narrationCheckpoint
+                    ?? await progressStore.loadLocator(publicationKey: publicationKey)
             } else {
                 savedLocation = nil
             }
@@ -450,11 +635,39 @@ private final class ReadiumEPUBViewController: UIViewController {
                     speech.selectedVoiceIdentifier = preferred.identifier
                     synthesizer.config.voiceIdentifier = preferred.identifier
                 }
-                speech.state = .ready
             }
+            if let saved = UserDefaults.standard.string(forKey: "cathedralos.reader.kokoro-narration-voice"),
+               let voice = VoiceStyle(rawValue: saved) {
+                speech.kokoroNarrationVoice = voice
+            }
+            if let saved = UserDefaults.standard.string(forKey: "cathedralos.reader.kokoro-dialogue-voice"),
+               let voice = VoiceStyle(rawValue: saved) {
+                speech.kokoroDialogueVoice = voice
+            }
+            kokoroController?.voice = speech.kokoroNarrationVoice
+            kokoroController?.dialogueVoice = speech.kokoroDialogueVoice
+            speech.state = (speech.provider == .kokoro && supportsKokoro) || speechSynthesizer != nil ? .ready : .unavailable
         } catch {
             onError("Readium could not create the EPUB reader.")
         }
+    }
+
+    func selectKokoroNarrationVoice(_ voice: VoiceStyle) {
+        kokoroController?.voice = voice
+        restartKokoroIfNeeded()
+    }
+
+    func selectKokoroDialogueVoice(_ voice: VoiceStyle) {
+        kokoroController?.dialogueVoice = voice
+        restartKokoroIfNeeded()
+    }
+
+    private func restartKokoroIfNeeded() {
+        guard speech.provider == .kokoro,
+              speech.state == .playing || speech.state == .paused else { return }
+        kokoroController?.stop()
+        speech.state = .ready
+        startKokoroNarration()
     }
 }
 

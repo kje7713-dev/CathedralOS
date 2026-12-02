@@ -16,8 +16,11 @@ actor KokoroExperimentalModelActor {
         engine = KokoroTTSEngine(baseURL: modelURL, cacheDirectory: cacheDirectory, computeMode: computeMode)
     }
 
-    func provision(progress: @Sendable @escaping (Double) -> Void) async throws {
-        try await engine.provision(offlineOnly: false, progress: progress)
+    func provision(
+        allowDownload: Bool,
+        progress: @Sendable @escaping (Double) -> Void
+    ) async throws {
+        try await engine.provision(offlineOnly: !allowDownload, progress: progress)
         try await engine.warmUp()
     }
 

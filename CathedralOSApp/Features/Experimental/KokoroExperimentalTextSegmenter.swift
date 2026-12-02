@@ -1,4 +1,5 @@
 import Foundation
+import ReadiumShared
 
 /// Pure, deterministic segmentation for the experimental player.
 /// It preserves spoken source order and content while removing quote delimiters and normalizing boundary
@@ -6,14 +7,21 @@ import Foundation
 enum KokoroExperimentalTextSegmenter {
     static let maximumCharacters = 700
 
-    enum PassageKind: Equatable {
+    enum PassageKind: Equatable, Sendable {
         case narration
         case dialogue
     }
 
-    struct Passage: Equatable {
+    struct Passage: Equatable, Sendable {
         let text: String
         let kind: PassageKind
+        let locator: Locator?
+
+        init(text: String, kind: PassageKind, locator: Locator? = nil) {
+            self.text = text
+            self.kind = kind
+            self.locator = locator
+        }
     }
 
     static func segments(from source: String) -> [String] {
@@ -24,7 +32,7 @@ enum KokoroExperimentalTextSegmenter {
         passages(from: source).flatMap { boundedPassages(from: $0) }
     }
 
-    private static func boundedPassages(from passage: Passage) -> [Passage] {
+    static func boundedPassages(from passage: Passage) -> [Passage] {
         var sentences: [String] = []
         passage.text.enumerateSubstrings(
                 in: passage.text.startIndex..<passage.text.endIndex,
@@ -37,20 +45,20 @@ enum KokoroExperimentalTextSegmenter {
         var result: [Passage] = []
         for sentence in sentences {
             if sentence.count <= maximumCharacters {
-                result.append(Passage(text: sentence, kind: passage.kind))
+                result.append(Passage(text: sentence, kind: passage.kind, locator: passage.locator))
                 continue
             }
             var current = ""
             for word in sentence.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" }) {
                 let candidate = current.isEmpty ? String(word) : "\(current) \(word)"
                 if candidate.count > maximumCharacters, !current.isEmpty {
-                    result.append(Passage(text: current, kind: passage.kind))
+                    result.append(Passage(text: current, kind: passage.kind, locator: passage.locator))
                     current = String(word)
                 } else {
                     current = candidate
                 }
             }
-            if !current.isEmpty { result.append(Passage(text: current, kind: passage.kind)) }
+            if !current.isEmpty { result.append(Passage(text: current, kind: passage.kind, locator: passage.locator)) }
         }
         return result
     }
@@ -154,5 +162,27 @@ enum KokoroExperimentalTextSegmenter {
             case .straight: return "\""
             }
         }
+    }
+}
+
+actor KokoroReadiumPassageStream {
+    private let iterator: ContentIterator
+    private var pending: [KokoroExperimentalTextSegmenter.Passage] = []
+
+    init(iterator: ContentIterator) {
+        self.iterator = iterator
+    }
+
+    func next() async throws -> KokoroExperimentalTextSegmenter.Passage? {
+        if !pending.isEmpty { return pending.removeFirst() }
+        while let element = try await iterator.next() {
+            guard let text = (element as? TextualContentElement)?.text,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            pending = KokoroExperimentalTextSegmenter.boundedPassages(from: text).map {
+                .init(text: $0.text, kind: $0.kind, locator: element.locator)
+            }
+            if !pending.isEmpty { return pending.removeFirst() }
+        }
+        return nil
     }
 }

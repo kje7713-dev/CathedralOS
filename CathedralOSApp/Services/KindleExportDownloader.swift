@@ -240,9 +240,8 @@ final class EPUBReadingProgressStore {
             // upload completes. Never replace that newer checkpoint with stale
             // cloud state when the reader is reopened quickly.
             let cloudIsNewer = local == nil
-                || localUpdatedAt == nil
-                || cloud.updatedAt == nil
-                || cloud.updatedAt! > localUpdatedAt!
+                || (cloud.updatedAt != nil
+                    && (localUpdatedAt == nil || cloud.updatedAt! > localUpdatedAt!))
             guard cloudIsNewer else { return local }
             saveLocal(cloud.locator, publicationKey: publicationKey, updatedAt: cloud.updatedAt ?? Date())
             return cloud.locator
@@ -263,6 +262,16 @@ final class EPUBReadingProgressStore {
         }
     }
 
+    func loadNarrationCheckpoint(publicationKey: String) -> Locator? {
+        guard let data = defaults.data(forKey: narrationKey(publicationKey)) else { return nil }
+        return try? Locator(jsonData: data)
+    }
+
+    func saveNarrationCheckpoint(_ locator: Locator, publicationKey: String) {
+        guard let data = try? locator.jsonData() else { return }
+        defaults.set(data, forKey: narrationKey(publicationKey))
+    }
+
     /// Sends the most recent position immediately when the reader is closing.
     func flush() {
         pendingUpload?.cancel()
@@ -281,6 +290,10 @@ final class EPUBReadingProgressStore {
 
     private func localUpdatedAtKey(_ publicationKey: String) -> String {
         localKey(publicationKey) + ".updatedAt"
+    }
+
+    private func narrationKey(_ publicationKey: String) -> String {
+        localKey(publicationKey) + ".narration"
     }
 
     private func localLocator(publicationKey: String) -> Locator? {

@@ -1,5 +1,6 @@
 import XCTest
 @testable import CathedralOSApp
+import ReadiumShared
 
 final class KokoroExperimentalTextSegmenterTests: XCTestCase {
     func testPreservesSentenceOrderAndContent() {
@@ -219,6 +220,37 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         XCTAssertTrue(passages.allSatisfy {
             $0.text.count <= KokoroExperimentalTextSegmenter.maximumCharacters
         })
+    }
+
+    func testBoundedReadiumPassagesPreserveTheirLocator() {
+        let locator = Locator(href: "chapter.xhtml", mediaType: .xhtml)
+        let passages = KokoroExperimentalTextSegmenter.boundedPassages(
+            from: .init(text: "The first sentence. The second sentence.", kind: .narration, locator: locator)
+        )
+
+        XCTAssertEqual(passages.count, 2)
+        XCTAssertTrue(passages.allSatisfy { $0.locator == locator })
+    }
+
+    func testProductionNarrationProviderKeepsAppleFallbackAvailable() {
+        XCTAssertEqual(EPUBNarrationProvider.allCases, [.kokoro, .apple])
+        XCTAssertEqual(VoiceStyle.allCases.count, 28)
+    }
+
+    @MainActor
+    func testNarrationCheckpointRoundTripsWithoutReplacingReadingProgressKey() {
+        let suiteName = "KokoroNarrationCheckpointTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = EPUBReadingProgressStore(defaults: defaults)
+        let locator = Locator(href: "chapter.xhtml", mediaType: .xhtml)
+        store.saveNarrationCheckpoint(locator, publicationKey: "book")
+
+        XCTAssertEqual(
+            store.loadNarrationCheckpoint(publicationKey: "book"),
+            locator
+        )
     }
 
     func testVoiceSelectionUsesDialogueVoiceOnlyForDialoguePassages() {
