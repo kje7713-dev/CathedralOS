@@ -167,6 +167,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
     private var enteredBackgroundAt: Date?
     private var recoveryTask: Task<Void, Never>?
     private var playbackProgressTask: Task<Void, Never>?
+    private var completedPlaybackID: UUID?
     private var prerecordedPlayer: AVAudioPlayer?
     private var diagnosticPlayback: DiagnosticPlayback?
     private var userPaused = false
@@ -308,6 +309,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         stop()
         passageProvider = passages
         sourceExhausted = false
+        completedPlaybackID = nil
         hasStarted = true
         playbackStartedAt = Date()
         guard activateAndPlay() else { return }
@@ -338,6 +340,11 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         }
         if activeBackend == .kokoro {
             generationTask?.cancel()
+            // Invalidate inference work without invalidating already queued
+            // audio buffers. A later resume gets a fresh generation while the
+            // current playbackID remains valid for the queued audio.
+            generationID = UUID()
+            isPreparing = false
             recordDiagnostic("inference cancellation requested by user pause")
         }
         isPlaying = false
@@ -356,6 +363,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         playbackProgressTask?.cancel()
         generationID = UUID()
         playbackID = UUID()
+        completedPlaybackID = nil
         generationTask?.cancel()
         generationTask = nil
         playerNode.stop()
@@ -531,7 +539,8 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         let progressHandler = self.onModelDownloadProgress
         let provisioningTask = Task.detached(priority: .userInitiated) {
             try await model.provision(allowDownload: allowModelDownload) { progress in
-                Task { @MainActor in
+                Task { @MainActor [weak self] in
+                    guard let self, self.generationID == id, !Task.isCancelled else { return }
                     progressHandler?(progress)
                 }
             }
@@ -541,6 +550,8 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
             status = "Preparing on-device model…"
             try await provisioningTask.value
         } catch {
+            provisioningTask.cancel()
+            guard id == generationID else { return }
             playerNode.pause()
             isPlaying = false
             isPreparing = false
@@ -565,7 +576,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
             return
         }
 
-        guard !Task.isCancelled, id == generationID else {
+        guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else {
             isPreparing = false
             recordDiagnostic("inference cancelled before passage generation")
             return
@@ -574,6 +585,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         while !Task.isCancelled, id == generationID {
             if bufferedSeconds >= upperBufferSeconds {
                 try? await Task.sleep(for: .milliseconds(250))
+                guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
                 continue
             }
 
@@ -584,12 +596,15 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
                 }
                 do {
                     if let passage = try await passageProvider() {
+                        guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
                         segments.append(passage)
                     } else {
+                        guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
                         sourceExhausted = true
                         break
                     }
                 } catch {
+                    guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
                     playerNode.pause()
                     isPlaying = false
                     isPreparing = false
@@ -614,7 +629,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
                     voice: VoiceStyle(rawValue: selectedVoice) ?? .afHeart,
                     speed: speed
                 )
-                guard !Task.isCancelled, id == generationID else { return }
+                guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
                 let latency = Date().timeIntervalSince(started)
                 schedule(samples: samples, locator: segment.locator)
                 nextSegmentIndex += 1
@@ -627,6 +642,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
                 if diagnosticLines.count > 8 { diagnosticLines.removeFirst() }
                 refreshDiagnostics()
             } catch {
+                guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
                 playerNode.pause()
                 isPlaying = false
                 isPreparing = false
@@ -640,7 +656,9 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
                 return
             }
         }
+        guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
         isPreparing = false
+        completePlaybackIfReady()
     }
 
     private func schedule(samples: [Float], locator: Locator?) {
@@ -659,20 +677,50 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
                 guard let self, scheduledPlaybackID == self.playbackID else { return }
                 self.bufferedSeconds = max(0, self.bufferedSeconds - duration)
                 self.playedPassages += 1
+                if !self.segments.isEmpty {
+                    self.segments.removeFirst()
+                    self.nextSegmentIndex = max(0, self.nextSegmentIndex - 1)
+                }
                 if let locator { self.onPassagePlayed?(locator) }
                 self.recordDiagnostic("buffer played; remaining=\(String(format: "%.1f", self.bufferedSeconds))s")
-                if self.sourceExhausted,
-                   self.nextSegmentIndex >= self.segments.count,
-                   self.bufferedSeconds <= 0.05 {
-                    self.isPlaying = false
-                    self.wasPlayingBeforeBackground = false
-                    self.status = "Finished."
-                    self.onPlaybackFinished?()
-                }
+                self.completePlaybackIfReady()
                 self.refreshDiagnostics()
             }
         }
         if !playerNode.isPlaying { playerNode.play() }
+    }
+
+    /// Completion is driven by both sides of the lazy pipeline. The source
+    /// can exhaust before the final buffer callback, or the final buffer can
+    /// drain before the source reports exhaustion. Keep this transition
+    /// idempotent for either event order.
+    private func completePlaybackIfReady() {
+        guard KokoroPlaybackCompletion.shouldComplete(
+            sourceExhausted: sourceExhausted,
+            nextSegmentIndex: nextSegmentIndex,
+            segmentCount: segments.count,
+            bufferedSeconds: bufferedSeconds,
+            alreadyCompleted: completedPlaybackID == playbackID
+        ) else { return }
+        completedPlaybackID = playbackID
+        generationID = UUID()
+        generationTask?.cancel()
+        generationTask = nil
+        playbackProgressTask?.cancel()
+        isPreparing = false
+        isPlaying = false
+        wasPlayingBeforeBackground = false
+        playerNode.stop()
+        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        status = "Finished."
+        updateNowPlaying()
+        onPlaybackFinished?()
+        hasStarted = false
+        segments.removeAll(keepingCapacity: false)
+        passageProvider = nil
+        sourceExhausted = true
+        nextSegmentIndex = 0
+        bufferedSeconds = 0
     }
 
     private func configureObservers() {
@@ -1020,6 +1068,27 @@ enum KokoroPlaybackRun {
         bufferedSeconds: Double
     ) -> Bool {
         !isPlaying && segmentCount > 0 && nextSegmentIndex >= segmentCount && bufferedSeconds <= 0.05
+    }
+}
+
+enum KokoroGenerationGate {
+    static func accepts(id: UUID, currentID: UUID, isCancelled: Bool) -> Bool {
+        !isCancelled && id == currentID
+    }
+}
+
+enum KokoroPlaybackCompletion {
+    static func shouldComplete(
+        sourceExhausted: Bool,
+        nextSegmentIndex: Int,
+        segmentCount: Int,
+        bufferedSeconds: Double,
+        alreadyCompleted: Bool
+    ) -> Bool {
+        sourceExhausted &&
+            nextSegmentIndex >= segmentCount &&
+            bufferedSeconds <= 0.05 &&
+            !alreadyCompleted
     }
 }
 

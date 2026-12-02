@@ -142,6 +142,32 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         ))
     }
 
+    func testGenerationGateRejectsLateCanceledWork() {
+        let current = UUID()
+        XCTAssertTrue(KokoroGenerationGate.accepts(id: current, currentID: current, isCancelled: false))
+        XCTAssertFalse(KokoroGenerationGate.accepts(id: UUID(), currentID: current, isCancelled: false))
+        XCTAssertFalse(KokoroGenerationGate.accepts(id: current, currentID: current, isCancelled: true))
+    }
+
+    func testCompletionWaitsForBothSourceExhaustionAndAudioDrain() {
+        XCTAssertFalse(KokoroPlaybackCompletion.shouldComplete(
+            sourceExhausted: false, nextSegmentIndex: 1, segmentCount: 1,
+            bufferedSeconds: 0, alreadyCompleted: false
+        ))
+        XCTAssertFalse(KokoroPlaybackCompletion.shouldComplete(
+            sourceExhausted: true, nextSegmentIndex: 1, segmentCount: 1,
+            bufferedSeconds: 1, alreadyCompleted: false
+        ))
+        XCTAssertTrue(KokoroPlaybackCompletion.shouldComplete(
+            sourceExhausted: true, nextSegmentIndex: 1, segmentCount: 1,
+            bufferedSeconds: 0, alreadyCompleted: false
+        ))
+        XCTAssertFalse(KokoroPlaybackCompletion.shouldComplete(
+            sourceExhausted: true, nextSegmentIndex: 1, segmentCount: 1,
+            bufferedSeconds: 0, alreadyCompleted: true
+        ))
+    }
+
     func testDiagnosticBackendsKeepPrerecordedAudioOffTheAudioEngine() {
         XCTAssertFalse(KokoroPlaybackBackend.prerecorded.usesAudioEngine)
         XCTAssertTrue(KokoroPlaybackBackend.pregeneratedPCM.usesAudioEngine)
@@ -309,6 +335,27 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         XCTAssertNil(store.loadNarrationCheckpoint(publicationKey: "book"))
     }
 
+    @MainActor
+    func testCanceledReadiumPassageRequestRetainsTheConsumedElementForResume() async throws {
+        let locator = Locator(href: URL(string: "chapter.xhtml")!, mediaType: .xhtml)
+        let element = TextContentElement(
+            locator: locator,
+            role: .body,
+            segments: [.init(locator: locator, text: "The unread passage remains available.")]
+        )
+        let iterator = DelayedContentIterator()
+        let stream = KokoroReadiumPassageStream(iterator: iterator)
+
+        let pending = Task { try await stream.next() }
+        await iterator.waitUntilReady()
+        pending.cancel()
+        await iterator.resume(with: element)
+        _ = try await pending.value
+
+        let resumed = try await stream.next()
+        XCTAssertEqual(resumed?.text, "The unread passage remains available.")
+    }
+
     func testVoiceSelectionUsesDialogueVoiceOnlyForDialoguePassages() {
         XCTAssertEqual(
             KokoroExperimentalVoiceSelection.rawValue(
@@ -386,5 +433,30 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
             wasPlayingBeforeBackground: false,
             systemRequestedResume: false
         ))
+    }
+}
+
+private actor DelayedContentIterator: ContentIterator {
+    private var continuation: CheckedContinuation<ContentElement?, Error>?
+    private var readyContinuation: CheckedContinuation<Void, Never>?
+
+    func next() async throws -> ContentElement? {
+        try await withCheckedThrowingContinuation { continuation in
+            self.continuation = continuation
+            readyContinuation?.resume()
+            readyContinuation = nil
+        }
+    }
+
+    func previous() async throws -> ContentElement? { nil }
+
+    func waitUntilReady() async {
+        if continuation != nil { return }
+        await withCheckedContinuation { readyContinuation = $0 }
+    }
+
+    func resume(with element: ContentElement) {
+        continuation?.resume(returning: element)
+        continuation = nil
     }
 }

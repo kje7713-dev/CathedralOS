@@ -207,6 +207,11 @@ actor KokoroReadiumPassageStream {
                     )
                 )
             }
+            // Readium advances its iterator as part of `next()`. If a pause
+            // cancels this request after that suspension, retain the passages
+            // locally so the next generation can consume them instead of
+            // silently skipping unread content.
+            if Task.isCancelled { return nil }
         }
     }
 }
