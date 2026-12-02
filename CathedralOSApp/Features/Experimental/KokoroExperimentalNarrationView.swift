@@ -257,7 +257,8 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
             if KokoroPlaybackRun.needsReplay(
                 isPlaying: isPlaying,
                 nextSegmentIndex: nextSegmentIndex,
-                segmentCount: segments.count
+                segmentCount: segments.count,
+                bufferedSeconds: bufferedSeconds
             ) {
                 generationTask = nil
                 generationID = UUID()
@@ -546,8 +547,8 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
             generationTask = nil
             if Task.isCancelled {
                 recordDiagnostic("inference cancelled during provisioning")
-            } else if KokoroModelProvisioningRecovery.shouldStopPlayback(
-                taskCancelled: Task.isCancelled,
+            } else if KokoroModelProvisioningRecovery.shouldPromptForDownload(
+                error: error,
                 allowModelDownload: allowModelDownload
             ) {
                 playerNode.pause()
@@ -1012,14 +1013,21 @@ enum KokoroPlaybackRun {
         !isPlaying && hasStarted && hasPassageProvider && !sourceExhausted
     }
 
-    static func needsReplay(isPlaying: Bool, nextSegmentIndex: Int, segmentCount: Int) -> Bool {
-        !isPlaying && segmentCount > 0 && nextSegmentIndex >= segmentCount
+    static func needsReplay(
+        isPlaying: Bool,
+        nextSegmentIndex: Int,
+        segmentCount: Int,
+        bufferedSeconds: Double
+    ) -> Bool {
+        !isPlaying && segmentCount > 0 && nextSegmentIndex >= segmentCount && bufferedSeconds <= 0.05
     }
 }
 
 enum KokoroModelProvisioningRecovery {
-    static func shouldStopPlayback(taskCancelled: Bool, allowModelDownload: Bool) -> Bool {
-        !taskCancelled && !allowModelDownload
+    static func shouldPromptForDownload(error: Error, allowModelDownload: Bool) -> Bool {
+        guard !allowModelDownload, let error = error as? KokoroTTSError else { return false }
+        if case .notProvisioned = error { return true }
+        return false
     }
 }
 

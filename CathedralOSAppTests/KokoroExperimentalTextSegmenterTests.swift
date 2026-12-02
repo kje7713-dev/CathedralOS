@@ -129,13 +129,16 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
 
     func testCompletedPlaybackCanReplayFromFirstSegment() {
         XCTAssertTrue(KokoroPlaybackRun.needsReplay(
-            isPlaying: false, nextSegmentIndex: 7, segmentCount: 7
+            isPlaying: false, nextSegmentIndex: 7, segmentCount: 7, bufferedSeconds: 0
         ))
         XCTAssertFalse(KokoroPlaybackRun.needsReplay(
-            isPlaying: false, nextSegmentIndex: 3, segmentCount: 7
+            isPlaying: false, nextSegmentIndex: 3, segmentCount: 7, bufferedSeconds: 0
         ))
         XCTAssertFalse(KokoroPlaybackRun.needsReplay(
-            isPlaying: true, nextSegmentIndex: 7, segmentCount: 7
+            isPlaying: true, nextSegmentIndex: 7, segmentCount: 7, bufferedSeconds: 0
+        ))
+        XCTAssertFalse(KokoroPlaybackRun.needsReplay(
+            isPlaying: false, nextSegmentIndex: 7, segmentCount: 7, bufferedSeconds: 1
         ))
     }
 
@@ -267,17 +270,17 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         ))
     }
 
-    func testModelDownloadPromptStopsStalePlaybackState() {
-        XCTAssertTrue(KokoroModelProvisioningRecovery.shouldStopPlayback(
-            taskCancelled: false,
+    func testModelDownloadPromptOnlyCoversMissingProvisionedAssets() {
+        XCTAssertTrue(KokoroModelProvisioningRecovery.shouldPromptForDownload(
+            error: KokoroTTSError.notProvisioned,
             allowModelDownload: false
         ))
-        XCTAssertFalse(KokoroModelProvisioningRecovery.shouldStopPlayback(
-            taskCancelled: true,
+        XCTAssertFalse(KokoroModelProvisioningRecovery.shouldPromptForDownload(
+            error: KokoroTTSError.badManifest,
             allowModelDownload: false
         ))
-        XCTAssertFalse(KokoroModelProvisioningRecovery.shouldStopPlayback(
-            taskCancelled: false,
+        XCTAssertFalse(KokoroModelProvisioningRecovery.shouldPromptForDownload(
+            error: KokoroTTSError.notProvisioned,
             allowModelDownload: true
         ))
     }
