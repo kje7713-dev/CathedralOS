@@ -272,6 +272,10 @@ final class EPUBReadingProgressStore {
         defaults.set(data, forKey: narrationKey(publicationKey))
     }
 
+    func clearNarrationCheckpoint(publicationKey: String) {
+        defaults.removeObject(forKey: narrationKey(publicationKey))
+    }
+
     /// Sends the most recent position immediately when the reader is closing.
     func flush() {
         pendingUpload?.cancel()

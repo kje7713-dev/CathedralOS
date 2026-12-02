@@ -333,6 +333,9 @@ private final class ReadiumEPUBViewController: UIViewController {
             speech?.state = .ready
             self?.lastKokoroLocator = nil
             self?.kokoroPassageStream = nil
+            if let self, let publicationKey = self.publicationKey {
+                self.progressStore.clearNarrationCheckpoint(publicationKey: publicationKey)
+            }
         }
         kokoro.onPlaybackFailed = { [weak speech] in
             speech?.state = .ready

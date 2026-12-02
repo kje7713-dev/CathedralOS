@@ -304,6 +304,9 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
             store.loadNarrationCheckpoint(publicationKey: "book"),
             locator
         )
+
+        store.clearNarrationCheckpoint(publicationKey: "book")
+        XCTAssertNil(store.loadNarrationCheckpoint(publicationKey: "book"))
     }
 
     func testVoiceSelectionUsesDialogueVoiceOnlyForDialoguePassages() {
