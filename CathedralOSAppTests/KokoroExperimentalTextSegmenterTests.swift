@@ -83,6 +83,29 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         ))
     }
 
+    func testDiagnosticBackendsKeepPrerecordedAudioOffTheAudioEngine() {
+        XCTAssertFalse(KokoroPlaybackBackend.prerecorded.usesAudioEngine)
+        XCTAssertTrue(KokoroPlaybackBackend.pregeneratedPCM.usesAudioEngine)
+        XCTAssertTrue(KokoroPlaybackBackend.kokoro.usesAudioEngine)
+    }
+
+    func testPauseIntentIsRecordedDuringAnInterruption() {
+        XCTAssertTrue(KokoroPlaybackIntent.shouldRecordPause(
+            isPlaying: false,
+            wasInterrupted: true,
+            wasPlayingBeforeBackground: false,
+            wasPlayingBeforeInterruption: true,
+            hasDiagnosticPlayback: false
+        ))
+        XCTAssertFalse(KokoroPlaybackIntent.shouldRecordPause(
+            isPlaying: false,
+            wasInterrupted: false,
+            wasPlayingBeforeBackground: false,
+            wasPlayingBeforeInterruption: false,
+            hasDiagnosticPlayback: false
+        ))
+    }
+
     func testQuotedDialogueGetsItsOwnSpeechPassage() {
         XCTAssertEqual(
             KokoroExperimentalTextSegmenter.segments(from: "“You came after all,” said Thomas."),

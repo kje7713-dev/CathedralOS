@@ -111,7 +111,7 @@ private enum KokoroSampleSelection: Hashable {
 }
 
 @MainActor
-private final class KokoroExperimentalNarrationController: ObservableObject {
+private final class KokoroExperimentalNarrationController: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var sampleSelection: KokoroSampleSelection = .short {
         didSet {
             if sampleSelection == .short { text = Self.shortSample }
@@ -151,10 +151,19 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
     private var wasPlayingBeforeBackground = false
     private var enteredBackgroundAt: Date?
     private var recoveryTask: Task<Void, Never>?
+    private var playbackProgressTask: Task<Void, Never>?
     private var prerecordedPlayer: AVAudioPlayer?
     private var diagnosticPlayback: DiagnosticPlayback?
     private var userPaused = false
     let diagnosticHistoryURL: URL
+
+    private var activeBackend: KokoroPlaybackBackend {
+        switch diagnosticPlayback {
+        case .prerecorded: return .prerecorded
+        case .pregeneratedPCM: return .pregeneratedPCM
+        case nil: return .kokoro
+        }
+    }
 
     private let lowerBufferSeconds = 30.0
     private let upperBufferSeconds = 60.0
@@ -184,11 +193,14 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
             "compute: device default; simulator CPU-only",
             "buffer: lower 30s / upper 60s",
         ]
+        super.init()
         recordDiagnostic("controller initialized")
     }
 
     deinit {
+        recordDiagnostic("controller deinitialized")
         recoveryTask?.cancel()
+        playbackProgressTask?.cancel()
         observers.forEach(NotificationCenter.default.removeObserver)
         remoteTargets.forEach { $0.0.removeTarget($0.1) }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -200,9 +212,7 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
             return
         }
         if diagnosticPlayback != nil {
-            activateAndPlay()
-            prerecordedPlayer?.play()
-            playerNode.play()
+            guard activateAndPlay() else { return }
             status = diagnosticPlayback == .prerecorded
                 ? "Resumed prerecorded AVAudioPlayer diagnostic."
                 : "Resumed pregenerated PCM diagnostic."
@@ -253,11 +263,26 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
     }
 
     func pause() {
-        guard isPlaying else { return }
+        guard KokoroPlaybackIntent.shouldRecordPause(
+            isPlaying: isPlaying,
+            wasInterrupted: wasInterrupted,
+            wasPlayingBeforeBackground: wasPlayingBeforeBackground,
+            wasPlayingBeforeInterruption: wasPlayingBeforeInterruption,
+            hasDiagnosticPlayback: diagnosticPlayback != nil
+        ) else {
+            return
+        }
         recoveryTask?.cancel()
-        playerNode.pause()
-        prerecordedPlayer?.pause()
-        generationTask?.cancel()
+        switch activeBackend {
+        case .prerecorded:
+            prerecordedPlayer?.pause()
+        case .pregeneratedPCM, .kokoro:
+            playerNode.pause()
+        }
+        if activeBackend == .kokoro {
+            generationTask?.cancel()
+            recordDiagnostic("inference cancellation requested by user pause")
+        }
         isPlaying = false
         wasPlayingBeforeBackground = false
         wasPlayingBeforeInterruption = false
@@ -271,6 +296,7 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
 
     func stop() {
         recoveryTask?.cancel()
+        playbackProgressTask?.cancel()
         generationID = UUID()
         generationTask?.cancel()
         generationTask = nil
@@ -319,12 +345,16 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
             try session.setCategory(.playback, mode: .spokenAudio, policy: .longFormAudio, options: [])
             try session.setActive(true)
             player.numberOfLoops = 0
+            player.delegate = self
             player.prepareToPlay()
-            player.play()
             prerecordedPlayer = player
             diagnosticPlayback = .prerecorded
             hasStarted = true
-            isPlaying = true
+            guard activateAndPlay() else {
+                prerecordedPlayer = nil
+                diagnosticPlayback = nil
+                return
+            }
             status = String(format: "Playing prerecorded AVAudioPlayer audio (%.1fs).", player.duration)
             recordDiagnostic(String(format: "prerecorded AVAudioPlayer started; duration=%.1fs", player.duration))
             updateNowPlaying()
@@ -347,7 +377,7 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
         segments = []
         nextSegmentIndex = 0
         bufferedSeconds = 0
-        activateAndPlay()
+        guard activateAndPlay() else { return }
         schedule(samples: samples, id: id)
         isPreparing = false
         status = "Playing pregenerated PCM diagnostic (120.0s)."
@@ -355,25 +385,43 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
         refreshDiagnostics()
     }
 
-    private func activateAndPlay() {
+    private func activateAndPlay() -> Bool {
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .spokenAudio, policy: .longFormAudio, options: [])
             try session.setActive(true)
             UIApplication.shared.beginReceivingRemoteControlEvents()
-            if !audioEngine.isRunning {
-                audioEngine.prepare()
-                try audioEngine.start()
+            switch activeBackend {
+            case .prerecorded:
+                guard let player = prerecordedPlayer else {
+                    recordDiagnostic("prerecorded playback activation failed: player missing")
+                    return false
+                }
+                let started = player.play()
+                recordDiagnostic("prerecorded AVAudioPlayer play result=\(started), currentTime=\(String(format: \"%.2f\", player.currentTime))s")
+                guard started else {
+                    status = "AVAudioPlayer could not start."
+                    isPlaying = false
+                    return false
+                }
+            case .pregeneratedPCM, .kokoro:
+                if activeBackend.usesAudioEngine, !audioEngine.isRunning {
+                    audioEngine.prepare()
+                    try audioEngine.start()
+                }
+                playerNode.play()
             }
-            playerNode.play()
             isPlaying = true
-            status = "Generating on device…"
-            recordDiagnostic("play activated; session=\(session.category.rawValue), mode=\(session.mode.rawValue), engineRunning=\(audioEngine.isRunning)")
+            if activeBackend == .kokoro { status = "Generating on device…" }
+            recordDiagnostic("play activated; backend=\(activeBackend.rawValue), session=\(session.category.rawValue), mode=\(session.mode.rawValue), engineRunning=\(audioEngine.isRunning), playerPlaying=\(playerNode.isPlaying)")
             updateNowPlaying()
+            startPlaybackProgressLogging()
+            return true
         } catch {
             status = "Audio session failed: \(error.localizedDescription)"
             recordDiagnostic("play activation failed: \(error.localizedDescription)")
             isPlaying = false
+            return false
         }
     }
 
@@ -415,6 +463,7 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
         dialogueVoice: String,
         speed: Float
     ) async {
+        recordDiagnostic("inference started; computeMode=\(computeMode.rawValue), passages=\(segments.count)")
         // Provisioning downloads a large snapshot in many requests. Keep that
         // work independent from the cancellable playback task so a SwiftUI
         // lifecycle cancellation does not strand a partially provisioned model.
@@ -427,14 +476,18 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
             try await provisioningTask.value
         } catch {
             isPreparing = false
-            if !Task.isCancelled {
+            if Task.isCancelled {
+                recordDiagnostic("inference cancelled during provisioning")
+            } else {
                 status = "Model preparation failed: \(error.localizedDescription)"
+                recordDiagnostic("inference failed during provisioning: \(error.localizedDescription)")
             }
             return
         }
 
         guard !Task.isCancelled, id == generationID else {
             isPreparing = false
+            recordDiagnostic("inference cancelled before passage generation")
             return
         }
 
@@ -471,8 +524,12 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
                 refreshDiagnostics()
             } catch {
                 isPreparing = false
-                status = "Kokoro failed: \(error.localizedDescription)"
-                recordDiagnostic("generation failed: \(error.localizedDescription)")
+                if Task.isCancelled {
+                    recordDiagnostic("inference cancelled during passage generation")
+                } else {
+                    status = "Kokoro failed: \(error.localizedDescription)"
+                    recordDiagnostic("generation failed: \(error.localizedDescription)")
+                }
                 return
             }
         }
@@ -624,7 +681,7 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .spokenAudio, policy: .longFormAudio, options: [])
             try session.setActive(true)
-            if !audioEngine.isRunning {
+            if activeBackend.usesAudioEngine, !audioEngine.isRunning {
                 audioEngine.prepare()
                 try audioEngine.start()
             }
@@ -634,8 +691,18 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
             refreshDiagnostics()
             return
         }
-        playerNode.play()
-        prerecordedPlayer?.play()
+        switch activeBackend {
+        case .prerecorded:
+            guard let player = prerecordedPlayer else { return }
+            let started = player.play()
+            recordDiagnostic("recovery AVAudioPlayer play result=\(started), currentTime=\(String(format: \"%.2f\", player.currentTime))s")
+            guard started else {
+                recordDiagnostic("audio recovery failed: AVAudioPlayer.play returned false")
+                return
+            }
+        case .pregeneratedPCM, .kokoro:
+            playerNode.play()
+        }
         isPlaying = true
         wasInterrupted = false
         wasPlayingBeforeInterruption = false
@@ -643,9 +710,53 @@ private final class KokoroExperimentalNarrationController: ObservableObject {
         shouldResumeAfterInterruption = false
         updateNowPlaying()
         recordDiagnostic("audio recovery succeeded; engineRunning=\(audioEngine.isRunning), playerPlaying=\(playerNode.isPlaying), buffered=\(String(format: "%.1f", bufferedSeconds))s")
-        if diagnosticPlayback == nil {
+        startPlaybackProgressLogging()
+        if activeBackend == .kokoro {
             startGenerationIfNeeded()
         }
+    }
+
+    private func startPlaybackProgressLogging() {
+        playbackProgressTask?.cancel()
+        playbackProgressTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard let self, !Task.isCancelled else { return }
+                self.recordPlaybackProgress()
+            }
+        }
+    }
+
+    private func recordPlaybackProgress() {
+        switch activeBackend {
+        case .prerecorded:
+            guard let player = prerecordedPlayer else { return }
+            recordDiagnostic(String(format: "playback progress; backend=AVAudioPlayer currentTime=%.2fs duration=%.2fs isPlaying=%@", player.currentTime, player.duration, player.isPlaying.description))
+            if isPlaying && !player.isPlaying && player.currentTime < player.duration - 0.1 {
+                underruns += 1
+                recordDiagnostic("buffer underrun; backend=AVAudioPlayer currentTime=\(String(format: \"%.2f\", player.currentTime))s")
+            }
+        case .pregeneratedPCM, .kokoro:
+            var samplePosition = "unavailable"
+            if let renderTime = playerNode.lastRenderTime,
+               let playerTime = playerNode.playerTime(forNodeTime: renderTime) {
+                samplePosition = "\(playerTime.sampleTime)"
+            }
+            recordDiagnostic("playback progress; backend=\(activeBackend.rawValue), nodePlaying=\(playerNode.isPlaying), renderSample=\(samplePosition), engineRunning=\(audioEngine.isRunning), buffered=\(String(format: \"%.2f\", bufferedSeconds))s")
+            if isPlaying && bufferedSeconds > 0.05 && !playerNode.isPlaying {
+                underruns += 1
+                recordDiagnostic("buffer underrun; backend=\(activeBackend.rawValue), buffered=\(String(format: \"%.2f\", bufferedSeconds))s, renderSample=\(samplePosition)")
+            }
+        }
+    }
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        guard player === prerecordedPlayer else { return }
+        isPlaying = false
+        status = flag ? "Prerecorded diagnostic finished." : "Prerecorded diagnostic failed."
+        recordDiagnostic("AVAudioPlayer completed; successfully=\(flag), currentTime=\(String(format: \"%.2f\", player.currentTime))s")
+        updateNowPlaying()
+        refreshDiagnostics()
     }
 
     private func refreshDiagnostics() {
@@ -734,6 +845,28 @@ extension VoiceStyle {
 private enum DiagnosticPlayback: Equatable {
     case prerecorded
     case pregeneratedPCM
+}
+
+enum KokoroPlaybackBackend: String {
+    case prerecorded = "AVAudioPlayer"
+    case pregeneratedPCM = "AVAudioPlayerNode"
+    case kokoro = "Kokoro"
+}
+
+extension KokoroPlaybackBackend {
+    var usesAudioEngine: Bool { self != .prerecorded }
+}
+
+enum KokoroPlaybackIntent {
+    static func shouldRecordPause(
+        isPlaying: Bool,
+        wasInterrupted: Bool,
+        wasPlayingBeforeBackground: Bool,
+        wasPlayingBeforeInterruption: Bool,
+        hasDiagnosticPlayback: Bool
+    ) -> Bool {
+        isPlaying || wasInterrupted || wasPlayingBeforeBackground || wasPlayingBeforeInterruption || hasDiagnosticPlayback
+    }
 }
 
 enum KokoroExperimentalVoiceSelection {
