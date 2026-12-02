@@ -98,6 +98,23 @@ struct KindleExportReaderView: View {
         }
     }
 
+    private func kokoroVoiceButton(_ voice: VoiceStyle, dialogue: Bool) -> some View {
+        Button {
+            if dialogue {
+                speech.selectKokoroDialogueVoice(voice)
+            } else {
+                speech.selectKokoroNarrationVoice(voice)
+            }
+        } label: {
+            voiceRow(
+                voice.displayName,
+                selected: dialogue
+                    ? voice == speech.kokoroDialogueVoice
+                    : voice == speech.kokoroNarrationVoice
+            )
+        }
+    }
+
     var body: some View {
         NavigationStack {
             ReadiumEPUBView(fileURL: fileURL, bookTitle: bookTitle, speech: speech, publicationKey: publicationKey) { message in
@@ -162,20 +179,12 @@ struct KindleExportReaderView: View {
                         List {
                             Section("Narration voice") {
                                 ForEach(VoiceStyle.allCases, id: \.self) { voice in
-                                    Button {
-                                        speech.selectKokoroNarrationVoice(voice)
-                                    } label: {
-                                        voiceRow(voice.displayName, selected: voice == speech.kokoroNarrationVoice)
-                                    }
+                                    kokoroVoiceButton(voice, dialogue: false)
                                 }
                             }
                             Section("Dialogue voice") {
                                 ForEach(VoiceStyle.allCases, id: \.self) { voice in
-                                    Button {
-                                        speech.selectKokoroDialogueVoice(voice)
-                                    } label: {
-                                        voiceRow(voice.displayName, selected: voice == speech.kokoroDialogueVoice)
-                                    }
+                                    kokoroVoiceButton(voice, dialogue: true)
                                 }
                             }
                         }
@@ -586,8 +595,11 @@ private final class ReadiumEPUBViewController: UIViewController {
             if let publicationKey {
                 let narrationCheckpoint = progressStore.loadNarrationCheckpoint(publicationKey: publicationKey)
                 lastKokoroLocator = narrationCheckpoint
-                savedLocation = narrationCheckpoint
-                    ?? await progressStore.loadLocator(publicationKey: publicationKey)
+                if let narrationCheckpoint {
+                    savedLocation = narrationCheckpoint
+                } else {
+                    savedLocation = await progressStore.loadLocator(publicationKey: publicationKey)
+                }
             } else {
                 savedLocation = nil
             }
