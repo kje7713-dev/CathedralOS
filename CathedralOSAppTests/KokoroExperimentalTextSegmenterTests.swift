@@ -149,6 +149,63 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         XCTAssertFalse(KokoroGenerationGate.accepts(id: current, currentID: current, isCancelled: true))
     }
 
+    func testProviderTransitionPreservesStoppedPausedAndPlayingIntent() {
+        XCTAssertFalse(EPUBNarrationTransitionIntent.stopped.shouldPlay)
+        XCTAssertFalse(EPUBNarrationTransitionIntent.stopped.shouldPrepare)
+        XCTAssertFalse(EPUBNarrationTransitionIntent.paused.shouldPlay)
+        XCTAssertTrue(EPUBNarrationTransitionIntent.paused.shouldPrepare)
+        XCTAssertTrue(EPUBNarrationTransitionIntent.playing.shouldPlay)
+        XCTAssertFalse(EPUBNarrationTransitionIntent.playing.shouldPrepare)
+    }
+
+    func testNarrationResumeSeparatesSpokenCheckpointFromVisualNavigation() {
+        let visual = Locator(href: URL(string: "chapter-one.xhtml")!, mediaType: .xhtml)
+        let spoken = Locator(href: URL(string: "chapter-two.xhtml")!, mediaType: .xhtml)
+        let manual = Locator(href: URL(string: "chapter-three.xhtml")!, mediaType: .xhtml)
+
+        XCTAssertEqual(
+            KokoroNarrationResumePolicy.contentStart(
+                manualNavigation: nil,
+                explicitCheckpoint: nil,
+                narrationCheckpoint: spoken,
+                visualLocation: visual
+            ),
+            spoken
+        )
+        XCTAssertNil(
+            KokoroNarrationResumePolicy.resumeAfter(
+                manualNavigation: manual,
+                explicitCheckpoint: nil,
+                narrationCheckpoint: spoken,
+                providerCheckpoint: spoken
+            )
+        )
+        XCTAssertEqual(
+            KokoroNarrationResumePolicy.resumeAfter(
+                manualNavigation: nil,
+                explicitCheckpoint: nil,
+                narrationCheckpoint: spoken,
+                providerCheckpoint: nil
+            ),
+            spoken
+        )
+    }
+
+    func testLocalProvisioningWinsWithoutDownloadAuthorization() {
+        XCTAssertEqual(
+            KokoroProvisioningSource.choose(localAssetsValid: true, downloadAuthorized: false),
+            .local
+        )
+        XCTAssertEqual(
+            KokoroProvisioningSource.choose(localAssetsValid: false, downloadAuthorized: false),
+            .unavailable
+        )
+        XCTAssertEqual(
+            KokoroProvisioningSource.choose(localAssetsValid: false, downloadAuthorized: true),
+            .remote
+        )
+    }
+
     func testCompletionWaitsForBothSourceExhaustionAndAudioDrain() {
         XCTAssertFalse(KokoroPlaybackCompletion.shouldComplete(
             sourceExhausted: false, nextSegmentIndex: 1, segmentCount: 1,

@@ -308,13 +308,40 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
     ) {
         guard !isPlaying else { return }
         stop()
+        prepare(passages: passages)
+        guard activateAndPlay() else { return }
+        startGenerationIfNeeded()
+    }
+
+    /// Installs a lazy source without activating audio or starting inference.
+    /// Provider/voice changes use this when the user's original intent was
+    /// paused; the next explicit play resumes the prepared source.
+    func prepare(
+        passages: @escaping @Sendable () async throws -> KokoroExperimentalTextSegmenter.Passage?
+    ) {
+        generationTask?.cancel()
+        generationID = UUID()
+        playbackID = UUID()
+        playerNode.stop()
         passageProvider = passages
         sourceExhausted = false
         completedPlaybackID = nil
         hasStarted = true
-        playbackStartedAt = Date()
+        isPlaying = false
+        isPreparing = false
+        userPaused = true
+        status = "Paused."
+    }
+
+    private func startPreparedSource() {
+        guard !isPlaying, hasStarted, passageProvider != nil else { return }
+        userPaused = false
         guard activateAndPlay() else { return }
         startGenerationIfNeeded()
+    }
+
+    func resumePreparedSource() {
+        startPreparedSource()
     }
 
     func confirmModelDownload() {
@@ -579,7 +606,6 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         }
 
         guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else {
-            isPreparing = false
             recordDiagnostic("inference cancelled before passage generation")
             return
         }
