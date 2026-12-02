@@ -134,12 +134,21 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
         let tokens = KokoroTextNormalizer.tokens(from: text)
         var parts: [String] = []
         parts.reserveCapacity(tokens.count)
-        for token in tokens {
+        for (tokenIndex, token) in tokens.enumerated() {
             var tokenOutput = ""
-            for part in token {
+            for (partIndex, part) in token.enumerated() {
                 switch part {
                 case .word(let word):
-                    if let pronunciation = lexicon.pronunciation(for: word) {
+                    let nextWord = KokoroContextualPronunciation.nextWord(
+                        afterToken: tokenIndex,
+                        part: partIndex,
+                        in: tokens
+                    )
+                    if let pronunciation = KokoroContextualPronunciation.pronunciation(
+                        for: word,
+                        nextWord: nextWord,
+                        lexicon: lexicon
+                    ) {
                         tokenOutput.append(contentsOf: pronunciation)
                     } else {
                         guard let phs = try await g2p.phonemize(word: word) else {
@@ -348,6 +357,53 @@ struct KokoroUSLexicon: Sendable {
 
     func pronunciation(for word: String) -> String? {
         entries[word] ?? entries[word.lowercased()]
+    }
+}
+
+/// Applies the small amount of context that the word-level lexicon cannot
+/// represent on its own. In normal English, "the" is usually weak before a
+/// consonant sound ("thuh") and strong before a vowel sound ("thee").
+enum KokoroContextualPronunciation {
+    static func pronunciation(
+        for word: String,
+        nextWord: String?,
+        lexicon: KokoroUSLexicon
+    ) -> String? {
+        guard word.lowercased() == "the" else {
+            return lexicon.pronunciation(for: word)
+        }
+
+        guard let nextWord, !nextWord.isEmpty else { return "ðə" }
+        if let nextPronunciation = lexicon.pronunciation(for: nextWord) {
+            return startsWithVowelSound(nextPronunciation) ? "ði" : "ðə"
+        }
+
+        // The bundled lexicon covers normal prose. For an OOV word, do not
+        // guess from spelling: English initials such as "hour", "honest",
+        // "one", and "university" do not reliably indicate the sound.
+        return "ðə"
+    }
+
+    static func nextWord(
+        afterToken tokenIndex: Int,
+        part partIndex: Int,
+        in tokens: [[KokoroTextPart]]
+    ) -> String? {
+        let remainingParts = Array(tokens[tokenIndex].dropFirst(partIndex + 1))
+            + tokens.dropFirst(tokenIndex + 1).flatMap { $0 }
+        for part in remainingParts {
+            if case .word(let word) = part { return word }
+        }
+        return nil
+    }
+
+    private static func startsWithVowelSound(_ pronunciation: String) -> Bool {
+        let vowelSymbols: Set<Character> = [
+            "a", "e", "i", "o", "u", "æ", "ɑ", "ɒ", "ɔ", "ə", "ɛ", "ɪ", "ʊ", "ʌ",
+            "A", "E", "I", "O", "U", "W"
+        ]
+        return pronunciation.first(where: { !$0.isWhitespace && $0 != "ˈ" && $0 != "ˌ" })
+            .map { vowelSymbols.contains($0) } ?? false
     }
 }
 
