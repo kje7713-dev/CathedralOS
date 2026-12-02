@@ -111,7 +111,7 @@ private enum KokoroSampleSelection: Hashable {
 }
 
 @MainActor
-private final class KokoroExperimentalNarrationController: NSObject, ObservableObject, AVAudioPlayerDelegate {
+private final class KokoroExperimentalNarrationController: NSObject, ObservableObject, @preconcurrency AVAudioPlayerDelegate {
     @Published var sampleSelection: KokoroSampleSelection = .short {
         didSet {
             if sampleSelection == .short { text = Self.shortSample }
@@ -169,7 +169,7 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
     private let upperBufferSeconds = 60.0
     private let sampleRate = 24_000.0
 
-    init() {
+    override init() {
         let modelURL = URL(string: "https://justr-kokoro-tts.s3.us-east-1.amazonaws.com/kokoro/v1/")!
         let cacheURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("StoryDonkeyKokoro", isDirectory: true)
@@ -198,7 +198,7 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
     }
 
     deinit {
-        recordDiagnostic("controller deinitialized")
+        Self.appendDiagnostic(to: diagnosticHistoryURL, event: "controller deinitialized")
         recoveryTask?.cancel()
         playbackProgressTask?.cancel()
         observers.forEach(NotificationCenter.default.removeObserver)
@@ -236,7 +236,7 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
                 firstAudioAt = nil
                 playbackStartedAt = Date()
             }
-            activateAndPlay()
+            guard activateAndPlay() else { return }
             startGenerationIfNeeded()
             return
         }
@@ -258,7 +258,7 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
         firstAudioAt = nil
         playbackStartedAt = Date()
         hasStarted = true
-        activateAndPlay()
+        guard activateAndPlay() else { return }
         startGenerationIfNeeded()
     }
 
@@ -776,17 +776,21 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
     }
 
     private func recordDiagnostic(_ event: String) {
-        let directory = diagnosticHistoryURL.deletingLastPathComponent()
+        Self.appendDiagnostic(to: diagnosticHistoryURL, event: event)
+    }
+
+    private nonisolated static func appendDiagnostic(to url: URL, event: String) {
+        let directory = url.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let line = "\(ISO8601DateFormatter().string(from: Date())) \(event)\n"
         guard let data = line.data(using: .utf8) else { return }
-        if FileManager.default.fileExists(atPath: diagnosticHistoryURL.path),
-           let handle = try? FileHandle(forWritingTo: diagnosticHistoryURL) {
+        if FileManager.default.fileExists(atPath: url.path),
+           let handle = try? FileHandle(forWritingTo: url) {
             defer { try? handle.close() }
             try? handle.seekToEnd()
             try? handle.write(contentsOf: data)
         } else {
-            try? data.write(to: diagnosticHistoryURL, options: .atomic)
+            try? data.write(to: url, options: .atomic)
         }
     }
 
