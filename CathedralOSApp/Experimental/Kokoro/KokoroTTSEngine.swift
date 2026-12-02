@@ -42,6 +42,11 @@ enum KokoroTTSError: LocalizedError {
 
 actor KokoroTTSEngine: KokoroTTSSynthesizing {
 
+    enum ComputeMode: String, CaseIterable, Sendable, Equatable, Hashable {
+        case deviceOptimized
+        case cpuOnly
+    }
+
     private let baseURL: URL
     private let cacheDirectory: URL
     private let store: KokoroAneModelStore
@@ -49,7 +54,7 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
     private let lexicon: KokoroUSLexicon
     private var didWarmUp = false
 
-    init(baseURL: URL, cacheDirectory: URL) {
+    init(baseURL: URL, cacheDirectory: URL, computeMode: ComputeMode = .deviceOptimized) {
         self.baseURL = baseURL
         self.cacheDirectory = cacheDirectory
         // Flat asset directory the provisioned snapshot unpacks into.
@@ -67,7 +72,11 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
         // On iPhone15,4/iOS 27.2.1 that selected MPSGraph's GPU reshape path,
         // which aborts inside Metal during inference. Keep the device POC on
         // CPU + Neural Engine for stability; the simulator remains CPU-only.
-        self.store = KokoroAneModelStore(directory: modelsDir, computeUnits: .allAne, variant: .english)
+        self.store = KokoroAneModelStore(
+            directory: modelsDir,
+            computeUnits: computeMode == .cpuOnly ? .cpuOnly : .allAne,
+            variant: .english
+        )
         #endif
         self.g2p = G2PModel(modelsDirectory: modelsDir)
         self.lexicon = KokoroUSLexicon.load(from: Bundle.main.url(
