@@ -177,7 +177,7 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
                 manualNavigation: manual,
                 explicitCheckpoint: nil,
                 narrationCheckpoint: spoken,
-                providerCheckpoint: spoken
+                checkpoint: .completed(spoken)
             )
         )
         XCTAssertEqual(
@@ -185,10 +185,30 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
                 manualNavigation: nil,
                 explicitCheckpoint: nil,
                 narrationCheckpoint: spoken,
-                providerCheckpoint: nil
+                checkpoint: .completed(spoken)
             ),
             spoken
         )
+        XCTAssertNil(
+            KokoroNarrationResumePolicy.resumeAfter(
+                manualNavigation: nil,
+                explicitCheckpoint: nil,
+                narrationCheckpoint: spoken,
+                checkpoint: .partial(spoken)
+            )
+        )
+    }
+
+    @MainActor
+    func testProductionLazyStartClearsUserPauseAfterPreparing() async {
+        let controller = KokoroNarrationController(ownsRemoteCommands: false)
+        let passage = KokoroExperimentalTextSegmenter.Passage(text: "A sentence.", kind: .narration)
+        controller.prepare(passages: { passage })
+        XCTAssertTrue(controller.userPaused)
+
+        controller.play(passages: { passage })
+        XCTAssertFalse(controller.userPaused)
+        controller.stop()
     }
 
     func testLocalProvisioningWinsWithoutDownloadAuthorization() {
@@ -381,11 +401,21 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
 
         let store = EPUBReadingProgressStore(defaults: defaults)
         let locator = Locator(href: URL(string: "chapter.xhtml")!, mediaType: .xhtml)
-        store.saveNarrationCheckpoint(locator, publicationKey: "book")
+        store.saveNarrationCheckpoint(locator, kind: .partial, publicationKey: "book")
 
         XCTAssertEqual(
             store.loadNarrationCheckpoint(publicationKey: "book"),
             locator
+        )
+        XCTAssertEqual(
+            store.loadNarrationCheckpointKind(publicationKey: "book"),
+            .partial
+        )
+
+        store.saveNarrationCheckpoint(locator, kind: .completed, publicationKey: "book")
+        XCTAssertEqual(
+            store.loadNarrationCheckpointKind(publicationKey: "book"),
+            .completed
         )
 
         store.clearNarrationCheckpoint(publicationKey: "book")

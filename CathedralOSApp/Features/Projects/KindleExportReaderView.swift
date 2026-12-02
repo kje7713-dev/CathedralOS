@@ -23,6 +23,17 @@ enum EPUBNarrationTransitionIntent: Equatable {
     var shouldPrepare: Bool { self == .paused }
 }
 
+enum KokoroNarrationCheckpoint: Equatable {
+    case completed(Locator)
+    case partial(Locator)
+
+    var locator: Locator {
+        switch self {
+        case let .completed(locator), let .partial(locator): return locator
+        }
+    }
+}
+
 enum KokoroNarrationResumePolicy {
     static func contentStart(
         manualNavigation: Locator?,
@@ -37,10 +48,14 @@ enum KokoroNarrationResumePolicy {
         manualNavigation: Locator?,
         explicitCheckpoint: Locator?,
         narrationCheckpoint: Locator?,
-        providerCheckpoint: Locator?
+        checkpoint: KokoroNarrationCheckpoint?
     ) -> Locator? {
         guard manualNavigation == nil else { return nil }
-        return providerCheckpoint ?? explicitCheckpoint ?? narrationCheckpoint
+        if let checkpoint {
+            if case let .completed(locator) = checkpoint { return locator }
+            return nil
+        }
+        return explicitCheckpoint ?? narrationCheckpoint
     }
 }
 
@@ -353,6 +368,7 @@ private final class ReadiumEPUBViewController: UIViewController {
     private var wasPlayingBeforeInterruption = false
     private var lastSpeechLocator: Locator?
     private var lastKokoroLocator: Locator?
+    private var spokenCheckpoint: KokoroNarrationCheckpoint?
     private var pauseAppleAfterStart = false
     private var applePreparedLocator: Locator?
     private var fallbackCheckpoint: Locator?
@@ -384,6 +400,7 @@ private final class ReadiumEPUBViewController: UIViewController {
         kokoro.onPlaybackFinished = { [weak self, weak speech] in
             speech?.state = .ready
             self?.lastKokoroLocator = nil
+            self?.spokenCheckpoint = nil
             self?.kokoroPassageStream = nil
             if let self, let publicationKey = self.publicationKey {
                 self.progressStore.clearNarrationCheckpoint(publicationKey: publicationKey)
@@ -532,7 +549,6 @@ private final class ReadiumEPUBViewController: UIViewController {
         kokoroController?.stop()
         kokoroPassageStream = nil
         applePreparedLocator = nil
-        ignoreNextNavigatorLocation = true
         manualNavigationLocator = nil
         clearNowPlaying()
         speech.state = .ready
@@ -615,6 +631,11 @@ private final class ReadiumEPUBViewController: UIViewController {
             }
         }
         let checkpoint = transitionCheckpoint ?? currentNarrationCheckpoint()
+        let kokoroCheckpoint = checkpoint.map { locator in
+            speech.provider == .apple
+                ? KokoroNarrationCheckpoint.partial(locator)
+                : KokoroNarrationCheckpoint.completed(locator)
+        }
         let oldSpeechSynthesizer = speechSynthesizer
         speechSynthesizer = nil
         oldSpeechSynthesizer?.stop()
@@ -637,14 +658,10 @@ private final class ReadiumEPUBViewController: UIViewController {
         speech.provider = provider
         if provider == .kokoro {
             lastKokoroLocator = checkpoint
+            spokenCheckpoint = kokoroCheckpoint
         } else {
             lastSpeechLocator = checkpoint
-            if persistPreference {
-                lastKokoroLocator = nil
-                if let publicationKey {
-                    progressStore.clearNarrationCheckpoint(publicationKey: publicationKey)
-                }
-            }
+            if let checkpoint { spokenCheckpoint = .completed(checkpoint) }
         }
         speech.state = provider == .kokoro ? .ready : (speechSynthesizer == nil ? .unavailable : .ready)
         guard speech.state != .unavailable else { return }
@@ -653,7 +670,7 @@ private final class ReadiumEPUBViewController: UIViewController {
         }
         if intent.shouldPlay {
             let started = provider == .kokoro
-                ? startKokoroNarration(from: checkpoint, resumeAfter: previousProvider == .apple ? nil : checkpoint, shouldPlay: true)
+                ? startKokoroNarration(from: checkpoint, resumeAfter: kokoroCheckpoint, shouldPlay: true)
                 : startAppleNarration(from: checkpoint, shouldPlay: true)
             guard started else {
                 speech.provider = previousProvider
@@ -663,7 +680,7 @@ private final class ReadiumEPUBViewController: UIViewController {
             }
         } else if intent.shouldPrepare {
             let prepared = provider == .kokoro
-                ? startKokoroNarration(from: checkpoint, resumeAfter: previousProvider == .apple ? nil : checkpoint, shouldPlay: false)
+                ? startKokoroNarration(from: checkpoint, resumeAfter: kokoroCheckpoint, shouldPlay: false)
                 : startAppleNarration(from: checkpoint, shouldPlay: false)
             guard prepared else {
                 speech.provider = previousProvider
@@ -691,12 +708,7 @@ private final class ReadiumEPUBViewController: UIViewController {
     }
 
     private func currentNarrationCheckpoint() -> Locator? {
-        switch speech.provider {
-        case .kokoro:
-            return lastKokoroLocator ?? navigator?.currentLocation
-        case .apple:
-            return lastSpeechLocator ?? navigator?.currentLocation
-        }
+        spokenCheckpoint?.locator ?? navigator?.currentLocation
     }
 
     private func startAppleNarration(from locator: Locator?, shouldPlay: Bool) -> Bool {
@@ -717,7 +729,7 @@ private final class ReadiumEPUBViewController: UIViewController {
     }
 
     func offerAppleFallback() {
-        fallbackCheckpoint = lastKokoroLocator ?? navigator?.currentLocation
+        fallbackCheckpoint = spokenCheckpoint?.locator ?? navigator?.currentLocation
         kokoroController?.stop()
         kokoroPassageStream = nil
         clearNowPlaying()
@@ -741,7 +753,7 @@ private final class ReadiumEPUBViewController: UIViewController {
 
     private func startKokoroNarration(
         from explicitLocator: Locator? = nil,
-        resumeAfter: Locator? = nil,
+        resumeAfter: KokoroNarrationCheckpoint? = nil,
         shouldPlay: Bool = true
     ) -> Bool {
         let currentLocation = navigator?.currentLocation
@@ -757,7 +769,7 @@ private final class ReadiumEPUBViewController: UIViewController {
             manualNavigation: manualLocator,
             explicitCheckpoint: explicitLocator,
             narrationCheckpoint: lastKokoroLocator,
-            providerCheckpoint: resumeAfter
+            checkpoint: resumeAfter ?? spokenCheckpoint
         )
         guard let publication,
               let content = publication.content(from: contentStart),
@@ -779,8 +791,17 @@ private final class ReadiumEPUBViewController: UIViewController {
 
     private func saveKokoroLocator(_ locator: Locator) {
         lastKokoroLocator = locator
+        spokenCheckpoint = .completed(locator)
         guard let publicationKey else { return }
-        progressStore.saveNarrationCheckpoint(locator, publicationKey: publicationKey)
+        progressStore.saveNarrationCheckpoint(locator, kind: .completed, publicationKey: publicationKey)
+    }
+
+    private func saveSpeechLocator(_ locator: Locator) {
+        lastSpeechLocator = locator
+        spokenCheckpoint = .partial(locator)
+        guard let publicationKey else { return }
+        progressStore.saveNarrationCheckpoint(locator, kind: .partial, publicationKey: publicationKey)
+        progressStore.save(locator, publicationKey: publicationKey)
     }
 
     private func loadPublication() async {
@@ -830,11 +851,16 @@ private final class ReadiumEPUBViewController: UIViewController {
             let savedLocation: Locator?
             if let publicationKey {
                 let narrationCheckpoint = progressStore.loadNarrationCheckpoint(publicationKey: publicationKey)
+                let narrationKind = progressStore.loadNarrationCheckpointKind(publicationKey: publicationKey)
                 let readingLocation = await progressStore.loadLocator(publicationKey: publicationKey)
-                lastKokoroLocator = speech.provider == .kokoro ? narrationCheckpoint : nil
-                savedLocation = speech.provider == .kokoro
-                    ? (narrationCheckpoint ?? readingLocation)
-                    : readingLocation
+                if let narrationCheckpoint {
+                    spokenCheckpoint = narrationKind == .partial
+                        ? .partial(narrationCheckpoint)
+                        : .completed(narrationCheckpoint)
+                    lastKokoroLocator = narrationCheckpoint
+                    lastSpeechLocator = narrationCheckpoint
+                }
+                savedLocation = narrationCheckpoint ?? readingLocation
             } else {
                 savedLocation = nil
             }
@@ -979,12 +1005,6 @@ extension ReadiumEPUBViewController: EPUBNavigatorDelegate, PublicationSpeechSyn
                 speech.state = .playing
             }
         }
-    }
-
-    private func saveSpeechLocator(_ locator: Locator) {
-        guard let publicationKey else { return }
-        lastSpeechLocator = locator
-        progressStore.save(locator, publicationKey: publicationKey)
     }
 
     func publicationSpeechSynthesizer(

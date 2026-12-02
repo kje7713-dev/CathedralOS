@@ -171,7 +171,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
     private var completedPlaybackID: UUID?
     private var prerecordedPlayer: AVAudioPlayer?
     private var diagnosticPlayback: DiagnosticPlayback?
-    private var userPaused = false
+    private(set) var userPaused = false
     var onPassagePlayed: ((Locator) -> Void)?
     var onPlaybackFinished: (() -> Void)?
     var onPlaybackFailed: (() -> Void)?
@@ -309,6 +309,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         guard !isPlaying else { return }
         stop()
         prepare(passages: passages)
+        userPaused = false
         guard activateAndPlay() else { return }
         startGenerationIfNeeded()
     }
