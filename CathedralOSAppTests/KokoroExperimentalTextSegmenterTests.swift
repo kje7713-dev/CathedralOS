@@ -250,12 +250,20 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         XCTAssertTrue(KokoroPlaybackRun.shouldResumeLazySource(
             isPlaying: false,
             hasStarted: true,
-            hasPassageProvider: true
+            hasPassageProvider: true,
+            sourceExhausted: false
         ))
         XCTAssertFalse(KokoroPlaybackRun.shouldResumeLazySource(
             isPlaying: false,
             hasStarted: true,
-            hasPassageProvider: false
+            hasPassageProvider: false,
+            sourceExhausted: false
+        ))
+        XCTAssertFalse(KokoroPlaybackRun.shouldResumeLazySource(
+            isPlaying: false,
+            hasStarted: true,
+            hasPassageProvider: true,
+            sourceExhausted: true
         ))
     }
 

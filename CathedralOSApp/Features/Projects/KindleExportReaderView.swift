@@ -332,6 +332,9 @@ private final class ReadiumEPUBViewController: UIViewController {
         kokoro.onPlaybackFinished = { [weak speech] in
             speech?.state = .ready
         }
+        kokoro.onPlaybackFailed = { [weak speech] in
+            speech?.state = .ready
+        }
         kokoroController = kokoro
         interruptionObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,

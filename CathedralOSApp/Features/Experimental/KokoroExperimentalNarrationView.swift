@@ -172,6 +172,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
     private var userPaused = false
     var onPassagePlayed: ((Locator) -> Void)?
     var onPlaybackFinished: (() -> Void)?
+    var onPlaybackFailed: (() -> Void)?
     var onModelDownloadRequired: (() -> Void)?
     var onModelDownloadProgress: (@MainActor @Sendable (Double) -> Void)?
     var allowModelDownload = true
@@ -245,7 +246,8 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         if KokoroPlaybackRun.shouldResumeLazySource(
             isPlaying: isPlaying,
             hasStarted: hasStarted,
-            hasPassageProvider: passageProvider != nil
+            hasPassageProvider: passageProvider != nil,
+            sourceExhausted: sourceExhausted
         ) {
             guard activateAndPlay() else { return }
             startGenerationIfNeeded()
@@ -538,6 +540,8 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
             status = "Preparing on-device model…"
             try await provisioningTask.value
         } catch {
+            playerNode.pause()
+            isPlaying = false
             isPreparing = false
             generationTask = nil
             if Task.isCancelled {
@@ -555,6 +559,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
             } else {
                 status = "Model preparation failed: \(error.localizedDescription)"
                 recordDiagnostic("inference failed during provisioning: \(error.localizedDescription)")
+                onPlaybackFailed?()
             }
             return
         }
@@ -584,10 +589,13 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
                         break
                     }
                 } catch {
+                    playerNode.pause()
+                    isPlaying = false
                     isPreparing = false
                     sourceExhausted = true
                     status = "Kokoro failed while reading the EPUB: \(error.localizedDescription)"
                     recordDiagnostic("passage source failed: \(error.localizedDescription)")
+                    onPlaybackFailed?()
                     return
                 }
             }
@@ -618,12 +626,15 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
                 if diagnosticLines.count > 8 { diagnosticLines.removeFirst() }
                 refreshDiagnostics()
             } catch {
+                playerNode.pause()
+                isPlaying = false
                 isPreparing = false
                 if Task.isCancelled {
                     recordDiagnostic("inference cancelled during passage generation")
                 } else {
                     status = "Kokoro failed: \(error.localizedDescription)"
                     recordDiagnostic("generation failed: \(error.localizedDescription)")
+                    onPlaybackFailed?()
                 }
                 return
             }
@@ -995,9 +1006,10 @@ enum KokoroPlaybackRun {
     static func shouldResumeLazySource(
         isPlaying: Bool,
         hasStarted: Bool,
-        hasPassageProvider: Bool
+        hasPassageProvider: Bool,
+        sourceExhausted: Bool
     ) -> Bool {
-        !isPlaying && hasStarted && hasPassageProvider
+        !isPlaying && hasStarted && hasPassageProvider && !sourceExhausted
     }
 
     static func needsReplay(isPlaying: Bool, nextSegmentIndex: Int, segmentCount: Int) -> Bool {
