@@ -329,8 +329,10 @@ private final class ReadiumEPUBViewController: UIViewController {
         kokoro.onPassagePlayed = { [weak self] locator in
             self?.saveKokoroLocator(locator)
         }
-        kokoro.onPlaybackFinished = { [weak speech] in
+        kokoro.onPlaybackFinished = { [weak self, weak speech] in
             speech?.state = .ready
+            self?.lastKokoroLocator = nil
+            self?.kokoroPassageStream = nil
         }
         kokoro.onPlaybackFailed = { [weak speech] in
             speech?.state = .ready
