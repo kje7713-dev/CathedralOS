@@ -107,7 +107,7 @@ struct KokoroExperimentalNarrationView: View {
     }
 }
 
-private enum KokoroSampleSelection: Hashable {
+fileprivate enum KokoroSampleSelection: Hashable {
     case short
     case long
     case custom
@@ -115,7 +115,7 @@ private enum KokoroSampleSelection: Hashable {
 
 @MainActor
 final class KokoroNarrationController: NSObject, ObservableObject, @preconcurrency AVAudioPlayerDelegate {
-    @Published var sampleSelection: KokoroSampleSelection = .short {
+    @Published fileprivate var sampleSelection: KokoroSampleSelection = .short {
         didSet {
             switch sampleSelection {
             case .short:
