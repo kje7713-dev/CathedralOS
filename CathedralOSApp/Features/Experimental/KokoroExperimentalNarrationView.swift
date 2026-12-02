@@ -542,7 +542,12 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
             generationTask = nil
             if Task.isCancelled {
                 recordDiagnostic("inference cancelled during provisioning")
-            } else if !allowModelDownload {
+            } else if KokoroModelProvisioningRecovery.shouldStopPlayback(
+                taskCancelled: Task.isCancelled,
+                allowModelDownload: allowModelDownload
+            ) {
+                playerNode.pause()
+                isPlaying = false
                 modelDownloadRequired = true
                 onModelDownloadRequired?()
                 status = "Kokoro needs its on-device model download confirmed."
@@ -997,6 +1002,12 @@ enum KokoroPlaybackRun {
 
     static func needsReplay(isPlaying: Bool, nextSegmentIndex: Int, segmentCount: Int) -> Bool {
         !isPlaying && segmentCount > 0 && nextSegmentIndex >= segmentCount
+    }
+}
+
+enum KokoroModelProvisioningRecovery {
+    static func shouldStopPlayback(taskCancelled: Bool, allowModelDownload: Bool) -> Bool {
+        !taskCancelled && !allowModelDownload
     }
 }
 

@@ -259,6 +259,21 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         ))
     }
 
+    func testModelDownloadPromptStopsStalePlaybackState() {
+        XCTAssertTrue(KokoroModelProvisioningRecovery.shouldStopPlayback(
+            taskCancelled: false,
+            allowModelDownload: false
+        ))
+        XCTAssertFalse(KokoroModelProvisioningRecovery.shouldStopPlayback(
+            taskCancelled: true,
+            allowModelDownload: false
+        ))
+        XCTAssertFalse(KokoroModelProvisioningRecovery.shouldStopPlayback(
+            taskCancelled: false,
+            allowModelDownload: true
+        ))
+    }
+
     func testProductionNarrationProviderKeepsAppleFallbackAvailable() {
         XCTAssertEqual(EPUBNarrationProvider.allCases, [.kokoro, .apple])
         XCTAssertEqual(VoiceStyle.allCases.count, 28)
