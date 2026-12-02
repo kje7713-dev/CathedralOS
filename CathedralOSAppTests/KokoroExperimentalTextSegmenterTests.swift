@@ -162,6 +162,13 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         )
     }
 
+    func testVoiceSelectorsExposeAllProvisionedGenders() {
+        XCTAssertTrue(VoiceStyle.allCases.contains(.amAdam))
+        XCTAssertTrue(VoiceStyle.allCases.contains(.bmDaniel))
+        XCTAssertEqual(VoiceStyle.allCases.filter { $0.gender == .male }.count, 13)
+        XCTAssertEqual(VoiceStyle.allCases.filter { $0.gender == .female }.count, 15)
+    }
+
     func testInterruptionDoesNotResumeExplicitlyPausedNarration() {
         XCTAssertFalse(KokoroBackgroundPlayback.shouldResumeAfterInterruption(
             wasPlayingBeforeInterruption: false,

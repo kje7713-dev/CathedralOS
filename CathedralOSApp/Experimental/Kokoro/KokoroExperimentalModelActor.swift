@@ -8,8 +8,12 @@ import Foundation
 actor KokoroExperimentalModelActor {
     private let engine: KokoroTTSEngine
 
-    init(modelURL: URL, cacheDirectory: URL) {
-        engine = KokoroTTSEngine(baseURL: modelURL, cacheDirectory: cacheDirectory)
+    init(
+        modelURL: URL,
+        cacheDirectory: URL,
+        computeMode: KokoroTTSEngine.ComputeMode = .deviceOptimized
+    ) {
+        engine = KokoroTTSEngine(baseURL: modelURL, cacheDirectory: cacheDirectory, computeMode: computeMode)
     }
 
     func provision(progress: @Sendable @escaping (Double) -> Void) async throws {

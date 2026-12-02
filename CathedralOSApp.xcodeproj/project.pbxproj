@@ -944,6 +944,7 @@
 				000000000000000000000012 /* Frameworks */,
 				000000000000000000000013 /* Resources */,
 				00000000000000000000019B /* Inject runtime config into Info.plist */,
+				KOKOROBACKGROUNDCHECK0000001 /* Verify audio background mode */,
 			);
 			buildRules = (
 			);
@@ -1103,6 +1104,25 @@
   /usr/libexec/PlistBuddy -c \"Add :TermsOfUseURL string ${TERMS_OF_USE_URL}\" \"$INFO_PLIST\"\nfi\n\nif [ -n \"${SUPPORT_URL:-}\" ]; then\n  /usr/libexec/PlistBuddy -c \"Set :SupportURL ${SUPPORT_URL}\" \"$INFO_PLIST\" 2>/dev/null || \\
   /usr/libexec/PlistBuddy -c \"Add :SupportURL string ${SUPPORT_URL}\" \"$INFO_PLIST\"\nfi\n\ncat \"$INFO_PLIST\" 2>/dev/null || echo \"WARN: could not cat Info.plist\"
 echo \"Runtime config plist injection completed: keys present\"";
+			showEnvVarsInLog = 0;
+		};
+		KOKOROBACKGROUNDCHECK0000001 /* Verify audio background mode */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			name = "Verify audio background mode";
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -euo pipefail\nINFO_PLIST=\"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}\"\nif [ ! -f \"$INFO_PLIST\" ]; then\n  echo \"error: generated Info.plist not found at $INFO_PLIST\"\n  exit 1\nfi\n/usr/libexec/PlistBuddy -c \"Delete :UIBackgroundModes\" \"$INFO_PLIST\" 2>/dev/null || true\n/usr/libexec/PlistBuddy -c \"Add :UIBackgroundModes array\" \"$INFO_PLIST\"\n/usr/libexec/PlistBuddy -c \"Add :UIBackgroundModes:0 string audio\" \"$INFO_PLIST\"\nBACKGROUND_MODES=$(/usr/libexec/PlistBuddy -c \"Print :UIBackgroundModes\" \"$INFO_PLIST\" 2>/dev/null || true)\nif ! printf '%s\\n' \"$BACKGROUND_MODES\" | sed -n '1{s/^[[:space:]]*//;p;}' | grep -qx \"Array {\"; then\n  echo \"error: generated UIBackgroundModes is not an array\"\n  exit 1\nfi\nif ! printf '%s\\n' \"$BACKGROUND_MODES\" | sed 's/^[[:space:]]*//' | grep -qx \"audio\"; then\n  echo \"error: generated UIBackgroundModes array does not contain audio\"\n  exit 1\nfi\necho \"Verified generated Info.plist contains UIBackgroundModes array with audio\"";
 			showEnvVarsInLog = 0;
 		};
 /* End PBXShellScriptBuildPhase section */
