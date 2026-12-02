@@ -184,6 +184,7 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
         // raise an Objective-C exception on physical devices.
         let playbackFormat = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)!
         audioEngine.connect(playerNode, to: audioEngine.mainMixerNode, format: playbackFormat)
+        super.init()
         configureObservers()
         configureRemoteCommands()
         diagnosticLines = [
@@ -193,7 +194,6 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
             "compute: device default; simulator CPU-only",
             "buffer: lower 30s / upper 60s",
         ]
-        super.init()
         recordDiagnostic("controller initialized")
     }
 
