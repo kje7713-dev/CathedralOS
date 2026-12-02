@@ -398,7 +398,7 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
                     return false
                 }
                 let started = player.play()
-                recordDiagnostic("prerecorded AVAudioPlayer play result=\(started), currentTime=\(String(format: \"%.2f\", player.currentTime))s")
+                recordDiagnostic("prerecorded AVAudioPlayer play result=\(started), currentTime=\(String(format: "%.2f", player.currentTime))s")
                 guard started else {
                     status = "AVAudioPlayer could not start."
                     isPlaying = false
@@ -695,7 +695,7 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
         case .prerecorded:
             guard let player = prerecordedPlayer else { return }
             let started = player.play()
-            recordDiagnostic("recovery AVAudioPlayer play result=\(started), currentTime=\(String(format: \"%.2f\", player.currentTime))s")
+            recordDiagnostic("recovery AVAudioPlayer play result=\(started), currentTime=\(String(format: "%.2f", player.currentTime))s")
             guard started else {
                 recordDiagnostic("audio recovery failed: AVAudioPlayer.play returned false")
                 return
@@ -734,7 +734,7 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
             recordDiagnostic(String(format: "playback progress; backend=AVAudioPlayer currentTime=%.2fs duration=%.2fs isPlaying=%@", player.currentTime, player.duration, player.isPlaying.description))
             if isPlaying && !player.isPlaying && player.currentTime < player.duration - 0.1 {
                 underruns += 1
-                recordDiagnostic("buffer underrun; backend=AVAudioPlayer currentTime=\(String(format: \"%.2f\", player.currentTime))s")
+                recordDiagnostic("buffer underrun; backend=AVAudioPlayer currentTime=\(String(format: "%.2f", player.currentTime))s")
             }
         case .pregeneratedPCM, .kokoro:
             var samplePosition = "unavailable"
@@ -742,10 +742,10 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
                let playerTime = playerNode.playerTime(forNodeTime: renderTime) {
                 samplePosition = "\(playerTime.sampleTime)"
             }
-            recordDiagnostic("playback progress; backend=\(activeBackend.rawValue), nodePlaying=\(playerNode.isPlaying), renderSample=\(samplePosition), engineRunning=\(audioEngine.isRunning), buffered=\(String(format: \"%.2f\", bufferedSeconds))s")
+            recordDiagnostic("playback progress; backend=\(activeBackend.rawValue), nodePlaying=\(playerNode.isPlaying), renderSample=\(samplePosition), engineRunning=\(audioEngine.isRunning), buffered=\(String(format: "%.2f", bufferedSeconds))s")
             if isPlaying && bufferedSeconds > 0.05 && !playerNode.isPlaying {
                 underruns += 1
-                recordDiagnostic("buffer underrun; backend=\(activeBackend.rawValue), buffered=\(String(format: \"%.2f\", bufferedSeconds))s, renderSample=\(samplePosition)")
+                recordDiagnostic("buffer underrun; backend=\(activeBackend.rawValue), buffered=\(String(format: "%.2f", bufferedSeconds))s, renderSample=\(samplePosition)")
             }
         }
     }
@@ -754,7 +754,7 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
         guard player === prerecordedPlayer else { return }
         isPlaying = false
         status = flag ? "Prerecorded diagnostic finished." : "Prerecorded diagnostic failed."
-        recordDiagnostic("AVAudioPlayer completed; successfully=\(flag), currentTime=\(String(format: \"%.2f\", player.currentTime))s")
+        recordDiagnostic("AVAudioPlayer completed; successfully=\(flag), currentTime=\(String(format: "%.2f", player.currentTime))s")
         updateNowPlaying()
         refreshDiagnostics()
     }
