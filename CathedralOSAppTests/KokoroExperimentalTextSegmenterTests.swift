@@ -71,6 +71,61 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         XCTAssertEqual(lexicon.pronunciation(for: "record"), "ɹˈɛkəɹd")
     }
 
+    func testTheUsesWeakFormBeforeConsonantSound() {
+        let lexicon = KokoroUSLexicon(entries: ["station": "stˈeɪʃən"])
+
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "the", nextWord: "station", lexicon: lexicon
+            ),
+            "ðə"
+        )
+    }
+
+    func testTheUsesStrongFormBeforeVowelSound() {
+        let lexicon = KokoroUSLexicon(entries: ["old": "ˈOld"])
+
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "the", nextWord: "old", lexicon: lexicon
+            ),
+            "ði"
+        )
+    }
+
+    func testTheUsesStrongFormForKokoroDiphthongSymbol() {
+        let lexicon = KokoroUSLexicon(entries: ["hour": "ˈWəɹ"])
+
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "the", nextWord: "hour", lexicon: lexicon
+            ),
+            "ði"
+        )
+    }
+
+    func testTheUsesWeakFormWhenNextWordIsOutOfVocabulary() {
+        let lexicon = KokoroUSLexicon(entries: [:])
+
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "the", nextWord: "university", lexicon: lexicon
+            ),
+            "ðə"
+        )
+    }
+
+    func testTheContextRulePreservesOtherLexiconWords() {
+        let lexicon = KokoroUSLexicon(entries: ["record": "ɹˈɛkɚd"])
+
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "record", nextWord: nil, lexicon: lexicon
+            ),
+            "ɹˈɛkɚd"
+        )
+    }
+
     func testCompletedPlaybackCanReplayFromFirstSegment() {
         XCTAssertTrue(KokoroPlaybackRun.needsReplay(
             isPlaying: false, nextSegmentIndex: 7, segmentCount: 7
