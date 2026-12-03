@@ -471,9 +471,11 @@ struct KokoroUSLexicon: Sendable {
         for (word, value) in raw {
             if let pronunciation = value as? String {
                 entries[word] = pronunciation
+                entries[word.lowercased()] = pronunciation
             } else if let variants = value as? [String: Any],
                       let pronunciation = variants["DEFAULT"] as? String {
                 entries[word] = pronunciation
+                entries[word.lowercased()] = pronunciation
             }
         }
         return KokoroUSLexicon(entries: entries)
