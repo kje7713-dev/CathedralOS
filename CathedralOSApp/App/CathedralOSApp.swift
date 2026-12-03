@@ -106,6 +106,9 @@ private struct AppRootView: View {
         .task {
             guard !hasRunLaunchTasks else { return }
             hasRunLaunchTasks = true
+            Task.detached(priority: .utility) {
+                try? await KokoroModelProvisioner.shared.provision { _ in }
+            }
             await performLaunchRecoveryTasks()
         }
     }

@@ -74,7 +74,6 @@ private final class EPUBSpeechModel: ObservableObject {
     @Published var provider: EPUBNarrationProvider = .kokoro
     @Published var kokoroNarrationVoice: VoiceStyle = .afHeart
     @Published var kokoroDialogueVoice: VoiceStyle = .afBella
-    @Published var kokoroDownloadRequired = false
     @Published var kokoroDownloadProgress = 0.0
     @Published var kokoroFailureMessage: String?
     @Published var kokoroSupported = true
@@ -275,21 +274,6 @@ struct KindleExportReaderView: View {
                 }
                 .presentationDetents([.medium, .large])
             }
-            .confirmationDialog(
-                "Download Kokoro narration model?",
-                isPresented: $speech.kokoroDownloadRequired,
-                titleVisibility: .visible
-            ) {
-                Button("Download (~159 MB)") {
-                    speech.reader?.confirmKokoroDownload()
-                }
-                Button("Use Apple narration") {
-                    speech.selectProvider(.apple)
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Kokoro runs on this iPhone after a one-time model download. You can use Apple narration while it is unavailable.")
-            }
             .sheet(isPresented: $showingProviderPicker) {
                 NavigationStack {
                     List(EPUBNarrationProvider.allCases.filter { $0 == .apple || speech.kokoroSupported }, id: \.self) { provider in
@@ -386,11 +370,6 @@ private final class ReadiumEPUBViewController: UIViewController {
         let savedProvider = UserDefaults.standard.string(forKey: "cathedralos.reader.narration-provider")
         speech.provider = EPUBNarrationProvider(rawValue: savedProvider ?? "kokoro") ?? .kokoro
         let kokoro = KokoroNarrationController(ownsRemoteCommands: false)
-        kokoro.allowModelDownload = false
-        kokoro.onModelDownloadRequired = { [weak speech] in
-            speech?.kokoroDownloadRequired = true
-            speech?.state = .ready
-        }
         kokoro.onModelDownloadProgress = { [weak speech] progress in
             speech?.kokoroDownloadProgress = progress
         }
@@ -742,13 +721,6 @@ private final class ReadiumEPUBViewController: UIViewController {
         let checkpoint = fallbackCheckpoint
         fallbackCheckpoint = nil
         selectProvider(.apple, checkpoint: checkpoint, shouldPlay: true, persistPreference: false)
-    }
-
-    func confirmKokoroDownload() {
-        kokoroController?.confirmModelDownload()
-        if speech.provider == .kokoro, speech.state == .ready {
-            startKokoroNarration()
-        }
     }
 
     private func startKokoroNarration(

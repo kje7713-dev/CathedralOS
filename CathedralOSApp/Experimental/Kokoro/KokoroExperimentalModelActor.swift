@@ -1,5 +1,36 @@
 import Foundation
 
+enum KokoroModelProvisioner {
+    static let modelURL = URL(string: "https://justr-kokoro-tts.s3.us-east-1.amazonaws.com/kokoro/v1/")!
+    static let cacheDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("StoryDonkeyKokoro", isDirectory: true)
+    static let shared = SharedProvisioner()
+
+    actor SharedProvisioner {
+        private let engine = KokoroTTSEngine(
+            baseURL: KokoroModelProvisioner.modelURL,
+            cacheDirectory: KokoroModelProvisioner.cacheDirectory
+        )
+        private var activeTask: Task<Void, Error>?
+
+        func provision(progress: @Sendable @escaping (Double) -> Void) async throws {
+            if let activeTask {
+                try await activeTask.value
+                return
+            }
+
+            let engine = self.engine
+            let task = Task {
+                try await engine.provision(offlineOnly: false, progress: progress)
+                try await engine.warmUp()
+            }
+            activeTask = task
+            defer { activeTask = nil }
+            try await task.value
+        }
+    }
+}
+
 /// Serializes model loading and inference for the experimental screen.
 ///
 /// The actor is intentionally separate from SwiftUI and from Readium. It keeps
@@ -20,7 +51,11 @@ actor KokoroExperimentalModelActor {
         allowDownload: Bool,
         progress: @Sendable @escaping (Double) -> Void
     ) async throws {
-        try await engine.provision(offlineOnly: !allowDownload, progress: progress)
+        if allowDownload {
+            try await KokoroModelProvisioner.shared.provision(progress: progress)
+        } else {
+            try await engine.provision(offlineOnly: true, progress: progress)
+        }
         try await engine.warmUp()
     }
 
