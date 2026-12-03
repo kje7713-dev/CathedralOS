@@ -406,8 +406,8 @@ private final class ReadiumEPUBViewController: UIViewController {
                 self.progressStore.clearNarrationCheckpoint(publicationKey: publicationKey)
             }
         }
-        kokoro.onPlaybackFailed = { [weak speech] in
-            speech?.reader?.offerAppleFallback()
+        kokoro.onPlaybackFailed = { [weak speech] reason in
+            speech?.reader?.offerAppleFallback(reason: reason)
         }
         kokoroController = kokoro
         interruptionObserver = NotificationCenter.default.addObserver(
@@ -728,13 +728,13 @@ private final class ReadiumEPUBViewController: UIViewController {
         return true
     }
 
-    func offerAppleFallback() {
+    func offerAppleFallback(reason: String) {
         fallbackCheckpoint = spokenCheckpoint?.locator ?? navigator?.currentLocation
         kokoroController?.stop()
         kokoroPassageStream = nil
         clearNowPlaying()
         speech.state = .ready
-        speech.kokoroFailureMessage = "Kokoro narration stopped. Continue with Apple narration from the last spoken position."
+        speech.kokoroFailureMessage = KokoroFailureRecovery.message(reason: reason)
     }
 
     func acceptAppleFallback() {

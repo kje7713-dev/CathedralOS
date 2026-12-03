@@ -174,7 +174,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
     private(set) var userPaused = false
     var onPassagePlayed: ((Locator) -> Void)?
     var onPlaybackFinished: (() -> Void)?
-    var onPlaybackFailed: (() -> Void)?
+    var onPlaybackFailed: ((String) -> Void)?
     var onModelDownloadRequired: (() -> Void)?
     var onModelDownloadProgress: (@MainActor @Sendable (Double) -> Void)?
     var allowModelDownload = true
@@ -601,7 +601,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
             } else {
                 status = "Model preparation failed: \(error.localizedDescription)"
                 recordDiagnostic("inference failed during provisioning: \(error.localizedDescription)")
-                onPlaybackFailed?()
+                onPlaybackFailed?(error.localizedDescription)
             }
             return
         }
@@ -640,7 +640,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
                     sourceExhausted = true
                     status = "Kokoro failed while reading the EPUB: \(error.localizedDescription)"
                     recordDiagnostic("passage source failed: \(error.localizedDescription)")
-                    onPlaybackFailed?()
+                    onPlaybackFailed?(error.localizedDescription)
                     return
                 }
             }
@@ -680,7 +680,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
                 } else {
                     status = "Kokoro failed: \(error.localizedDescription)"
                     recordDiagnostic("generation failed: \(error.localizedDescription)")
-                    onPlaybackFailed?()
+                    onPlaybackFailed?(error.localizedDescription)
                 }
                 return
             }
