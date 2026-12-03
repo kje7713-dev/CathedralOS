@@ -290,6 +290,43 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
     }
 
     @MainActor
+    func testRecoverySubdividesPostAlbertPredictionFailures() async throws {
+        let input = "First sentence! Second sentence?"
+        let probe = SynthesisRecoveryProbe()
+        let output = try await KokoroSynthesisRecovery.recover(text: input, synthesize: { text in
+            await probe.record(text)
+            if text == input {
+                throw KokoroAneError.predictionFailed(
+                    stage: KokoroAneStage.postAlbert.rawValue,
+                    underlying: NSError(domain: "CoreML", code: 1))
+            }
+            return text.utf8.map { Float($0) }
+        })
+
+        XCTAssertEqual(output, input.utf8.map { Float($0) })
+        let calls = await probe.values()
+        XCTAssertEqual(calls, [input, "First sentence! ", "Second sentence?"])
+    }
+
+    @MainActor
+    func testRecoveryDoesNotSubdivideLaterStagePredictionFailures() async {
+        let unrelated = KokoroAneError.predictionFailed(
+            stage: KokoroAneStage.alignment.rawValue,
+            underlying: NSError(domain: "CoreML", code: 1))
+        do {
+            _ = try await KokoroSynthesisRecovery.recover(text: "one two", synthesize: { _ in throw unrelated })
+            XCTFail("Expected later-stage prediction failure")
+        } catch let error as KokoroAneError {
+            guard case .predictionFailed(let stage, _) = error else {
+                return XCTFail("Wrong error: \(error)")
+            }
+            XCTAssertEqual(stage, KokoroAneStage.alignment.rawValue)
+        } catch {
+            XCTFail("Wrong error: \(error)")
+        }
+    }
+
+    @MainActor
     func testRecoveryPropagatesUnrelatedAndIrrecoverableErrors() async {
         let unrelated = KokoroAneError.unknownPhoneme("?")
         do {

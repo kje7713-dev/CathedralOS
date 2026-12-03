@@ -347,6 +347,13 @@ enum KokoroSynthesisRecovery {
         switch error {
         case .acousticFramesExceedCap, .phonemeSequenceTooLong:
             return true
+        case .predictionFailed(let stage, _):
+            // Core ML reports some valid-but-too-large text shapes as a
+            // generic ML Program input failure. PostAlbert is the first stage
+            // that sees the full text-dependent tensor set, so retry that
+            // passage in smaller bounded pieces. Do not retry later stages,
+            // where subdivision would hide a model/runtime defect.
+            return stage == KokoroAneStage.postAlbert.rawValue
         default:
             return false
         }
