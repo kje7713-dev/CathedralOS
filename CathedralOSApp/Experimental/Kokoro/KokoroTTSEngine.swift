@@ -157,20 +157,14 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
             for (partIndex, part) in token.enumerated() {
                 switch part {
                 case .word(let word):
-                    let nextWord = KokoroContextualPronunciation.nextWord(
-                        afterToken: tokenIndex,
-                        part: partIndex,
-                        in: tokens
-                    )
-                    let previousWord = KokoroContextualPronunciation.previousWord(
-                        beforeToken: tokenIndex,
+                    let context = KokoroContextualPronunciation.context(
+                        atToken: tokenIndex,
                         part: partIndex,
                         in: tokens
                     )
                     if let pronunciation = KokoroContextualPronunciation.pronunciation(
                         for: word,
-                        nextWord: nextWord,
-                        previousWord: previousWord,
+                        context: context,
                         lexicon: lexicon
                     ) {
                         tokenOutput.append(contentsOf: pronunciation)
@@ -329,7 +323,9 @@ enum KokoroSynthesisRecovery {
     ) async throws -> [Float] {
         try Task.checkCancellation()
         do {
-            return try await synthesize(text)
+            let samples = try await synthesize(text)
+            try Task.checkCancellation()
+            return samples
         } catch let error as KokoroAneError {
             guard isRecoverable(error), let parts = subdivisions(of: text), parts.count > 1 else {
                 throw error
@@ -338,8 +334,11 @@ enum KokoroSynthesisRecovery {
             var samples: [Float] = []
             for part in parts {
                 try Task.checkCancellation()
-                samples.append(contentsOf: try await recover(text: part, synthesize: synthesize))
+                let partSamples = try await recover(text: part, synthesize: synthesize)
+                try Task.checkCancellation()
+                samples.append(contentsOf: partSamples)
             }
+            try Task.checkCancellation()
             return samples
         }
     }
@@ -489,10 +488,16 @@ struct KokoroUSLexicon: Sendable {
 /// represent on its own. In normal English, "the" is usually weak before a
 /// consonant sound ("thuh") and strong before a vowel sound ("thee").
 enum KokoroContextualPronunciation {
+    struct Context: Sendable {
+        let nextWord: String?
+        let previousWord: String?
+        let nextPunctuation: Character?
+        let previousPunctuation: Character?
+    }
+
     static func pronunciation(
         for word: String,
-        nextWord: String?,
-        previousWord: String? = nil,
+        context: Context,
         lexicon: KokoroUSLexicon
     ) -> String? {
         let normalizedWord = word.lowercased()
@@ -504,15 +509,16 @@ enum KokoroContextualPronunciation {
             // The indefinite article is normally weak in running prose. The
             // gold lexicon stores the emphatic /eɪ/ form, which makes phrases
             // such as “a room” sound like “aye room.”
-            let isLowercaseArticle = word == "a"
-            let isSentenceInitialArticle = word == "A"
-                && previousWord == nil
-                && nextWord?.first?.isLowercase == true
-            if isLowercaseArticle || isSentenceInitialArticle { return "ə" }
+            let isLabelLetter = context.previousWord?.lowercased() == "plan"
+                || context.previousWord?.lowercased() == "grade"
+                || context.nextPunctuation == "."
+                || (word == "A" && context.nextWord?.first?.isUppercase == true)
+                || (context.previousWord == nil && context.nextWord == nil)
+            if !isLabelLetter { return "ə" }
             return lexicon.pronunciation(for: word)
         }
 
-        guard let nextWord, !nextWord.isEmpty else { return "ðə" }
+        guard let nextWord = context.nextWord, !nextWord.isEmpty else { return "ðə" }
         if let nextPronunciation = lexicon.pronunciation(for: nextWord) {
             return startsWithVowelSound(nextPronunciation) ? "ði" : "ðə"
         }
@@ -521,6 +527,58 @@ enum KokoroContextualPronunciation {
         // guess from spelling: English initials such as "hour", "honest",
         // "one", and "university" do not reliably indicate the sound.
         return "ðə"
+    }
+
+    static func pronunciation(
+        for word: String,
+        nextWord: String?,
+        previousWord: String? = nil,
+        lexicon: KokoroUSLexicon
+    ) -> String? {
+        pronunciation(
+            for: word,
+            context: Context(nextWord: nextWord, previousWord: previousWord, nextPunctuation: nil, previousPunctuation: nil),
+            lexicon: lexicon
+        )
+    }
+
+    static func context(
+        atToken tokenIndex: Int,
+        part partIndex: Int,
+        in tokens: [[KokoroTextPart]]
+    ) -> Context {
+        let following = Array(tokens[tokenIndex].dropFirst(partIndex + 1))
+            + tokens.dropFirst(tokenIndex + 1).flatMap { $0 }
+        let preceding = tokens[0...tokenIndex].enumerated().reversed().flatMap { index, token in
+            token[..<(index == tokenIndex ? partIndex : token.count)].reversed()
+        }
+        var nextWord: String?
+        var nextPunctuation: Character?
+        for part in following {
+            switch part {
+            case .word(let word): nextWord = word
+            case .punctuation(let punctuation) where nextPunctuation == nil: nextPunctuation = punctuation
+            case .punctuation: continue
+            }
+            if nextWord != nil { break }
+        }
+        var previousWord: String?
+        var previousPunctuation: Character?
+        for part in preceding {
+            if case .punctuation(let punctuation) = part,
+               punctuation == "." || punctuation == "?" || punctuation == "!" {
+                previousPunctuation = punctuation
+                break
+            }
+            switch part {
+            case .word(let word): previousWord = word
+            case .punctuation(let punctuation) where previousPunctuation == nil:
+                previousPunctuation = punctuation
+            case .punctuation: continue
+            }
+            if previousWord != nil { break }
+        }
+        return Context(nextWord: nextWord, previousWord: previousWord, nextPunctuation: nextPunctuation, previousPunctuation: previousPunctuation)
     }
 
     static func nextWord(

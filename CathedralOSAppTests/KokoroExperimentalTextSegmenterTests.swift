@@ -182,6 +182,32 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         )
     }
 
+    func testArticleContextUsesAdjacentPunctuationAndCaseInsensitiveLabels() {
+        let lexicon = KokoroUSLexicon(entries: ["A": "ˈA", "a": "ˈA"])
+
+        func pronunciation(_ text: String, word: String) -> String? {
+            let tokens = KokoroTextNormalizer.tokens(from: text)
+            for (tokenIndex, token) in tokens.enumerated() {
+                for (partIndex, part) in token.enumerated() {
+                    if case .word(let value) = part, value == word {
+                        return KokoroContextualPronunciation.pronunciation(
+                            for: value,
+                            context: KokoroContextualPronunciation.context(atToken: tokenIndex, part: partIndex, in: tokens),
+                            lexicon: lexicon
+                        )
+                    }
+                }
+            }
+            return nil
+        }
+
+        XCTAssertEqual(pronunciation("A room", word: "A"), "ə")
+        XCTAssertEqual(pronunciation("Plan A", word: "A"), "ˈA")
+        XCTAssertEqual(pronunciation("grade a", word: "a"), "ˈA")
+        XCTAssertEqual(pronunciation("A. first objective", word: "A"), "ˈA")
+        XCTAssertEqual(pronunciation("a. first objective", word: "a"), "ˈA")
+    }
+
     func testFailureRecoveryPreservesUnderlyingReason() {
         XCTAssertEqual(
             KokoroFailureRecovery.message(reason: "The audio engine stopped."),
@@ -300,6 +326,43 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
             XCTFail("Expected cancellation")
         } catch is CancellationError {
             // Expected.
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
+    }
+
+    @MainActor
+    func testRecoveryPropagatesCancellationAfterInitialSynthesis() async {
+        let task = Task {
+            try await KokoroSynthesisRecovery.recover(text: "one", synthesize: { _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return [1]
+            })
+        }
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
+    }
+
+    @MainActor
+    func testRecoveryPropagatesCancellationAfterRecursiveSubdivision() async {
+        let task = Task {
+            try await KokoroSynthesisRecovery.recover(text: "one two", synthesize: { text in
+                if text == "one two" {
+                    throw KokoroAneError.acousticFramesExceedCap(have: 2_001, cap: 2_000)
+                }
+                withUnsafeCurrentTask { $0?.cancel() }
+                return text.utf8.map { Float($0) }
+            })
+        }
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {
         } catch {
             XCTFail("Expected CancellationError, got \(error)")
         }
