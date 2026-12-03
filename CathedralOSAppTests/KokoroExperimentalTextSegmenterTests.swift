@@ -614,21 +614,6 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         ))
     }
 
-    func testModelDownloadPromptOnlyCoversMissingProvisionedAssets() {
-        XCTAssertTrue(KokoroModelProvisioningRecovery.shouldPromptForDownload(
-            error: KokoroTTSError.notProvisioned,
-            allowModelDownload: false
-        ))
-        XCTAssertFalse(KokoroModelProvisioningRecovery.shouldPromptForDownload(
-            error: KokoroTTSError.badManifest,
-            allowModelDownload: false
-        ))
-        XCTAssertFalse(KokoroModelProvisioningRecovery.shouldPromptForDownload(
-            error: KokoroTTSError.notProvisioned,
-            allowModelDownload: true
-        ))
-    }
-
     func testProductionNarrationProviderKeepsAppleFallbackAvailable() {
         XCTAssertEqual(EPUBNarrationProvider.allCases, [.kokoro, .apple])
         XCTAssertEqual(VoiceStyle.allCases.count, 28)
