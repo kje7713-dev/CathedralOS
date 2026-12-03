@@ -22,7 +22,6 @@ enum KokoroModelProvisioner {
             let engine = self.engine
             let task = Task {
                 try await engine.provision(offlineOnly: false, progress: progress)
-                try await engine.warmUp()
             }
             activeTask = task
             defer { activeTask = nil }
