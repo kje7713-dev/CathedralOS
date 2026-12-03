@@ -3,6 +3,38 @@ import XCTest
 import ReadiumShared
 
 final class KokoroExperimentalTextSegmenterTests: XCTestCase {
+    func testEdgeCaseCorpusContainsNamedRepeatableInputs() {
+        let cases = KokoroEdgeCaseCorpus.cases
+
+        XCTAssertGreaterThanOrEqual(cases.count, 10)
+        XCTAssertEqual(Set(cases.map(\.name)).count, cases.count)
+        XCTAssertTrue(cases.allSatisfy { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+    }
+
+    func testEdgeCaseCorpusStaysWithinSegmentBoundaries() {
+        for edgeCase in KokoroEdgeCaseCorpus.cases {
+            let segments = KokoroExperimentalTextSegmenter.segments(from: edgeCase.text)
+
+            XCTAssertFalse(segments.isEmpty, edgeCase.name)
+            XCTAssertTrue(
+                segments.allSatisfy { $0.count <= KokoroExperimentalTextSegmenter.maximumCharacters },
+                edgeCase.name
+            )
+        }
+    }
+
+    func testEdgeCaseCorpusMarkdownMarkersAreNotPhonemeInput() {
+        let emphasis = KokoroEdgeCaseCorpus.cases.first { $0.name == "markdown-emphasis" }!
+        let parts = KokoroTextNormalizer.parts(from: emphasis.text)
+
+        XCTAssertFalse(parts.contains { part in
+            if case .punctuation("*") = part { return true }
+            return false
+        })
+        XCTAssertTrue(parts.contains(.word("Quiet")))
+        XCTAssertTrue(parts.contains(.word("warning")))
+    }
+
     func testPreservesSentenceOrderAndContent() {
         let input = "First sentence. Second sentence with a number 42. Third sentence."
         XCTAssertEqual(

@@ -460,6 +460,34 @@ enum KokoroTextNormalizer {
     }
 }
 
+/// Representative text cases for exercising Kokoro's text boundary behavior.
+/// These are intentionally not all expected to synthesize cleanly: the corpus
+/// is a repeatable input set for discovering unsupported punctuation, symbols,
+/// pronunciation, and segmentation assumptions before a long narration run.
+enum KokoroEdgeCaseCorpus {
+    struct Case: Sendable {
+        let name: String
+        let text: String
+    }
+
+    static let cases: [Case] = [
+        .init(name: "markdown-emphasis", text: "*Quiet* **warning** and ~~deleted~~ text."),
+        .init(name: "nested-quotes", text: "“She said, ‘Don’t stop—run!’” Then he ran."),
+        .init(name: "dashes-and-ellipsis", text: "Wait… no—wait—what? The answer is 42."),
+        .init(name: "contractions-and-compounds", text: "It’s a well-known, mother-in-law’s problem."),
+        .init(name: "numbers-and-measurements", text: "Room 221B held 3.14 liters at 98.6°F."),
+        .init(name: "dates-and-times", text: "On 12/03/2026 at 4:05 p.m., Chapter 7 began."),
+        .init(name: "currency-and-math", text: "The total was $19.99—roughly 20% off, or 2 + 2 = 4."),
+        .init(name: "urls-and-addresses", text: "Visit https://example.com/a_b?x=1, or email hi@example.com."),
+        .init(name: "brackets-and-code", text: "The note said [RETRY]; use `voice_id` (not <default>)."),
+        .init(name: "symbols-and-emoji", text: "★ Signal lost. ⚠️ Reconnect… ♥ or leave it?"),
+        .init(name: "proper-names", text: "Élodie met José, Nguyen, and O’Connor in Zürich."),
+        .init(name: "abbreviations", text: "Dr. A. J. Smith lives in St. Louis, U.S.A."),
+        .init(name: "bullet-like-lines", text: "— First: open the door. • Second: check the lock. #3 is optional."),
+        .init(name: "long-run-boundary", text: String(repeating: "A careful sentence with ordinary words. ", count: 30)),
+    ]
+}
+
 /// Kokoro's gold US lexicon is the authoritative pronunciation tier. It
 /// includes stress markers; the Core ML G2P remains the OOV fallback.
 struct KokoroUSLexicon: Sendable {
