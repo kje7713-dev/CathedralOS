@@ -138,7 +138,6 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
     @Published private(set) var isPreparing = false
     @Published private(set) var isPlaying = false
     @Published private(set) var hasStarted = false
-    @Published private(set) var modelDownloadRequired = false
     @Published private(set) var modelDownloadProgress = 0.0
 
     private var modelActor: KokoroExperimentalModelActor
@@ -175,7 +174,6 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
     var onPassagePlayed: ((Locator) -> Void)?
     var onPlaybackFinished: (() -> Void)?
     var onPlaybackFailed: ((String) -> Void)?
-    var onModelDownloadRequired: (() -> Void)?
     var onModelDownloadProgress: (@MainActor @Sendable (Double) -> Void)?
     var allowModelDownload = true
     private let ownsRemoteCommands: Bool
@@ -343,11 +341,6 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
 
     func resumePreparedSource() {
         startPreparedSource()
-    }
-
-    func confirmModelDownload() {
-        allowModelDownload = true
-        modelDownloadRequired = false
     }
 
     func pause() {
@@ -588,21 +581,9 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
             isPlaying = false
             isPreparing = false
             generationTask = nil
-            if KokoroModelProvisioningRecovery.shouldPromptForDownload(
-                error: error,
-                allowModelDownload: allowModelDownload
-            ) {
-                playerNode.pause()
-                isPlaying = false
-                modelDownloadRequired = true
-                onModelDownloadRequired?()
-                status = "Kokoro needs its on-device model download confirmed."
-                recordDiagnostic("model download confirmation required")
-            } else {
-                status = "Model preparation failed: \(error.localizedDescription)"
-                recordDiagnostic("inference failed during provisioning: \(error.localizedDescription)")
-                onPlaybackFailed?(error.localizedDescription)
-            }
+            status = "Model preparation failed: \(error.localizedDescription)"
+            recordDiagnostic("inference failed during provisioning: \(error.localizedDescription)")
+            onPlaybackFailed?(error.localizedDescription)
             return
         }
 
@@ -1123,14 +1104,6 @@ enum KokoroPlaybackCompletion {
             nextSegmentIndex >= segmentCount &&
             bufferedSeconds <= 0.05 &&
             !alreadyCompleted
-    }
-}
-
-enum KokoroModelProvisioningRecovery {
-    static func shouldPromptForDownload(error: Error, allowModelDownload: Bool) -> Bool {
-        guard !allowModelDownload, let error = error as? KokoroTTSError else { return false }
-        if case .notProvisioned = error { return true }
-        return false
     }
 }
 
