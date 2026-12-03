@@ -423,6 +423,13 @@ enum KokoroTextNormalizer {
 
         for index in characters.indices {
             let character = normalized(characters[index])
+            // Story text may contain Markdown emphasis markers. They are
+            // formatting, not spoken punctuation, and `*` is not part of
+            // KokoroAne's acoustic vocabulary.
+            if character == "*" {
+                flushWord()
+                continue
+            }
             if character.isLetter || character.isNumber {
                 word.append(character)
                 continue

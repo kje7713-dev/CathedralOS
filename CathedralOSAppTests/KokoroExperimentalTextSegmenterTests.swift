@@ -37,6 +37,13 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         )
     }
 
+    func testTextNormalizerDropsMarkdownEmphasisMarkers() {
+        XCTAssertEqual(
+            KokoroTextNormalizer.parts(from: "*quiet* **warning**"),
+            [.word("quiet"), .word("warning")]
+        )
+    }
+
     func testAcousticVocabRejectsUnknownPhonemesInsteadOfDroppingThem() {
         let vocab = KokoroAneVocab(map: ["a": 1, " ": 2])
         XCTAssertThrowsError(try vocab.encode("a?")) { error in
