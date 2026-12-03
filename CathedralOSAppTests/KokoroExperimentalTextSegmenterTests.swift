@@ -59,6 +59,22 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         XCTAssertNil(lexicon.pronunciation(for: "unlistedword"))
     }
 
+    func testUSLexiconSupportsKevinPronunciation() {
+        let lexicon = KokoroUSLexicon(entries: ["Kevin": "ˈkɛvɪn"])
+
+        XCTAssertEqual(lexicon.pronunciation(for: "Kevin"), "ˈkɛvɪn")
+        XCTAssertEqual(lexicon.pronunciation(for: "kevin"), "ˈkɛvɪn")
+    }
+
+    func testBundledLexiconContainsKevinPronunciation() {
+        let bundle = Bundle(for: type(of: self))
+        let url = bundle.url(forResource: "us_gold", withExtension: "json")
+            ?? Bundle.main.url(forResource: "us_gold", withExtension: "json")
+        let lexicon = KokoroUSLexicon.load(from: url)
+
+        XCTAssertEqual(lexicon.pronunciation(for: "Kevin"), "ˈkɛvɪn")
+    }
+
     func testUSLexiconSupportsDefaultVariantForHeteronyms() throws {
         let data = try JSONSerialization.data(withJSONObject: [
             "record": ["DEFAULT": "ɹˈɛkəɹd", "VERB": "ɹəkˈɔɹd"]
@@ -125,6 +141,168 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
             ),
             "ɹˈɛkɚd"
         )
+    }
+
+    func testAUsesWeakFormInRunningProse() {
+        let lexicon = KokoroUSLexicon(entries: ["room": "ɹˈuːm"])
+
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "a", nextWord: "room", lexicon: lexicon
+            ),
+            "ə"
+        )
+    }
+
+    func testSentenceInitialUppercaseArticleUsesWeakForm() {
+        let lexicon = KokoroUSLexicon(entries: ["A": "ˈA", "room": "ɹˈuːm"])
+
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "A", nextWord: "room", previousWord: nil, lexicon: lexicon
+            ),
+            "ə"
+        )
+    }
+
+    func testUppercaseArticleIsStrongInLabelsAndStandaloneLetters() {
+        let lexicon = KokoroUSLexicon(entries: ["A": "ˈA"])
+
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "A", nextWord: nil, previousWord: "Plan", lexicon: lexicon
+            ),
+            "ˈA"
+        )
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "A", nextWord: "B", previousWord: nil, lexicon: lexicon
+            ),
+            "ˈA"
+        )
+    }
+
+    func testFailureRecoveryPreservesUnderlyingReason() {
+        XCTAssertEqual(
+            KokoroFailureRecovery.message(reason: "The audio engine stopped."),
+            "Kokoro narration stopped: The audio engine stopped. Continue with Apple narration from the last spoken position."
+        )
+    }
+
+    func testFailureRecoveryFallsBackToGenericMessageForBlankReason() {
+        XCTAssertEqual(
+            KokoroFailureRecovery.message(reason: "  "),
+            "Kokoro narration stopped. Continue with Apple narration from the last spoken position."
+        )
+    }
+
+    @MainActor
+    func testRecoveryDoesNotSubdivideSuccessfulSynthesis() async throws {
+        let probe = SynthesisRecoveryProbe()
+        let output = try await KokoroSynthesisRecovery.recover(text: "one sentence", synthesize: { text in
+            await probe.record(text)
+            return text.utf8.map { Float($0) }
+        })
+
+        XCTAssertEqual(output, "one sentence".utf8.map { Float($0) })
+        let calls = await probe.values()
+        XCTAssertEqual(calls, ["one sentence"])
+    }
+
+    @MainActor
+    func testRecoveryHandlesShortAcousticFailureAndPreservesOrder() async throws {
+        let probe = SynthesisRecoveryProbe()
+        let input = "alpha beta gamma delta"
+        let output = try await KokoroSynthesisRecovery.recover(text: input, synthesize: { text in
+            await probe.record(text)
+            if text.count > 12 {
+                throw KokoroAneError.acousticFramesExceedCap(have: 2_001, cap: 2_000)
+            }
+            return text.utf8.map { Float($0) }
+        })
+
+        XCTAssertEqual(output, input.utf8.map { Float($0) })
+        let calls = await probe.values()
+        XCTAssertGreaterThan(calls.count, 1)
+    }
+
+    @MainActor
+    func testRecoveryRecursivelyHandlesAcousticAndPhonemeFailures() async throws {
+        for error in [
+            KokoroAneError.acousticFramesExceedCap(have: 2_001, cap: 2_000),
+            KokoroAneError.phonemeSequenceTooLong(511),
+        ] {
+            let probe = SynthesisRecoveryProbe()
+            let input = "one two three four five six seven eight"
+            let output = try await KokoroSynthesisRecovery.recover(text: input, synthesize: { text in
+                await probe.record(text)
+                if text.split(separator: " ").count > 1 {
+                    throw error
+                }
+                return text.utf8.map { Float($0) }
+            })
+
+            XCTAssertEqual(output, input.utf8.map { Float($0) })
+            let calls = await probe.values()
+            XCTAssertGreaterThan(calls.count, 3)
+        }
+    }
+
+    @MainActor
+    func testRecoveryPrefersSentencesAndPreservesPunctuation() async throws {
+        let input = "First sentence! Second sentence?"
+        let probe = SynthesisRecoveryProbe()
+        let output = try await KokoroSynthesisRecovery.recover(text: input, synthesize: { text in
+            await probe.record(text)
+            if text == input { throw KokoroAneError.phonemeSequenceTooLong(511) }
+            return text.utf8.map { Float($0) }
+        })
+
+        XCTAssertEqual(output, input.utf8.map { Float($0) })
+        let calls = await probe.values()
+        XCTAssertEqual(calls, [input, "First sentence! ", "Second sentence?"])
+    }
+
+    @MainActor
+    func testRecoveryPropagatesUnrelatedAndIrrecoverableErrors() async {
+        let unrelated = KokoroAneError.unknownPhoneme("?")
+        do {
+            _ = try await KokoroSynthesisRecovery.recover(text: "one two", synthesize: { _ in throw unrelated })
+            XCTFail("Expected unrelated error")
+        } catch let error as KokoroAneError {
+            guard case .unknownPhoneme = error else { return XCTFail("Wrong error: \(error)") }
+        } catch {
+            XCTFail("Wrong error: \(error)")
+        }
+
+        do {
+            _ = try await KokoroSynthesisRecovery.recover(text: "singleword", synthesize: { _ in
+                throw KokoroAneError.phonemeSequenceTooLong(511)
+            })
+            XCTFail("Expected irrecoverable error")
+        } catch let error as KokoroAneError {
+            guard case .phonemeSequenceTooLong = error else { return XCTFail("Wrong error: \(error)") }
+        } catch {
+            XCTFail("Wrong error: \(error)")
+        }
+    }
+
+    @MainActor
+    func testRecoveryHonorsCancellationBeforeSynthesis() async {
+        let task = Task {
+            try await KokoroSynthesisRecovery.recover(text: "one two", synthesize: { _ in
+                throw KokoroAneError.acousticFramesExceedCap(have: 2_001, cap: 2_000)
+            })
+        }
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
     }
 
     func testCompletedPlaybackCanReplayFromFirstSegment() {
@@ -520,6 +698,18 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
             wasPlayingBeforeBackground: false,
             systemRequestedResume: false
         ))
+    }
+}
+
+private actor SynthesisRecoveryProbe {
+    private var recordedValues: [String] = []
+
+    func record(_ value: String) {
+        recordedValues.append(value)
+    }
+
+    func values() -> [String] {
+        recordedValues
     }
 }
 
