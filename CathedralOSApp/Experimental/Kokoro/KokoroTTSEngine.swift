@@ -40,6 +40,17 @@ enum KokoroTTSError: LocalizedError {
     }
 }
 
+enum KokoroProvisioningSource: Equatable {
+    case local
+    case remote
+    case unavailable
+
+    static func choose(localAssetsValid: Bool, downloadAuthorized: Bool) -> Self {
+        if localAssetsValid { return .local }
+        return downloadAuthorized ? .remote : .unavailable
+    }
+}
+
 actor KokoroTTSEngine: KokoroTTSSynthesizing {
 
     enum ComputeMode: String, CaseIterable, Sendable, Equatable, Hashable {
@@ -168,7 +179,28 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
     // MARK: - Provisioning (S3 → cache, sha256-verified)
 
     func provision(offlineOnly: Bool, progress: @Sendable @escaping (Double) -> Void) async throws {
-        let manifest = try await loadManifest(offlineOnly: offlineOnly)
+        // Installed, verified assets are authoritative. Do not contact the
+        // host on every playback merely because download authorization exists.
+        let localAssetsValid = (try? loadManifestFromDisk()).map(localAssetsMatch) ?? false
+        switch KokoroProvisioningSource.choose(
+            localAssetsValid: localAssetsValid,
+            downloadAuthorized: !offlineOnly
+        ) {
+        case .local:
+            progress(1.0)
+            return
+        case .unavailable:
+            throw KokoroTTSError.notProvisioned
+        case .remote:
+            break
+        }
+
+        let manifest: KokoroManifest
+        do {
+            manifest = try await loadManifest(offlineOnly: offlineOnly)
+        } catch {
+            throw error
+        }
         let total = max(manifest.files.reduce(0) { $0 + $1.bytes }, 1)
         var done = 0
 
@@ -191,12 +223,22 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
         }
     }
 
+    private func loadManifestFromDisk() throws -> KokoroManifest {
+        guard let data = try? Data(contentsOf: localManifestURL) else {
+            throw KokoroTTSError.notProvisioned
+        }
+        return try decodeManifest(data)
+    }
+
+    private func localAssetsMatch(_ manifest: KokoroManifest) -> Bool {
+        manifest.files.allSatisfy { file in
+            fileMatches(cacheDirectory.appendingPathComponent(file.path), sha256: file.sha256)
+        }
+    }
+
     private func loadManifest(offlineOnly: Bool) async throws -> KokoroManifest {
         if offlineOnly {
-            guard let data = try? Data(contentsOf: localManifestURL) else {
-                throw KokoroTTSError.notProvisioned
-            }
-            return try decodeManifest(data)
+            return try loadManifestFromDisk()
         }
 
         let (data, response) = try await fetch(baseURL.appendingPathComponent("manifest.json"))

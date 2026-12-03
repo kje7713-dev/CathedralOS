@@ -1,6 +1,11 @@
 import Foundation
 import ReadiumShared
 
+enum EPUBNarrationCheckpointKind: String {
+    case completed
+    case partial
+}
+
 // MARK: - ExportDownloadResponse
 
 /// Response from POST /functions/v1/export-epub-download (PR-4100-C).
@@ -240,9 +245,8 @@ final class EPUBReadingProgressStore {
             // upload completes. Never replace that newer checkpoint with stale
             // cloud state when the reader is reopened quickly.
             let cloudIsNewer = local == nil
-                || localUpdatedAt == nil
-                || cloud.updatedAt == nil
-                || cloud.updatedAt! > localUpdatedAt!
+                || (cloud.updatedAt != nil
+                    && (localUpdatedAt == nil || cloud.updatedAt! > localUpdatedAt!))
             guard cloudIsNewer else { return local }
             saveLocal(cloud.locator, publicationKey: publicationKey, updatedAt: cloud.updatedAt ?? Date())
             return cloud.locator
@@ -263,6 +267,35 @@ final class EPUBReadingProgressStore {
         }
     }
 
+    func loadNarrationCheckpoint(publicationKey: String) -> Locator? {
+        guard let data = defaults.data(forKey: narrationKey(publicationKey)) else { return nil }
+        return try? Locator(jsonData: data)
+    }
+
+    func saveNarrationCheckpoint(_ locator: Locator, publicationKey: String) {
+        saveNarrationCheckpoint(locator, kind: .completed, publicationKey: publicationKey)
+    }
+
+    func loadNarrationCheckpointKind(publicationKey: String) -> EPUBNarrationCheckpointKind {
+        guard let raw = defaults.string(forKey: narrationKindKey(publicationKey)) else { return .completed }
+        return EPUBNarrationCheckpointKind(rawValue: raw) ?? .completed
+    }
+
+    func saveNarrationCheckpoint(
+        _ locator: Locator,
+        kind: EPUBNarrationCheckpointKind,
+        publicationKey: String
+    ) {
+        guard let data = try? locator.jsonData() else { return }
+        defaults.set(data, forKey: narrationKey(publicationKey))
+        defaults.set(kind.rawValue, forKey: narrationKindKey(publicationKey))
+    }
+
+    func clearNarrationCheckpoint(publicationKey: String) {
+        defaults.removeObject(forKey: narrationKey(publicationKey))
+        defaults.removeObject(forKey: narrationKindKey(publicationKey))
+    }
+
     /// Sends the most recent position immediately when the reader is closing.
     func flush() {
         pendingUpload?.cancel()
@@ -281,6 +314,14 @@ final class EPUBReadingProgressStore {
 
     private func localUpdatedAtKey(_ publicationKey: String) -> String {
         localKey(publicationKey) + ".updatedAt"
+    }
+
+    private func narrationKey(_ publicationKey: String) -> String {
+        localKey(publicationKey) + ".narration"
+    }
+
+    private func narrationKindKey(_ publicationKey: String) -> String {
+        localKey(publicationKey) + ".narration-kind"
     }
 
     private func localLocator(publicationKey: String) -> Locator? {

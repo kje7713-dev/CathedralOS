@@ -1,5 +1,6 @@
 import XCTest
 @testable import CathedralOSApp
+import ReadiumShared
 
 final class KokoroExperimentalTextSegmenterTests: XCTestCase {
     func testPreservesSentenceOrderAndContent() {
@@ -128,13 +129,119 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
 
     func testCompletedPlaybackCanReplayFromFirstSegment() {
         XCTAssertTrue(KokoroPlaybackRun.needsReplay(
-            isPlaying: false, nextSegmentIndex: 7, segmentCount: 7
+            isPlaying: false, nextSegmentIndex: 7, segmentCount: 7, bufferedSeconds: 0
         ))
         XCTAssertFalse(KokoroPlaybackRun.needsReplay(
-            isPlaying: false, nextSegmentIndex: 3, segmentCount: 7
+            isPlaying: false, nextSegmentIndex: 3, segmentCount: 7, bufferedSeconds: 0
         ))
         XCTAssertFalse(KokoroPlaybackRun.needsReplay(
-            isPlaying: true, nextSegmentIndex: 7, segmentCount: 7
+            isPlaying: true, nextSegmentIndex: 7, segmentCount: 7, bufferedSeconds: 0
+        ))
+        XCTAssertFalse(KokoroPlaybackRun.needsReplay(
+            isPlaying: false, nextSegmentIndex: 7, segmentCount: 7, bufferedSeconds: 1
+        ))
+    }
+
+    func testGenerationGateRejectsLateCanceledWork() {
+        let current = UUID()
+        XCTAssertTrue(KokoroGenerationGate.accepts(id: current, currentID: current, isCancelled: false))
+        XCTAssertFalse(KokoroGenerationGate.accepts(id: UUID(), currentID: current, isCancelled: false))
+        XCTAssertFalse(KokoroGenerationGate.accepts(id: current, currentID: current, isCancelled: true))
+    }
+
+    func testProviderTransitionPreservesStoppedPausedAndPlayingIntent() {
+        XCTAssertFalse(EPUBNarrationTransitionIntent.stopped.shouldPlay)
+        XCTAssertFalse(EPUBNarrationTransitionIntent.stopped.shouldPrepare)
+        XCTAssertFalse(EPUBNarrationTransitionIntent.paused.shouldPlay)
+        XCTAssertTrue(EPUBNarrationTransitionIntent.paused.shouldPrepare)
+        XCTAssertTrue(EPUBNarrationTransitionIntent.playing.shouldPlay)
+        XCTAssertFalse(EPUBNarrationTransitionIntent.playing.shouldPrepare)
+    }
+
+    func testNarrationResumeSeparatesSpokenCheckpointFromVisualNavigation() {
+        let visual = Locator(href: URL(string: "chapter-one.xhtml")!, mediaType: .xhtml)
+        let spoken = Locator(href: URL(string: "chapter-two.xhtml")!, mediaType: .xhtml)
+        let manual = Locator(href: URL(string: "chapter-three.xhtml")!, mediaType: .xhtml)
+
+        XCTAssertEqual(
+            KokoroNarrationResumePolicy.contentStart(
+                manualNavigation: nil,
+                explicitCheckpoint: nil,
+                narrationCheckpoint: spoken,
+                visualLocation: visual
+            ),
+            spoken
+        )
+        XCTAssertNil(
+            KokoroNarrationResumePolicy.resumeAfter(
+                manualNavigation: manual,
+                explicitCheckpoint: nil,
+                narrationCheckpoint: spoken,
+                checkpoint: .completed(spoken)
+            )
+        )
+        XCTAssertEqual(
+            KokoroNarrationResumePolicy.resumeAfter(
+                manualNavigation: nil,
+                explicitCheckpoint: nil,
+                narrationCheckpoint: spoken,
+                checkpoint: .completed(spoken)
+            ),
+            spoken
+        )
+        XCTAssertNil(
+            KokoroNarrationResumePolicy.resumeAfter(
+                manualNavigation: nil,
+                explicitCheckpoint: nil,
+                narrationCheckpoint: spoken,
+                checkpoint: .partial(spoken)
+            )
+        )
+    }
+
+    @MainActor
+    func testProductionLazyStartClearsUserPauseAfterPreparing() async {
+        let controller = KokoroNarrationController(ownsRemoteCommands: false)
+        let passage = KokoroExperimentalTextSegmenter.Passage(text: "A sentence.", kind: .narration)
+        controller.prepare(passages: { passage })
+        XCTAssertTrue(controller.userPaused)
+
+        controller.play(passages: { passage })
+        XCTAssertFalse(controller.userPaused)
+        controller.stop()
+    }
+
+    func testLocalProvisioningWinsWithoutDownloadAuthorization() {
+        XCTAssertEqual(
+            KokoroProvisioningSource.choose(localAssetsValid: true, downloadAuthorized: false),
+            .local
+        )
+        XCTAssertEqual(
+            KokoroProvisioningSource.choose(localAssetsValid: false, downloadAuthorized: false),
+            .unavailable
+        )
+        XCTAssertEqual(
+            KokoroProvisioningSource.choose(localAssetsValid: false, downloadAuthorized: true),
+            .remote
+        )
+    }
+
+    func testCompletionWaitsForBothSourceExhaustionAndAudioDrain() {
+        XCTAssertFalse(KokoroPlaybackCompletion.shouldComplete(
+            sourceExhausted: false, nextSegmentIndex: 1, segmentCount: 1,
+            bufferedSeconds: 0, alreadyCompleted: false
+        ))
+        XCTAssertFalse(KokoroPlaybackCompletion.shouldComplete(
+            sourceExhausted: true, nextSegmentIndex: 1, segmentCount: 1,
+            bufferedSeconds: 1, alreadyCompleted: false
+        ))
+        XCTAssertTrue(KokoroPlaybackCompletion.shouldComplete(
+            sourceExhausted: true, nextSegmentIndex: 1, segmentCount: 1,
+            bufferedSeconds: 0, alreadyCompleted: false
+        ))
+        XCTAssertFalse(KokoroPlaybackCompletion.shouldComplete(
+            sourceExhausted: true, nextSegmentIndex: 1, segmentCount: 1,
+            bufferedSeconds: 0, alreadyCompleted: true
         ))
     }
 
@@ -221,6 +328,121 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         })
     }
 
+    func testBoundedReadiumPassagesPreserveTheirLocator() {
+        let locator = Locator(href: URL(string: "chapter.xhtml")!, mediaType: .xhtml)
+        let passages = KokoroExperimentalTextSegmenter.boundedPassages(
+            from: .init(text: "The first sentence. The second sentence.", kind: .narration, locator: locator)
+        )
+
+        XCTAssertEqual(passages.count, 2)
+        XCTAssertTrue(passages.allSatisfy { $0.locator == locator })
+    }
+
+    func testReadiumPassageLocatorsIdentifyTheCompletedSentence() {
+        let elementLocator = Locator(href: URL(string: "chapter.xhtml")!, mediaType: .xhtml)
+        let locator = KokoroReadiumPassageLocator.make(
+            text: "The second sentence.",
+            before: "The first sentence.",
+            from: elementLocator
+        )
+
+        XCTAssertEqual(locator.href, elementLocator.href)
+        XCTAssertEqual(locator.locations, elementLocator.locations)
+        XCTAssertEqual(locator.text.highlight, "The second sentence.")
+        XCTAssertEqual(locator.text.before, "The first sentence.")
+    }
+
+    func testPausedLazyReadiumPlaybackCanResumeBeforeFirstPassageIsGenerated() {
+        XCTAssertTrue(KokoroPlaybackRun.shouldResumeLazySource(
+            isPlaying: false,
+            hasStarted: true,
+            hasPassageProvider: true,
+            sourceExhausted: false
+        ))
+        XCTAssertFalse(KokoroPlaybackRun.shouldResumeLazySource(
+            isPlaying: false,
+            hasStarted: true,
+            hasPassageProvider: false,
+            sourceExhausted: false
+        ))
+        XCTAssertFalse(KokoroPlaybackRun.shouldResumeLazySource(
+            isPlaying: false,
+            hasStarted: true,
+            hasPassageProvider: true,
+            sourceExhausted: true
+        ))
+    }
+
+    func testModelDownloadPromptOnlyCoversMissingProvisionedAssets() {
+        XCTAssertTrue(KokoroModelProvisioningRecovery.shouldPromptForDownload(
+            error: KokoroTTSError.notProvisioned,
+            allowModelDownload: false
+        ))
+        XCTAssertFalse(KokoroModelProvisioningRecovery.shouldPromptForDownload(
+            error: KokoroTTSError.badManifest,
+            allowModelDownload: false
+        ))
+        XCTAssertFalse(KokoroModelProvisioningRecovery.shouldPromptForDownload(
+            error: KokoroTTSError.notProvisioned,
+            allowModelDownload: true
+        ))
+    }
+
+    func testProductionNarrationProviderKeepsAppleFallbackAvailable() {
+        XCTAssertEqual(EPUBNarrationProvider.allCases, [.kokoro, .apple])
+        XCTAssertEqual(VoiceStyle.allCases.count, 28)
+    }
+
+    @MainActor
+    func testNarrationCheckpointRoundTripsWithoutReplacingReadingProgressKey() {
+        let suiteName = "KokoroNarrationCheckpointTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = EPUBReadingProgressStore(defaults: defaults)
+        let locator = Locator(href: URL(string: "chapter.xhtml")!, mediaType: .xhtml)
+        store.saveNarrationCheckpoint(locator, kind: .partial, publicationKey: "book")
+
+        XCTAssertEqual(
+            store.loadNarrationCheckpoint(publicationKey: "book"),
+            locator
+        )
+        XCTAssertEqual(
+            store.loadNarrationCheckpointKind(publicationKey: "book"),
+            .partial
+        )
+
+        store.saveNarrationCheckpoint(locator, kind: .completed, publicationKey: "book")
+        XCTAssertEqual(
+            store.loadNarrationCheckpointKind(publicationKey: "book"),
+            .completed
+        )
+
+        store.clearNarrationCheckpoint(publicationKey: "book")
+        XCTAssertNil(store.loadNarrationCheckpoint(publicationKey: "book"))
+    }
+
+    @MainActor
+    func testCanceledReadiumPassageRequestRetainsTheConsumedElementForResume() async throws {
+        let locator = Locator(href: URL(string: "chapter.xhtml")!, mediaType: .xhtml)
+        let element = TextContentElement(
+            locator: locator,
+            role: .body,
+            segments: [.init(locator: locator, text: "The unread passage remains available.")]
+        )
+        let iterator = DelayedContentIterator()
+        let stream = KokoroReadiumPassageStream(iterator: iterator)
+
+        let pending = Task { try await stream.next() }
+        await iterator.waitUntilReady()
+        pending.cancel()
+        await iterator.resume(with: element)
+        _ = try await pending.value
+
+        let resumed = try await stream.next()
+        XCTAssertEqual(resumed?.text, "The unread passage remains available.")
+    }
+
     func testVoiceSelectionUsesDialogueVoiceOnlyForDialoguePassages() {
         XCTAssertEqual(
             KokoroExperimentalVoiceSelection.rawValue(
@@ -298,5 +520,30 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
             wasPlayingBeforeBackground: false,
             systemRequestedResume: false
         ))
+    }
+}
+
+private actor DelayedContentIterator: ContentIterator {
+    private var continuation: CheckedContinuation<ContentElement?, Error>?
+    private var readyContinuation: CheckedContinuation<Void, Never>?
+
+    func next() async throws -> ContentElement? {
+        try await withCheckedThrowingContinuation { continuation in
+            self.continuation = continuation
+            readyContinuation?.resume()
+            readyContinuation = nil
+        }
+    }
+
+    func previous() async throws -> ContentElement? { nil }
+
+    func waitUntilReady() async {
+        if continuation != nil { return }
+        await withCheckedContinuation { readyContinuation = $0 }
+    }
+
+    func resume(with element: ContentElement) {
+        continuation?.resume(returning: element)
+        continuation = nil
     }
 }

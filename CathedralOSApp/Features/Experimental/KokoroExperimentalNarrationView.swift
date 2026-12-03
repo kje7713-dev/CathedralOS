@@ -2,11 +2,12 @@ import AVFoundation
 import MediaPlayer
 import SwiftUI
 import UniformTypeIdentifiers
+import ReadiumShared
 
 /// Experimental-only Kokoro proof of concept. This screen is deliberately
 /// independent from the Readium reader and its production narration state.
 struct KokoroExperimentalNarrationView: View {
-    @StateObject private var controller = KokoroExperimentalNarrationController()
+    @StateObject private var controller = KokoroNarrationController()
 
     var body: some View {
         Form {
@@ -106,15 +107,15 @@ struct KokoroExperimentalNarrationView: View {
     }
 }
 
-private enum KokoroSampleSelection: Hashable {
+fileprivate enum KokoroSampleSelection: Hashable {
     case short
     case long
     case custom
 }
 
 @MainActor
-private final class KokoroExperimentalNarrationController: NSObject, ObservableObject, @preconcurrency AVAudioPlayerDelegate {
-    @Published var sampleSelection: KokoroSampleSelection = .short {
+final class KokoroNarrationController: NSObject, ObservableObject, @preconcurrency AVAudioPlayerDelegate {
+    @Published fileprivate var sampleSelection: KokoroSampleSelection = .short {
         didSet {
             switch sampleSelection {
             case .short:
@@ -137,6 +138,8 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
     @Published private(set) var isPreparing = false
     @Published private(set) var isPlaying = false
     @Published private(set) var hasStarted = false
+    @Published private(set) var modelDownloadRequired = false
+    @Published private(set) var modelDownloadProgress = 0.0
 
     private var modelActor: KokoroExperimentalModelActor
     private var modelActorComputeMode: KokoroTTSEngine.ComputeMode = .deviceOptimized
@@ -144,7 +147,11 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
     private let playerNode = AVAudioPlayerNode()
     private var generationTask: Task<Void, Never>?
     private var generationID = UUID()
+    private var playbackID = UUID()
     private var segments: [KokoroExperimentalTextSegmenter.Passage] = []
+    private var passageProvider: (@Sendable () async throws -> KokoroExperimentalTextSegmenter.Passage?)?
+    private var sourceExhausted = true
+    private var scheduledPassages: [KokoroExperimentalTextSegmenter.Passage] = []
     private var nextSegmentIndex = 0
     private var bufferedSeconds = 0.0
     private var generatedPassages = 0
@@ -161,9 +168,17 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
     private var enteredBackgroundAt: Date?
     private var recoveryTask: Task<Void, Never>?
     private var playbackProgressTask: Task<Void, Never>?
+    private var completedPlaybackID: UUID?
     private var prerecordedPlayer: AVAudioPlayer?
     private var diagnosticPlayback: DiagnosticPlayback?
-    private var userPaused = false
+    private(set) var userPaused = false
+    var onPassagePlayed: ((Locator) -> Void)?
+    var onPlaybackFinished: (() -> Void)?
+    var onPlaybackFailed: (() -> Void)?
+    var onModelDownloadRequired: (() -> Void)?
+    var onModelDownloadProgress: (@MainActor @Sendable (Double) -> Void)?
+    var allowModelDownload = true
+    private let ownsRemoteCommands: Bool
     let diagnosticHistoryURL: URL
 
     private var activeBackend: KokoroPlaybackBackend {
@@ -178,7 +193,8 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
     private let upperBufferSeconds = 60.0
     private let sampleRate = 24_000.0
 
-    override init() {
+    init(ownsRemoteCommands: Bool = true) {
+        self.ownsRemoteCommands = ownsRemoteCommands
         let modelURL = URL(string: "https://justr-kokoro-tts.s3.us-east-1.amazonaws.com/kokoro/v1/")!
         let cacheURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("StoryDonkeyKokoro", isDirectory: true)
@@ -195,7 +211,7 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
         audioEngine.connect(playerNode, to: audioEngine.mainMixerNode, format: playbackFormat)
         super.init()
         configureObservers()
-        configureRemoteCommands()
+        if ownsRemoteCommands { configureRemoteCommands() }
         diagnosticLines = [
             "device: \(Self.deviceDescription)",
             "iOS: \(UIDevice.current.systemVersion)",
@@ -229,14 +245,26 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
             refreshDiagnostics()
             return
         }
+        if KokoroPlaybackRun.shouldResumeLazySource(
+            isPlaying: isPlaying,
+            hasStarted: hasStarted,
+            hasPassageProvider: passageProvider != nil,
+            sourceExhausted: sourceExhausted
+        ) {
+            guard activateAndPlay() else { return }
+            startGenerationIfNeeded()
+            return
+        }
         if hasStarted, !segments.isEmpty {
             if KokoroPlaybackRun.needsReplay(
                 isPlaying: isPlaying,
                 nextSegmentIndex: nextSegmentIndex,
-                segmentCount: segments.count
+                segmentCount: segments.count,
+                bufferedSeconds: bufferedSeconds
             ) {
                 generationTask = nil
                 generationID = UUID()
+                playbackID = UUID()
                 nextSegmentIndex = 0
                 bufferedSeconds = 0
                 generatedPassages = 0
@@ -255,6 +283,8 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
             return
         }
         segments = KokoroExperimentalTextSegmenter.boundedPassages(from: source)
+        passageProvider = nil
+        sourceExhausted = true
         guard !segments.isEmpty else {
             status = "Enter spoken text before playing."
             return
@@ -269,6 +299,55 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
         hasStarted = true
         guard activateAndPlay() else { return }
         startGenerationIfNeeded()
+    }
+
+    /// Starts production narration from a lazy Readium passage source while
+    /// retaining this controller's tested buffering and recovery behavior.
+    func play(
+        passages: @escaping @Sendable () async throws -> KokoroExperimentalTextSegmenter.Passage?
+    ) {
+        guard !isPlaying else { return }
+        stop()
+        prepare(passages: passages)
+        userPaused = false
+        guard activateAndPlay() else { return }
+        startGenerationIfNeeded()
+    }
+
+    /// Installs a lazy source without activating audio or starting inference.
+    /// Provider/voice changes use this when the user's original intent was
+    /// paused; the next explicit play resumes the prepared source.
+    func prepare(
+        passages: @escaping @Sendable () async throws -> KokoroExperimentalTextSegmenter.Passage?
+    ) {
+        generationTask?.cancel()
+        generationID = UUID()
+        playbackID = UUID()
+        playerNode.stop()
+        passageProvider = passages
+        sourceExhausted = false
+        completedPlaybackID = nil
+        hasStarted = true
+        isPlaying = false
+        isPreparing = false
+        userPaused = true
+        status = "Paused."
+    }
+
+    private func startPreparedSource() {
+        guard !isPlaying, hasStarted, passageProvider != nil else { return }
+        userPaused = false
+        guard activateAndPlay() else { return }
+        startGenerationIfNeeded()
+    }
+
+    func resumePreparedSource() {
+        startPreparedSource()
+    }
+
+    func confirmModelDownload() {
+        allowModelDownload = true
+        modelDownloadRequired = false
     }
 
     func pause() {
@@ -290,6 +369,11 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
         }
         if activeBackend == .kokoro {
             generationTask?.cancel()
+            // Invalidate inference work without invalidating already queued
+            // audio buffers. A later resume gets a fresh generation while the
+            // current playbackID remains valid for the queued audio.
+            generationID = UUID()
+            isPreparing = false
             recordDiagnostic("inference cancellation requested by user pause")
         }
         isPlaying = false
@@ -307,6 +391,8 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
         recoveryTask?.cancel()
         playbackProgressTask?.cancel()
         generationID = UUID()
+        playbackID = UUID()
+        completedPlaybackID = nil
         generationTask?.cancel()
         generationTask = nil
         playerNode.stop()
@@ -323,6 +409,9 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
         shouldResumeAfterInterruption = false
         hasStarted = false
         segments = []
+        scheduledPassages = []
+        passageProvider = nil
+        sourceExhausted = true
         nextSegmentIndex = 0
         bufferedSeconds = 0
         status = "Stopped."
@@ -387,7 +476,7 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
         nextSegmentIndex = 0
         bufferedSeconds = 0
         guard activateAndPlay() else { return }
-        schedule(samples: samples, id: id)
+        schedule(samples: samples, passage: nil)
         isPreparing = false
         status = "Playing pregenerated PCM diagnostic (120.0s)."
         recordDiagnostic("pregenerated PCM diagnostic started; duration=120.0s")
@@ -472,38 +561,88 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
         dialogueVoice: String,
         speed: Float
     ) async {
+        guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
         recordDiagnostic("inference started; computeMode=\(computeMode.rawValue), passages=\(segments.count)")
         // Provisioning downloads a large snapshot in many requests. Keep that
         // work independent from the cancellable playback task so a SwiftUI
         // lifecycle cancellation does not strand a partially provisioned model.
+        let allowModelDownload = self.allowModelDownload
+        let progressHandler = self.onModelDownloadProgress
         let provisioningTask = Task.detached(priority: .userInitiated) {
-            try await model.provision { _ in }
+            try await model.provision(allowDownload: allowModelDownload) { progress in
+                Task { @MainActor [weak self] in
+                    guard let self, self.generationID == id, !Task.isCancelled else { return }
+                    progressHandler?(progress)
+                }
+            }
         }
 
         do {
+            guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
             status = "Preparing on-device model…"
             try await provisioningTask.value
         } catch {
+            provisioningTask.cancel()
+            guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
+            playerNode.pause()
+            isPlaying = false
             isPreparing = false
-            if Task.isCancelled {
-                recordDiagnostic("inference cancelled during provisioning")
+            generationTask = nil
+            if KokoroModelProvisioningRecovery.shouldPromptForDownload(
+                error: error,
+                allowModelDownload: allowModelDownload
+            ) {
+                playerNode.pause()
+                isPlaying = false
+                modelDownloadRequired = true
+                onModelDownloadRequired?()
+                status = "Kokoro needs its on-device model download confirmed."
+                recordDiagnostic("model download confirmation required")
             } else {
                 status = "Model preparation failed: \(error.localizedDescription)"
                 recordDiagnostic("inference failed during provisioning: \(error.localizedDescription)")
+                onPlaybackFailed?()
             }
             return
         }
 
-        guard !Task.isCancelled, id == generationID else {
-            isPreparing = false
+        guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else {
             recordDiagnostic("inference cancelled before passage generation")
             return
         }
 
-        while !Task.isCancelled, id == generationID, nextSegmentIndex < segments.count {
+        while !Task.isCancelled, id == generationID {
             if bufferedSeconds >= upperBufferSeconds {
                 try? await Task.sleep(for: .milliseconds(250))
+                guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
                 continue
+            }
+
+            if nextSegmentIndex >= segments.count {
+                guard let passageProvider else {
+                    sourceExhausted = true
+                    break
+                }
+                do {
+                    if let passage = try await passageProvider() {
+                        guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
+                        segments.append(passage)
+                    } else {
+                        guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
+                        sourceExhausted = true
+                        break
+                    }
+                } catch {
+                    guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
+                    playerNode.pause()
+                    isPlaying = false
+                    isPreparing = false
+                    sourceExhausted = true
+                    status = "Kokoro failed while reading the EPUB: \(error.localizedDescription)"
+                    recordDiagnostic("passage source failed: \(error.localizedDescription)")
+                    onPlaybackFailed?()
+                    return
+                }
             }
 
             let segment = segments[nextSegmentIndex]
@@ -519,9 +658,9 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
                     voice: VoiceStyle(rawValue: selectedVoice) ?? .afHeart,
                     speed: speed
                 )
-                guard !Task.isCancelled, id == generationID else { return }
+                guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
                 let latency = Date().timeIntervalSince(started)
-                schedule(samples: samples, id: id)
+                schedule(samples: samples, passage: segment)
                 nextSegmentIndex += 1
                 generatedPassages += 1
                 if firstAudioAt == nil { firstAudioAt = Date() }
@@ -532,20 +671,26 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
                 if diagnosticLines.count > 8 { diagnosticLines.removeFirst() }
                 refreshDiagnostics()
             } catch {
+                guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
+                playerNode.pause()
+                isPlaying = false
                 isPreparing = false
                 if Task.isCancelled {
                     recordDiagnostic("inference cancelled during passage generation")
                 } else {
                     status = "Kokoro failed: \(error.localizedDescription)"
                     recordDiagnostic("generation failed: \(error.localizedDescription)")
+                    onPlaybackFailed?()
                 }
                 return
             }
         }
+        guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
         isPreparing = false
+        completePlaybackIfReady()
     }
 
-    private func schedule(samples: [Float], id: UUID) {
+    private func schedule(samples: [Float], passage: KokoroExperimentalTextSegmenter.Passage?) {
         guard !samples.isEmpty else { return }
         guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)) else { return }
@@ -555,21 +700,61 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
         }
         let duration = Double(samples.count) / sampleRate
         bufferedSeconds += duration
+        if let passage { scheduledPassages.append(passage) }
+        let scheduledPlaybackID = playbackID
         playerNode.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, id == self.generationID else { return }
+                guard let self, scheduledPlaybackID == self.playbackID else { return }
                 self.bufferedSeconds = max(0, self.bufferedSeconds - duration)
                 self.playedPassages += 1
-                self.recordDiagnostic("buffer played; remaining=\(String(format: "%.1f", self.bufferedSeconds))s")
-                if self.nextSegmentIndex >= self.segments.count, self.bufferedSeconds <= 0.05 {
-                    self.isPlaying = false
-                    self.wasPlayingBeforeBackground = false
-                    self.status = "Finished."
+                if let playedPassage = self.scheduledPassages.first {
+                    self.scheduledPassages.removeFirst()
+                    if let index = self.segments.firstIndex(of: playedPassage), index < self.nextSegmentIndex {
+                        self.segments.remove(at: index)
+                        self.nextSegmentIndex -= 1
+                    }
                 }
+                if let locator = passage?.locator { self.onPassagePlayed?(locator) }
+                self.recordDiagnostic("buffer played; remaining=\(String(format: "%.1f", self.bufferedSeconds))s")
+                self.completePlaybackIfReady()
                 self.refreshDiagnostics()
             }
         }
         if !playerNode.isPlaying { playerNode.play() }
+    }
+
+    /// Completion is driven by both sides of the lazy pipeline. The source
+    /// can exhaust before the final buffer callback, or the final buffer can
+    /// drain before the source reports exhaustion. Keep this transition
+    /// idempotent for either event order.
+    private func completePlaybackIfReady() {
+        guard KokoroPlaybackCompletion.shouldComplete(
+            sourceExhausted: sourceExhausted,
+            nextSegmentIndex: nextSegmentIndex,
+            segmentCount: segments.count,
+            bufferedSeconds: bufferedSeconds,
+            alreadyCompleted: completedPlaybackID == playbackID
+        ) else { return }
+        completedPlaybackID = playbackID
+        generationID = UUID()
+        generationTask?.cancel()
+        generationTask = nil
+        playbackProgressTask?.cancel()
+        isPreparing = false
+        isPlaying = false
+        wasPlayingBeforeBackground = false
+        playerNode.stop()
+        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        status = "Finished."
+        updateNowPlaying()
+        onPlaybackFinished?()
+        hasStarted = false
+        segments.removeAll(keepingCapacity: false)
+        passageProvider = nil
+        scheduledPassages.removeAll(keepingCapacity: false)
+        sourceExhausted = true
+        nextSegmentIndex = 0
+        bufferedSeconds = 0
     }
 
     private func configureObservers() {
@@ -826,7 +1011,7 @@ private final class KokoroExperimentalNarrationController: NSObject, ObservableO
     private func updateNowPlaying() {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = [
             MPMediaItemPropertyTitle: "Kokoro narration",
-            MPMediaItemPropertyAlbumTitle: "StoryDonkey experimental",
+            MPMediaItemPropertyAlbumTitle: "StoryDonkey",
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: 0.0,
         ]
@@ -901,8 +1086,51 @@ enum KokoroExperimentalVoiceSelection {
 /// segment. Paused playback has not exhausted its segment list and therefore
 /// continues from its current position.
 enum KokoroPlaybackRun {
-    static func needsReplay(isPlaying: Bool, nextSegmentIndex: Int, segmentCount: Int) -> Bool {
-        !isPlaying && segmentCount > 0 && nextSegmentIndex >= segmentCount
+    static func shouldResumeLazySource(
+        isPlaying: Bool,
+        hasStarted: Bool,
+        hasPassageProvider: Bool,
+        sourceExhausted: Bool
+    ) -> Bool {
+        !isPlaying && hasStarted && hasPassageProvider && !sourceExhausted
+    }
+
+    static func needsReplay(
+        isPlaying: Bool,
+        nextSegmentIndex: Int,
+        segmentCount: Int,
+        bufferedSeconds: Double
+    ) -> Bool {
+        !isPlaying && segmentCount > 0 && nextSegmentIndex >= segmentCount && bufferedSeconds <= 0.05
+    }
+}
+
+enum KokoroGenerationGate {
+    static func accepts(id: UUID, currentID: UUID, isCancelled: Bool) -> Bool {
+        !isCancelled && id == currentID
+    }
+}
+
+enum KokoroPlaybackCompletion {
+    static func shouldComplete(
+        sourceExhausted: Bool,
+        nextSegmentIndex: Int,
+        segmentCount: Int,
+        bufferedSeconds: Double,
+        alreadyCompleted: Bool
+    ) -> Bool {
+        sourceExhausted &&
+            nextSegmentIndex >= segmentCount &&
+            bufferedSeconds <= 0.05 &&
+            !alreadyCompleted
+    }
+}
+
+enum KokoroModelProvisioningRecovery {
+    static func shouldPromptForDownload(error: Error, allowModelDownload: Bool) -> Bool {
+        guard !allowModelDownload, let error = error as? KokoroTTSError else { return false }
+        if case .notProvisioned = error { return true }
+        return false
     }
 }
 
