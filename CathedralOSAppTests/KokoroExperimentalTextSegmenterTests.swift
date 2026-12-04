@@ -69,6 +69,12 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         )
     }
 
+    func testOOVApostropheWordsSplitBeforeG2P() {
+        XCTAssertEqual(KokoroG2PWordFallback.pieces(of: "O'Connor"), ["O", "Connor"])
+        XCTAssertEqual(KokoroG2PWordFallback.pieces(of: "they'd"), ["they", "d"])
+        XCTAssertTrue(KokoroG2PWordFallback.pieces(of: "'").isEmpty)
+    }
+
     func testTextNormalizerDropsMarkdownEmphasisMarkers() {
         XCTAssertEqual(
             KokoroTextNormalizer.parts(from: "*quiet* **warning**"),

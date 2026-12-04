@@ -170,6 +170,23 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
                         lexicon: lexicon
                     ) {
                         tokenOutput.append(contentsOf: pronunciation)
+                    } else if word.contains("'") {
+                        // Keep whole-word lexicon entries such as "don't" and
+                        // "they'd" intact. For OOV names such as O'Connor,
+                        // however, the G2P model may emit the apostrophe and
+                        // the acoustic vocab does not contain it. Phonemize
+                        // the lexical pieces instead of sending that marker
+                        // into acoustic encoding.
+                        let pieces = KokoroG2PWordFallback.pieces(of: word)
+                        var pronunciations: [String] = []
+                        pronunciations.reserveCapacity(pieces.count)
+                        for piece in pieces {
+                            guard let phs = try await g2p.phonemize(word: piece) else {
+                                throw KokoroAneError.phonemizationFailed(word: word)
+                            }
+                            pronunciations.append(phs.joined())
+                        }
+                        tokenOutput.append(contentsOf: pronunciations.joined(separator: " "))
                     } else {
                         guard let phs = try await g2p.phonemize(word: word) else {
                             throw KokoroAneError.phonemizationFailed(word: word)
@@ -506,6 +523,12 @@ enum KokoroTextNormalizer {
                 locale: Locale(identifier: "en_US_POSIX")
             )
         }
+    }
+}
+
+enum KokoroG2PWordFallback {
+    static func pieces(of word: String) -> [String] {
+        word.split(separator: "'", omittingEmptySubsequences: true).map(String.init)
     }
 }
 
