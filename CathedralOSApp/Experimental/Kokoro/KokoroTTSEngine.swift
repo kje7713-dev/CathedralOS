@@ -69,6 +69,7 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
     private let g2p: G2PModel
     private let lexicon: KokoroUSLexicon
     private var didWarmUp = false
+    private var lastAcousticFailureRevalidation: (date: Date, healthy: Bool)?
 
     init(baseURL: URL, cacheDirectory: URL, computeMode: ComputeMode = .deviceOptimized) {
         self.baseURL = baseURL
@@ -134,6 +135,9 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
                     budget: budget
                 )
             },
+            classifyTextLocal: { [self] error in
+                try await isTextLocalAcousticFailure(error, voice: voice, speed: speed)
+            },
             budget: budget,
             onRecovery: { event in
                 onRecovery?(event)
@@ -142,6 +146,41 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
                 )
             }
         )
+    }
+
+    /// A postAlbert prediction failure is text-local only when a bounded,
+    /// known-good probe still synthesizes. Coalesce repeated failures, but
+    /// never let a prior success classify a newly broken runtime forever.
+    private func isTextLocalAcousticFailure(
+        _ error: KokoroAneError,
+        voice: String,
+        speed: Float
+    ) async throws -> Bool {
+        guard case .predictionFailed(let stage, _) = error,
+              stage == KokoroAneStage.postAlbert.rawValue else { return false }
+        if let lastAcousticFailureRevalidation,
+           Date().timeIntervalSince(lastAcousticFailureRevalidation.date) < 2 {
+            return lastAcousticFailureRevalidation.healthy
+        }
+        // A new runtime failure invalidates the previous positive probe. The
+        // short revalidation window above coalesces repeated failures.
+        do {
+            let probe = try await synthesizeSingle(
+                text: "the",
+                voice: voice,
+                speed: speed,
+                onRecovery: nil,
+                budget: KokoroRecoveryBudget()
+            )
+            let healthy = !probe.isEmpty
+            lastAcousticFailureRevalidation = (Date(), healthy)
+            return healthy
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            lastAcousticFailureRevalidation = (Date(), false)
+            return false
+        }
     }
 
     private func synthesizeSingle(
@@ -319,7 +358,8 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
                 case .encoderPredictionFailed, .decoderPredictionFailed:
                     // Only continue when a known-valid probe demonstrates
                     // that the loaded inference runtime is healthy.
-                    guard try await g2p.healthCheck() else { throw error }
+                    await g2p.invalidateHealthCheck()
+                    guard try await g2p.healthCheck(afterRuntimeFailure: true) else { throw error }
                     continue
                 case .vocabLoadFailed, .modelLoadFailed:
                     // A missing/corrupt model is systemic, not text-local.
@@ -388,7 +428,8 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
         } catch let error as G2PModel.G2PModelError {
             switch error {
             case .encoderPredictionFailed, .decoderPredictionFailed:
-                guard try await g2p.healthCheck() else { throw error }
+                await g2p.invalidateHealthCheck()
+                guard try await g2p.healthCheck(afterRuntimeFailure: true) else { throw error }
             case .vocabLoadFailed, .modelLoadFailed:
                 throw error
             }
@@ -605,6 +646,7 @@ enum KokoroSynthesisRecovery {
         synthesize: (String) async throws -> [Float],
         depth: Int = 0,
         budget: KokoroRecoveryBudget = KokoroRecoveryBudget(),
+        classifyTextLocal: (@Sendable (KokoroAneError) async throws -> Bool)? = nil,
         onRecovery: (@Sendable (KokoroRecoveryEvent) -> Void)? = nil
     ) async throws -> [Float] {
         try Task.checkCancellation()
@@ -616,14 +658,16 @@ enum KokoroSynthesisRecovery {
             guard isRecoverable(error) else {
                 throw error
             }
+            let textLocal = try await isTextLocal(error, classifier: classifyTextLocal)
 
             if depth >= 8 {
-                if isTextLocal(error) {
+                if textLocal {
                     onRecovery?(KokoroRecoveryEvent(category: .budgetExhausted, textLength: text.count, depth: depth))
                     return try await recoverAfterBudget(
                         text: text,
                         synthesize: synthesize,
                         depth: depth,
+                        classifyTextLocal: classifyTextLocal,
                         onRecovery: onRecovery
                     )
                 }
@@ -634,7 +678,7 @@ enum KokoroSynthesisRecovery {
                 // A single irrecoverable lexical fragment cannot block the
                 // surrounding passage. The caller records this as a bounded
                 // non-spoken fragment; infrastructure failures still throw.
-                if isTextLocal(error) {
+                if textLocal {
                     onRecovery?(KokoroRecoveryEvent(category: .skippedText, textLength: text.count, depth: depth))
                     return []
                 }
@@ -659,15 +703,20 @@ enum KokoroSynthesisRecovery {
                             text: part,
                             synthesize: synthesize,
                             depth: depth + 1,
+                            classifyTextLocal: classifyTextLocal,
                             onRecovery: onRecovery
                         )
                         degraded.append(contentsOf: partSamples)
-                    } catch let childError as KokoroAneError where isTextLocal(childError) {
-                        onRecovery?(KokoroRecoveryEvent(
-                            category: .skippedText,
-                            textLength: part.count,
-                            depth: depth + 1
-                        ))
+                    } catch let childError as KokoroAneError {
+                        if try await isTextLocal(childError, classifier: classifyTextLocal) {
+                            onRecovery?(KokoroRecoveryEvent(
+                                category: .skippedText,
+                                textLength: part.count,
+                                depth: depth + 1
+                            ))
+                        } else {
+                            throw childError
+                        }
                     }
                 }
                 try Task.checkCancellation()
@@ -680,7 +729,12 @@ enum KokoroSynthesisRecovery {
             for part in parts {
                 try Task.checkCancellation()
                 let partSamples = try await recover(
-                    text: part, synthesize: synthesize, depth: depth + 1, budget: budget, onRecovery: onRecovery
+                    text: part,
+                    synthesize: synthesize,
+                    depth: depth + 1,
+                    budget: budget,
+                    classifyTextLocal: classifyTextLocal,
+                    onRecovery: onRecovery
                 )
                 try Task.checkCancellation()
                 samples.append(contentsOf: partSamples)
@@ -698,6 +752,7 @@ enum KokoroSynthesisRecovery {
         text: String,
         synthesize: (String) async throws -> [Float],
         depth: Int,
+        classifyTextLocal: (@Sendable (KokoroAneError) async throws -> Bool)?,
         onRecovery: (@Sendable (KokoroRecoveryEvent) -> Void)?
     ) async throws -> [Float] {
         try Task.checkCancellation()
@@ -706,9 +761,10 @@ enum KokoroSynthesisRecovery {
             try Task.checkCancellation()
             return samples
         } catch let error as KokoroAneError {
-            guard isTextLocal(error), depth < maximumPostBudgetIsolationDepth,
+            let textLocal = try await isTextLocal(error, classifier: classifyTextLocal)
+            guard textLocal, depth < maximumPostBudgetIsolationDepth,
                   let parts = subdivisions(of: text), parts.count > 1 else {
-                if isTextLocal(error) {
+                if textLocal {
                     onRecovery?(KokoroRecoveryEvent(
                         category: .skippedText,
                         textLength: text.count,
@@ -726,6 +782,7 @@ enum KokoroSynthesisRecovery {
                     text: part,
                     synthesize: synthesize,
                     depth: depth + 1,
+                    classifyTextLocal: classifyTextLocal,
                     onRecovery: onRecovery
                 )
                 try Task.checkCancellation()
@@ -753,11 +810,17 @@ enum KokoroSynthesisRecovery {
         }
     }
 
-    private static func isTextLocal(_ error: KokoroAneError) -> Bool {
+    private static func isTextLocal(
+        _ error: KokoroAneError,
+        classifier: (@Sendable (KokoroAneError) async throws -> Bool)?
+    ) async throws -> Bool {
         switch error {
         case .acousticFramesExceedCap, .phonemeSequenceTooLong,
              .unknownPhoneme, .phonemizationFailed:
             return true
+        case .predictionFailed(let stage, _)
+            where stage == KokoroAneStage.postAlbert.rawValue:
+            return try await classifier?(error) ?? false
         default:
             return false
         }

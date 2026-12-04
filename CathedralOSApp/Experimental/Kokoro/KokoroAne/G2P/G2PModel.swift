@@ -37,6 +37,7 @@ actor G2PModel {
     private var eosTokenId: Int = 2
     private var unkTokenId: Int = 3
     private var lastHealthProbe: (date: Date, healthy: Bool)?
+    private var lastRuntimeFailureRevalidation: (date: Date, healthy: Bool)?
 
     // CoreML models (lazy-loaded)
     private var encoder: MLModel?
@@ -179,7 +180,20 @@ actor G2PModel {
     /// Bounded runtime probe used to distinguish a bad lexical input from a
     /// broken inference runtime. The probe intentionally bypasses the
     /// lexicon and exercises the loaded CoreML G2P path.
-    func healthCheck() throws -> Bool {
+    func invalidateHealthCheck() {
+        lastHealthProbe = nil
+    }
+
+    /// Revalidates after a CoreML prediction failure, while coalescing a
+    /// burst of failures so anomaly-heavy passages cannot create a probe
+    /// storm. Ordinary callers continue to use the 30-second positive cache.
+    func healthCheck(afterRuntimeFailure: Bool = false) throws -> Bool {
+        try Task.checkCancellation()
+        if afterRuntimeFailure,
+           let lastRuntimeFailureRevalidation,
+           Date().timeIntervalSince(lastRuntimeFailureRevalidation.date) < 2 {
+            return lastRuntimeFailureRevalidation.healthy
+        }
         if let lastHealthProbe, Date().timeIntervalSince(lastHealthProbe.date) < 30 {
             return lastHealthProbe.healthy
         }
@@ -187,9 +201,12 @@ actor G2PModel {
             let output = try phonemize(word: "the")
             let healthy = output?.isEmpty == false
             lastHealthProbe = (Date(), healthy)
+            if afterRuntimeFailure { lastRuntimeFailureRevalidation = (Date(), healthy) }
+            try Task.checkCancellation()
             return healthy
         } catch {
             lastHealthProbe = (Date(), false)
+            if afterRuntimeFailure { lastRuntimeFailureRevalidation = (Date(), false) }
             throw error
         }
     }

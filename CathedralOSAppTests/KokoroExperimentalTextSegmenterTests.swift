@@ -470,11 +470,79 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
                     underlying: NSError(domain: "CoreML", code: 1))
             }
             return text.utf8.map { Float($0) }
-        })
+        }, classifyTextLocal: { _ in true })
 
         XCTAssertEqual(output, input.utf8.map { Float($0) })
         let calls = await probe.values()
         XCTAssertEqual(calls, [input, "First sentence! ", "Second sentence?"])
+    }
+
+    @MainActor
+    func testPersistentPostAlbertFailurePropagatesWithoutSubdivision() async {
+        let failure = KokoroAneError.predictionFailed(
+            stage: KokoroAneStage.postAlbert.rawValue,
+            underlying: NSError(domain: "CoreML", code: 99))
+        do {
+            _ = try await KokoroSynthesisRecovery.recover(
+                text: "alpha beta",
+                synthesize: { _ in throw failure },
+                classifyTextLocal: { _ in false }
+            )
+            XCTFail("Expected systemic postAlbert failure")
+        } catch let error as KokoroAneError {
+            guard case .predictionFailed(let stage, _) = error else {
+                return XCTFail("Wrong error: \(error)")
+            }
+            XCTAssertEqual(stage, KokoroAneStage.postAlbert.rawValue)
+        } catch {
+            XCTFail("Wrong error: \(error)")
+        }
+    }
+
+    @MainActor
+    func testInputSpecificPostAlbertFailureAfterBudgetExhaustionPreservesOrder() async throws {
+        let budget = KokoroRecoveryBudget()
+        while budget.consume() {}
+        let input = "alpha broken omega"
+        let output = try await KokoroSynthesisRecovery.recover(
+            text: input,
+            synthesize: { text in
+                if text.contains("broken") {
+                    throw KokoroAneError.predictionFailed(
+                        stage: KokoroAneStage.postAlbert.rawValue,
+                        underlying: NSError(domain: "CoreML", code: 1))
+                }
+                return text.utf8.map(Float.init)
+            },
+            budget: budget,
+            classifyTextLocal: { _ in true }
+        )
+        XCTAssertEqual(
+            String(decoding: output.map { UInt8($0) }, as: UTF8.self),
+            "alpha omega"
+        )
+    }
+
+    @MainActor
+    func testInputSpecificPostAlbertFailureAtDepthLimitIsIsolated() async throws {
+        let input = "alpha broken omega"
+        let output = try await KokoroSynthesisRecovery.recover(
+            text: input,
+            depth: 8,
+            synthesize: { text in
+                if text.contains("broken") {
+                    throw KokoroAneError.predictionFailed(
+                        stage: KokoroAneStage.postAlbert.rawValue,
+                        underlying: NSError(domain: "CoreML", code: 1))
+                }
+                return text.utf8.map(Float.init)
+            },
+            classifyTextLocal: { _ in true }
+        )
+        XCTAssertEqual(
+            String(decoding: output.map { UInt8($0) }, as: UTF8.self),
+            "alpha omega"
+        )
     }
 
     @MainActor
