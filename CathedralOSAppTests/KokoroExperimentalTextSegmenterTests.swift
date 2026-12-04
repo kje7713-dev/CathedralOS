@@ -528,7 +528,6 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         let input = "alpha broken omega"
         let output = try await KokoroSynthesisRecovery.recover(
             text: input,
-            depth: 8,
             synthesize: { text in
                 if text.contains("broken") {
                     throw KokoroAneError.predictionFailed(
@@ -537,6 +536,7 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
                 }
                 return text.utf8.map(Float.init)
             },
+            depth: 8,
             classifyTextLocal: { _ in true }
         )
         XCTAssertEqual(
