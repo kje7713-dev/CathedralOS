@@ -15,6 +15,7 @@ struct KokoroExperimentalNarrationView: View {
                 Picker("Sample", selection: $controller.sampleSelection) {
                     Text("Short fiction sample").tag(KokoroSampleSelection.short)
                     Text("Long Kokoro stress sample (~10 min)").tag(KokoroSampleSelection.long)
+                    Text("Kokoro edge-case corpus").tag(KokoroSampleSelection.edgeCases)
                     Text("Custom text").tag(KokoroSampleSelection.custom)
                 }
                 if controller.sampleSelection == .custom {
@@ -110,6 +111,7 @@ struct KokoroExperimentalNarrationView: View {
 fileprivate enum KokoroSampleSelection: Hashable {
     case short
     case long
+    case edgeCases
     case custom
 }
 
@@ -122,6 +124,8 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
                 text = Self.shortSample
             case .long:
                 text = Self.longSample
+            case .edgeCases:
+                text = Self.edgeCaseSample
             case .custom:
                 break
             }
@@ -1017,6 +1021,10 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
     /// A deterministic multi-minute stress run that preserves both narration
     /// and dialogue passages while exercising sustained on-device synthesis.
     private static let longSample = Array(repeating: shortSample, count: 16)
+        .joined(separator: "\n\n")
+
+    private static let edgeCaseSample = KokoroEdgeCaseCorpus.cases
+        .map(\.text)
         .joined(separator: "\n\n")
 }
 
