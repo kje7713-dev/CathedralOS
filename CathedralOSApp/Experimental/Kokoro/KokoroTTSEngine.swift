@@ -598,6 +598,8 @@ final class KokoroRecoveryBudget: @unchecked Sendable {
 }
 
 enum KokoroSynthesisRecovery {
+    private static let maximumPostBudgetIsolationDepth = 16
+
     static func recover(
         text: String,
         synthesize: (String) async throws -> [Float],
@@ -699,7 +701,7 @@ enum KokoroSynthesisRecovery {
             try Task.checkCancellation()
             return samples
         } catch let error as KokoroAneError {
-            guard isTextLocal(error), depth < 8,
+            guard isTextLocal(error), depth < maximumPostBudgetIsolationDepth,
                   let parts = subdivisions(of: text), parts.count > 1 else {
                 if isTextLocal(error) {
                     onRecovery?(KokoroRecoveryEvent(
