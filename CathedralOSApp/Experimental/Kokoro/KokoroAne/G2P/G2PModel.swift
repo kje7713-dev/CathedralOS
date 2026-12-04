@@ -30,6 +30,7 @@ actor G2PModel {
     /// (the same provisioned models directory the acoustic chain loads from).
     private let modelsDirectory: URL
     private let healthProbe: (@Sendable () throws -> [String]?)?
+    private let phonemizeProbe: (@Sendable (String) throws -> [String]?)?
 
     // Vocab tables (loaded once)
     private var graphemeToId: [Character: Int]?
@@ -46,13 +47,16 @@ actor G2PModel {
 
     init(
         modelsDirectory: URL,
-        healthProbe: (@Sendable () throws -> [String]?)? = nil
+        healthProbe: (@Sendable () throws -> [String]?)? = nil,
+        phonemizeProbe: (@Sendable (String) throws -> [String]?)? = nil
     ) {
         self.modelsDirectory = modelsDirectory
         self.healthProbe = healthProbe
+        self.phonemizeProbe = phonemizeProbe
     }
 
     func phonemize(word: String) throws -> [String]? {
+        if let phonemizeProbe { return try phonemizeProbe(word) }
         do {
             try loadIfNeeded()
         } catch {
@@ -189,6 +193,11 @@ actor G2PModel {
         lastHealthProbe = nil
     }
 
+    func resetHealthState() {
+        lastHealthProbe = nil
+        lastRuntimeFailureRevalidation = nil
+    }
+
     /// Revalidates after a CoreML prediction failure, while coalescing a
     /// burst of failures so anomaly-heavy passages cannot create a probe
     /// storm. Ordinary callers continue to use the 30-second positive cache.
@@ -207,11 +216,15 @@ actor G2PModel {
         do {
             let output = try healthProbe?() ?? phonemize(word: "the")
             let healthy = output?.isEmpty == false
-            lastHealthProbe = (Date(), healthy)
-            if afterRuntimeFailure { lastRuntimeFailureRevalidation = (Date(), healthy) }
             try Task.checkCancellation()
+            let evidence = (Date(), healthy)
+            lastHealthProbe = evidence
+            if afterRuntimeFailure { lastRuntimeFailureRevalidation = evidence }
             return healthy
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
+            try Task.checkCancellation()
             lastHealthProbe = (Date(), false)
             if afterRuntimeFailure { lastRuntimeFailureRevalidation = (Date(), false) }
             throw error

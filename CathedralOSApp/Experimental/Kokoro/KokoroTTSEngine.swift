@@ -58,6 +58,23 @@ enum KokoroProvisioningSource: Equatable {
 
 actor KokoroTTSEngine: KokoroTTSSynthesizing {
 
+    private struct AcousticHealthConfiguration: Hashable, Sendable {
+        let voice: String
+        let speedBits: UInt32
+
+        init(voice: String, speed: Float) {
+            self.voice = voice
+            self.speedBits = speed.bitPattern
+        }
+    }
+
+    private struct AcousticHealthEvidence: Sendable {
+        let date: Date
+        let healthy: Bool
+    }
+
+    private static let maximumAcousticHealthEvidence = 16
+
     enum ComputeMode: String, CaseIterable, Sendable, Equatable, Hashable {
         case deviceOptimized
         case cpuOnly
@@ -70,7 +87,7 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
     private let lexicon: KokoroUSLexicon
     private let acousticHealthProbe: (@Sendable (String, String, Float) async throws -> [Float])?
     private var didWarmUp = false
-    private var lastAcousticFailureRevalidation: (date: Date, healthy: Bool)?
+    private var acousticHealthEvidence: [AcousticHealthConfiguration: AcousticHealthEvidence] = [:]
 
     init(
         baseURL: URL,
@@ -156,8 +173,9 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
     }
 
     /// A postAlbert prediction failure is text-local only when a bounded,
-    /// known-good probe still synthesizes. Coalesce repeated failures, but
-    /// never let a prior success classify a newly broken runtime forever.
+    /// configuration-specific known-good probe still synthesizes. Coalesce
+    /// repeated failures for that same configuration, but never let a prior
+    /// success classify a newly broken runtime forever.
     func isTextLocalAcousticFailure(
         _ error: KokoroAneError,
         voice: String,
@@ -165,13 +183,16 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
     ) async throws -> Bool {
         guard case .predictionFailed(let stage, _) = error,
               stage == KokoroAneStage.postAlbert.rawValue else { return false }
-        if let lastAcousticFailureRevalidation,
-           !lastAcousticFailureRevalidation.healthy,
-           Date().timeIntervalSince(lastAcousticFailureRevalidation.date) < 2 {
-            return lastAcousticFailureRevalidation.healthy
+        try Task.checkCancellation()
+        let configuration = AcousticHealthConfiguration(voice: voice, speed: speed)
+        if let evidence = acousticHealthEvidence[configuration],
+           !evidence.healthy,
+           Date().timeIntervalSince(evidence.date) < 2 {
+            return evidence.healthy
         }
-        // A new runtime failure invalidates the previous positive probe. The
-        // short revalidation window above coalesces repeated failures.
+        // A new runtime failure always bypasses positive evidence. The
+        // configuration-specific negative window above only coalesces
+        // repeated failures for the same voice and speed.
         do {
             let probe: [Float]
             if let acousticHealthProbe {
@@ -186,14 +207,24 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
                 )
             }
             let healthy = !probe.isEmpty
-            lastAcousticFailureRevalidation = (Date(), healthy)
+            try Task.checkCancellation()
+            acousticHealthEvidence[configuration] = AcousticHealthEvidence(date: Date(), healthy: healthy)
+            if acousticHealthEvidence.count > Self.maximumAcousticHealthEvidence,
+               let oldest = acousticHealthEvidence.min(by: { $0.value.date < $1.value.date })?.key {
+                acousticHealthEvidence.removeValue(forKey: oldest)
+            }
             return healthy
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            lastAcousticFailureRevalidation = (Date(), false)
+            try Task.checkCancellation()
+            acousticHealthEvidence[configuration] = AcousticHealthEvidence(date: Date(), healthy: false)
             return false
         }
+    }
+
+    func resetAcousticHealthEvidence() {
+        acousticHealthEvidence.removeAll(keepingCapacity: true)
     }
 
     private func synthesizeSingle(
@@ -237,6 +268,8 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
     func removeAssets() async throws {
         await store.cleanup()
         didWarmUp = false
+        resetAcousticHealthEvidence()
+        await g2p.resetHealthState()
         try? FileManager.default.removeItem(at: cacheDirectory)
     }
 

@@ -598,6 +598,67 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
     }
 
     @MainActor
+    func testCancelledG2PHealthProbeDoesNotContaminateNextValidation() async throws {
+        let probe = SequencedHealthProbe(outcomes: [
+            .failure(CancellationError()),
+            .success(["AH"]),
+        ])
+        let model = G2PModel(modelsDirectory: URL(fileURLWithPath: "/unused"), healthProbe: {
+            try probe.next()
+        })
+
+        do {
+            _ = try await model.healthCheck(afterRuntimeFailure: true)
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {
+        }
+        let recovered = try await model.healthCheck(afterRuntimeFailure: true)
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(probe.count(), 2)
+    }
+
+    @MainActor
+    func testPreviouslyUnhealthyG2PRuntimeCanRecoverAfterHealthReset() async throws {
+        let probe = SequencedHealthProbe(outcomes: [
+            .failure(G2PModel.G2PModelError.encoderPredictionFailed),
+            .success(["AH"]),
+        ])
+        let model = G2PModel(modelsDirectory: URL(fileURLWithPath: "/unused"), healthProbe: {
+            try probe.next()
+        })
+
+        do {
+            _ = try await model.healthCheck(afterRuntimeFailure: true)
+            XCTFail("Expected initial runtime failure")
+        } catch is G2PModel.G2PModelError {
+        }
+        await model.resetHealthState()
+        XCTAssertTrue(try await model.healthCheck(afterRuntimeFailure: true))
+        XCTAssertEqual(probe.count(), 2)
+    }
+
+    @MainActor
+    func testUnsupportedAndEmptyG2PResultsDoNotInvokeHealthProbe() async throws {
+        let probe = SequencedHealthProbe(outcomes: [.success(["AH"])])
+        let model = G2PModel(
+            modelsDirectory: URL(fileURLWithPath: "/unused"),
+            healthProbe: { try probe.next() },
+            phonemizeProbe: { word in word == "unsupported" ? nil : [] }
+        )
+
+        XCTAssertNil(try await model.phonemize(word: "unsupported"))
+        let empty = try await model.phonemize(word: "empty")
+        XCTAssertEqual(empty ?? ["unexpected"], [])
+        XCTAssertEqual(probe.count(), 0)
+    }
+
+    func testInvalidAcousticVocabularyResultIsRejectedWithoutRuntimeProbe() {
+        let vocab = KokoroAneVocab(map: ["a": 1])
+        XCTAssertFalse(KokoroG2POutput.validatedSequence(["?"], against: vocab) != nil)
+        XCTAssertThrowsError(try vocab.encode("?"))
+    }
+
+    @MainActor
     func testAcousticHealthProbeRevalidatesAfterPreviouslyHealthyFailure() async throws {
         let probe = SequencedAudioHealthProbe(outcomes: [
             .success([0.1]),
@@ -606,7 +667,9 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         let engine = KokoroTTSEngine(
             baseURL: URL(fileURLWithPath: "/unused"),
             cacheDirectory: URL(fileURLWithPath: "/unused"),
-            acousticHealthProbe: { _, _, _ in try await probe.next() }
+            acousticHealthProbe: { text, voice, speed in
+                try await probe.next(text: text, voice: voice, speed: speed)
+            }
         )
         let failure = KokoroAneError.predictionFailed(
             stage: KokoroAneStage.postAlbert.rawValue,
@@ -618,6 +681,93 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         XCTAssertFalse(secondClassification)
         let probeCount = await probe.count()
         XCTAssertEqual(probeCount, 2)
+    }
+
+    @MainActor
+    func testAcousticHealthEvidenceIsIsolatedByVoiceAndSpeed() async throws {
+        let probe = SequencedAudioHealthProbe(outcomes: [
+            .failure(NSError(domain: "CoreML", code: 10)),
+            .success([0.1]),
+            .success([0.1]),
+        ])
+        let engine = KokoroTTSEngine(
+            baseURL: URL(fileURLWithPath: "/unused"),
+            cacheDirectory: URL(fileURLWithPath: "/unused"),
+            acousticHealthProbe: { text, voice, speed in
+                try await probe.next(text: text, voice: voice, speed: speed)
+            }
+        )
+        let failure = KokoroAneError.predictionFailed(
+            stage: KokoroAneStage.postAlbert.rawValue,
+            underlying: NSError(domain: "CoreML", code: 11))
+
+        XCTAssertFalse(try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1))
+        XCTAssertFalse(try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1))
+        XCTAssertTrue(try await engine.isTextLocalAcousticFailure(failure, voice: "bf", speed: 1))
+        XCTAssertTrue(try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1.25))
+        let configurations = await probe.configurations()
+        XCTAssertEqual(configurations.count, 3)
+        XCTAssertEqual(configurations[0].voice, "af")
+        XCTAssertEqual(configurations[0].speed, 1)
+        XCTAssertEqual(configurations[1].voice, "bf")
+        XCTAssertEqual(configurations[1].speed, 1)
+        XCTAssertEqual(configurations[2].voice, "af")
+        XCTAssertEqual(configurations[2].speed, 1.25)
+    }
+
+    @MainActor
+    func testAcousticHealthEvidenceResetsForAHealthyRuntime() async throws {
+        let probe = SequencedAudioHealthProbe(outcomes: [
+            .failure(NSError(domain: "CoreML", code: 12)),
+            .success([0.1]),
+        ])
+        let engine = KokoroTTSEngine(
+            baseURL: URL(fileURLWithPath: "/unused"),
+            cacheDirectory: URL(fileURLWithPath: "/unused"),
+            acousticHealthProbe: { text, voice, speed in
+                try await probe.next(text: text, voice: voice, speed: speed)
+            }
+        )
+        let failure = KokoroAneError.predictionFailed(
+            stage: KokoroAneStage.postAlbert.rawValue,
+            underlying: NSError(domain: "CoreML", code: 13))
+
+        XCTAssertFalse(try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1))
+        await engine.resetAcousticHealthEvidence()
+        XCTAssertTrue(try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1))
+        let probeCount = await probe.count()
+        XCTAssertEqual(probeCount, 2)
+    }
+
+    @MainActor
+    func testCancelledAcousticHealthProbeDoesNotContaminateNextValidation() async throws {
+        let probe = SequencedAudioHealthProbe(outcomes: [.success([0.1])])
+        let engine = KokoroTTSEngine(
+            baseURL: URL(fileURLWithPath: "/unused"),
+            cacheDirectory: URL(fileURLWithPath: "/unused"),
+            acousticHealthProbe: { text, voice, speed in
+                try await Task.sleep(for: .milliseconds(50))
+                try Task.checkCancellation()
+                return try await probe.next(text: text, voice: voice, speed: speed)
+            }
+        )
+        let failure = KokoroAneError.predictionFailed(
+            stage: KokoroAneStage.postAlbert.rawValue,
+            underlying: NSError(domain: "CoreML", code: 14))
+        let task = Task {
+            try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1)
+        }
+        try await Task.sleep(for: .milliseconds(5))
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {
+        }
+        let recovered = try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1)
+        XCTAssertTrue(recovered)
+        let probeCount = await probe.count()
+        XCTAssertEqual(probeCount, 1)
     }
 
     @MainActor
@@ -1308,18 +1458,28 @@ private final class SequencedHealthProbe: @unchecked Sendable {
 private actor SequencedAudioHealthProbe {
     private var outcomes: [Result<[Float], Error>]
     private var invocationCount = 0
+    private var recordedConfigurations: [(text: String, voice: String, speed: Float)] = []
 
     init(outcomes: [Result<[Float], Error>]) {
         self.outcomes = outcomes
     }
 
     func next() throws -> [Float] {
+        try next(text: "the", voice: "", speed: 0)
+    }
+
+    func next(text: String, voice: String, speed: Float) throws -> [Float] {
         invocationCount += 1
+        recordedConfigurations.append((text, voice, speed))
         guard !outcomes.isEmpty else { return [0.1] }
         return try outcomes.removeFirst().get()
     }
 
     func count() -> Int { invocationCount }
+
+    func configurations() -> [(text: String, voice: String, speed: Float)] {
+        recordedConfigurations
+    }
 }
 
 private actor DelayedContentIterator: ContentIterator {
