@@ -496,6 +496,20 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         XCTAssertTrue(recorded.contains { $0.category == .skippedText })
     }
 
+    func testRecoveryBoundsSingleUnbrokenTextLocalFailureWithoutThrowing() async throws {
+        let probe = SynthesisRecoveryProbe()
+        let input = String(repeating: "x", count: 40)
+        let output = try await KokoroSynthesisRecovery.recover(text: input, synthesize: { text in
+            await probe.record(text)
+            throw KokoroAneError.phonemeSequenceTooLong(text.count)
+        })
+
+        XCTAssertTrue(output.isEmpty)
+        let calls = await probe.values()
+        XCTAssertTrue(calls.contains { $0.count < input.count })
+        XCTAssertTrue(calls.allSatisfy { $0.count <= input.count })
+    }
+
     @MainActor
     func testRecoveryPreservesValidAudioBeforeAndAfterTextLocalFailure() async throws {
         let probe = SynthesisRecoveryProbe()

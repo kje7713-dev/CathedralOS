@@ -523,7 +523,8 @@ enum KokoroSynthesisRecovery {
 
     private static func isTextLocal(_ error: KokoroAneError) -> Bool {
         switch error {
-        case .unknownPhoneme, .phonemizationFailed:
+        case .acousticFramesExceedCap, .phonemeSequenceTooLong,
+             .unknownPhoneme, .phonemizationFailed:
             return true
         default:
             return false
@@ -540,7 +541,18 @@ enum KokoroSynthesisRecovery {
         if sentences.count > 1 { return sentences }
 
         let words = text.split(whereSeparator: { $0.isWhitespace })
-        guard words.count > 1 else { return nil }
+        guard words.count > 1 else {
+            // A single unbroken identifier/name still needs a bounded
+            // recovery opportunity. Split by Character so we never cut a
+            // grapheme cluster in half, and ensure both halves make progress.
+            let characters = Array(text)
+            guard characters.count > 1 else { return nil }
+            let midpoint = characters.count / 2
+            let first = String(characters[..<midpoint])
+            let second = String(characters[midpoint...])
+            guard !first.isEmpty, !second.isEmpty else { return nil }
+            return [first, second]
+        }
         let midpoint = words.count / 2
         let first = String(text[text.startIndex..<words[midpoint].startIndex])
         let second = String(text[words[midpoint].startIndex..<text.endIndex])
