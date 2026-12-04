@@ -479,14 +479,20 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
 
     @MainActor
     func testPersistentPostAlbertFailurePropagatesWithoutSubdivision() async {
+        let probe = SynthesisRecoveryProbe()
+        let events = RecoveryEventProbe()
         let failure = KokoroAneError.predictionFailed(
             stage: KokoroAneStage.postAlbert.rawValue,
             underlying: NSError(domain: "CoreML", code: 99))
         do {
             _ = try await KokoroSynthesisRecovery.recover(
                 text: "alpha beta",
-                synthesize: { _ in throw failure },
-                classifyTextLocal: { _ in false }
+                synthesize: { text in
+                    await probe.record(text)
+                    throw failure
+                },
+                classifyTextLocal: { _ in false },
+                onRecovery: { event in events.record(event) }
             )
             XCTFail("Expected systemic postAlbert failure")
         } catch let error as KokoroAneError {
@@ -494,6 +500,10 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
                 return XCTFail("Wrong error: \(error)")
             }
             XCTAssertEqual(stage, KokoroAneStage.postAlbert.rawValue)
+            let calls = await probe.values()
+            XCTAssertEqual(calls, ["alpha beta"])
+            XCTAssertFalse(events.values().contains { $0.category == .subdivision })
+            XCTAssertFalse(events.values().contains { $0.category == .skippedText })
         } catch {
             XCTFail("Wrong error: \(error)")
         }
