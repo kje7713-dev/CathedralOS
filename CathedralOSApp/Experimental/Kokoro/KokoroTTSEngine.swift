@@ -135,10 +135,10 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
                     budget: budget
                 )
             },
+            budget: budget,
             classifyTextLocal: { [self] error in
                 try await isTextLocalAcousticFailure(error, voice: voice, speed: speed)
             },
-            budget: budget,
             onRecovery: { event in
                 onRecovery?(event)
                 AppLogger(category: "KokoroRecovery").warning(
