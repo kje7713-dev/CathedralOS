@@ -633,7 +633,8 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         } catch is G2PModel.G2PModelError {
         }
         await model.resetHealthState()
-        XCTAssertTrue(try await model.healthCheck(afterRuntimeFailure: true))
+        let recovered = try await model.healthCheck(afterRuntimeFailure: true)
+        XCTAssertTrue(recovered)
         XCTAssertEqual(probe.count(), 2)
     }
 
@@ -646,7 +647,8 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
             phonemizeProbe: { word in word == "unsupported" ? nil : [] }
         )
 
-        XCTAssertNil(try await model.phonemize(word: "unsupported"))
+        let unsupported = try await model.phonemize(word: "unsupported")
+        XCTAssertNil(unsupported)
         let empty = try await model.phonemize(word: "empty")
         XCTAssertEqual(empty ?? ["unexpected"], [])
         XCTAssertEqual(probe.count(), 0)
@@ -701,10 +703,14 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
             stage: KokoroAneStage.postAlbert.rawValue,
             underlying: NSError(domain: "CoreML", code: 11))
 
-        XCTAssertFalse(try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1))
-        XCTAssertFalse(try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1))
-        XCTAssertTrue(try await engine.isTextLocalAcousticFailure(failure, voice: "bf", speed: 1))
-        XCTAssertTrue(try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1.25))
+        let firstClassification = try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1)
+        let repeatedClassification = try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1)
+        let otherVoiceClassification = try await engine.isTextLocalAcousticFailure(failure, voice: "bf", speed: 1)
+        let otherSpeedClassification = try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1.25)
+        XCTAssertFalse(firstClassification)
+        XCTAssertFalse(repeatedClassification)
+        XCTAssertTrue(otherVoiceClassification)
+        XCTAssertTrue(otherSpeedClassification)
         let configurations = await probe.configurations()
         XCTAssertEqual(configurations.count, 3)
         XCTAssertEqual(configurations[0].voice, "af")
@@ -732,9 +738,11 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
             stage: KokoroAneStage.postAlbert.rawValue,
             underlying: NSError(domain: "CoreML", code: 13))
 
-        XCTAssertFalse(try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1))
+        let initialClassification = try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1)
+        XCTAssertFalse(initialClassification)
         await engine.resetAcousticHealthEvidence()
-        XCTAssertTrue(try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1))
+        let recoveredClassification = try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1)
+        XCTAssertTrue(recoveredClassification)
         let probeCount = await probe.count()
         XCTAssertEqual(probeCount, 2)
     }
@@ -746,7 +754,7 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
             baseURL: URL(fileURLWithPath: "/unused"),
             cacheDirectory: URL(fileURLWithPath: "/unused"),
             acousticHealthProbe: { text, voice, speed in
-                try await Task.sleep(for: .milliseconds(50))
+                try await Task.sleep(nanoseconds: 50_000_000)
                 try Task.checkCancellation()
                 return try await probe.next(text: text, voice: voice, speed: speed)
             }
@@ -757,7 +765,7 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         let task = Task {
             try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1)
         }
-        try await Task.sleep(for: .milliseconds(5))
+        try await Task.sleep(nanoseconds: 5_000_000)
         task.cancel()
         do {
             _ = try await task.value
