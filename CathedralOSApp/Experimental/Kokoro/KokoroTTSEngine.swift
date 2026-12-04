@@ -729,15 +729,18 @@ enum KokoroTextNormalizer {
         private static let tens = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
 
         private static func decimalDigits(_ value: Substring) -> [Int]? {
-            value.map { character in
+            var digits: [Int] = []
+            digits.reserveCapacity(value.count)
+            for character in value {
                 guard character.unicodeScalars.count == 1,
                       let scalar = character.unicodeScalars.first,
                       scalar.properties.numericType == .decimal,
                       let numericValue = scalar.properties.numericValue,
                       numericValue.rounded() == numericValue,
                       (0...9).contains(Int(numericValue)) else { return nil }
-                return Int(numericValue)
+                digits.append(Int(numericValue))
             }
+            return digits
         }
 
         private static func boundedInteger(_ value: Substring) -> Int? {
