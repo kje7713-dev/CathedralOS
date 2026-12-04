@@ -52,4 +52,16 @@ struct KokoroAneVocab: Sendable {
         ids.append(KokoroAneConstants.eosTokenId)
         return ids
     }
+
+    /// Validates a candidate without allocating the BOS/EOS input tensor.
+    /// The provisioned acoustic vocabulary is the authority; upstream text
+    /// allowlists are not proof that a candidate is encodable.
+    func validates(_ phonemes: String) -> Bool {
+        phonemes.count <= KokoroAneConstants.maxPhonemeLength
+            && phonemes.allSatisfy { map[$0] != nil }
+    }
+
+    func contains(_ phoneme: Character) -> Bool {
+        map[phoneme] != nil
+    }
 }

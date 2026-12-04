@@ -71,7 +71,7 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
 
     func testOOVApostropheWordsSplitBeforeG2P() {
         XCTAssertEqual(KokoroG2PWordFallback.pieces(of: "O'Connor"), ["O", "Connor"])
-        XCTAssertEqual(KokoroG2PWordFallback.pieces(of: "they'd"), ["they", "d"])
+        XCTAssertEqual(KokoroG2PWordFallback.pieces(of: "mother-in-law's"), ["mother", "in", "law", "s"])
         XCTAssertTrue(KokoroG2PWordFallback.pieces(of: "'").isEmpty)
     }
 
@@ -86,9 +86,22 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         XCTAssertEqual(
             KokoroTextNormalizer.parts(from: "Price $19.99 ~ 20% ★ ⚠️ [draft] {retry} foo/bar"),
             [
-                .word("Price"), .word("19"), .punctuation("."), .word("99"),
-                .word("20"), .word("draft"), .word("retry"),
+                .word("Price"), .word("19"), .punctuation("."), .word("99"), .word("dollars"),
+                .word("20"), .word("percent"), .word("draft"), .word("retry"),
                 .word("foo"), .punctuation(" "), .word("bar"),
+            ]
+        )
+    }
+
+    func testTextNormalizerSpeaksUnambiguousMathAndMeasurementSymbols() {
+        XCTAssertEqual(
+            KokoroTextNormalizer.parts(from: "2 + 2 = 4; 5 × 8; 10 ÷ 2; ±0.5 mm; 98°F"),
+            [
+                .word("2"), .word("plus"), .word("2"), .word("equals"), .word("4"), .punctuation(";"),
+                .word("5"), .word("times"), .word("8"), .punctuation(";"),
+                .word("10"), .word("divided"), .word("by"), .word("2"), .punctuation(";"),
+                .word("plus"), .word("or"), .word("minus"), .word("0"), .punctuation("."), .word("5"), .word("mm"), .punctuation(";"),
+                .word("98"), .word("degrees"), .word("F"),
             ]
         )
     }
@@ -123,6 +136,14 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
                 return XCTFail("Expected unknown phoneme error, got \(error)")
             }
         }
+    }
+
+    func testAcousticVocabValidationUsesLoadedMapBeforeEncoding() {
+        let vocab = KokoroAneVocab(map: ["a": 1, " ": 2])
+        XCTAssertTrue(vocab.validates("a a"))
+        XCTAssertFalse(vocab.validates("a?"))
+        XCTAssertTrue(vocab.contains("a"))
+        XCTAssertFalse(vocab.contains("?"))
     }
 
     func testG2PSkipsEmptyWhitespaceAndFormatArtifacts() {
@@ -420,27 +441,35 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
     }
 
     @MainActor
-    func testRecoveryPropagatesUnrelatedAndIrrecoverableErrors() async {
+    func testRecoverySkipsSingleTextLocalFragmentButPropagatesInfrastructureErrors() async {
         let unrelated = KokoroAneError.unknownPhoneme("?")
-        do {
-            _ = try await KokoroSynthesisRecovery.recover(text: "one two", synthesize: { _ in throw unrelated })
-            XCTFail("Expected unrelated error")
-        } catch let error as KokoroAneError {
-            guard case .unknownPhoneme = error else { return XCTFail("Wrong error: \(error)") }
-        } catch {
-            XCTFail("Wrong error: \(error)")
-        }
+        let skipped = try? await KokoroSynthesisRecovery.recover(text: "one", synthesize: { _ in throw unrelated })
+        XCTAssertEqual(skipped ?? [], [])
 
+        let infrastructure = KokoroAneError.modelNotLoaded("test")
         do {
-            _ = try await KokoroSynthesisRecovery.recover(text: "singleword", synthesize: { _ in
-                throw KokoroAneError.phonemeSequenceTooLong(511)
-            })
-            XCTFail("Expected irrecoverable error")
+            _ = try await KokoroSynthesisRecovery.recover(text: "one", synthesize: { _ in throw infrastructure })
+            XCTFail("Expected infrastructure error")
         } catch let error as KokoroAneError {
-            guard case .phonemeSequenceTooLong = error else { return XCTFail("Wrong error: \(error)") }
+            guard case .modelNotLoaded = error else { return XCTFail("Wrong error: \(error)") }
         } catch {
             XCTFail("Wrong error: \(error)")
         }
+    }
+
+    @MainActor
+    func testRecoveryPreservesValidAudioBeforeAndAfterTextLocalFailure() async throws {
+        let probe = SynthesisRecoveryProbe()
+        let output = try await KokoroSynthesisRecovery.recover(text: "alpha broken gamma", synthesize: { text in
+            await probe.record(text)
+            if text.contains("broken") { throw KokoroAneError.unknownPhoneme("?") }
+            return text.utf8.map { Float($0) }
+        })
+
+        XCTAssertEqual(output, "alpha ".utf8.map { Float($0) } + "gamma".utf8.map { Float($0) })
+        let calls = await probe.values()
+        XCTAssertTrue(calls.contains("alpha "))
+        XCTAssertTrue(calls.contains("gamma"))
     }
 
     @MainActor

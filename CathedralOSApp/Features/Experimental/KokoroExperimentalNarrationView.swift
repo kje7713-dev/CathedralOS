@@ -676,7 +676,18 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
     }
 
     private func schedule(samples: [Float], passage: KokoroExperimentalTextSegmenter.Passage?) {
-        guard !samples.isEmpty else { return }
+        guard !samples.isEmpty else {
+            // Empty output is an explicit completed non-spoken passage, not a
+            // silent early return. Generation has already advanced the source
+            // index, so later passages continue and completion accounting stays
+            // ordered without pretending that audio was scheduled.
+            if let passage {
+                recordDiagnostic("non-spoken passage completed; locator=\(passage.locator?.href ?? \"none\")")
+            } else {
+                recordDiagnostic("non-spoken passage completed")
+            }
+            return
+        }
         guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)) else { return }
         buffer.frameLength = AVAudioFrameCount(samples.count)

@@ -120,7 +120,7 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
     private func synthesizeSingle(text: String, voice: String, speed: Float) async throws -> [Float] {
 
         let vocab = try await store.vocabulary()
-        let phonemes = try await phonemize(text)
+        let phonemes = try await phonemize(text, vocab: vocab)
         let inputIds = try vocab.encode(phonemes)
 
         let pack = try await store.voicePack(voice)
@@ -148,7 +148,7 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
     /// Punctuation is kept out of G2P input, then restored in the acoustic
     /// stream. A failed word is an error; omitting it produces deceptively
     /// successful audio that no longer matches the source text.
-    private func phonemize(_ text: String) async throws -> String {
+    private func phonemize(_ text: String, vocab: KokoroAneVocab) async throws -> String {
         let tokens = KokoroTextNormalizer.tokens(from: text)
         var parts: [String] = []
         parts.reserveCapacity(tokens.count)
@@ -168,40 +168,63 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
                         for: word,
                         context: context,
                         lexicon: lexicon
-                    ) {
+                    ), vocab.validates(pronunciation) {
                         tokenOutput.append(contentsOf: pronunciation)
-                    } else if word.contains("'") {
-                        // Keep whole-word lexicon entries such as "don't" and
-                        // "they'd" intact. For OOV names such as O'Connor,
-                        // however, the G2P model may emit the apostrophe and
-                        // the acoustic vocab does not contain it. Phonemize
-                        // the lexical pieces instead of sending that marker
-                        // into acoustic encoding.
+                    } else if word.contains("'") || word.contains("-") {
+                        // Keep known whole-word lexicon entries intact. For
+                        // OOV names/compounds, recover each lexical piece and
+                        // prefer the lexicon for each piece before CoreML G2P.
                         let pieces = KokoroG2PWordFallback.pieces(of: word)
                         var pronunciations: [String] = []
                         pronunciations.reserveCapacity(pieces.count)
                         for piece in pieces {
-                            guard let phs = try await g2p.phonemize(word: piece) else {
+                            if let known = lexicon.pronunciation(for: piece), vocab.validates(known) {
+                                pronunciations.append(known)
+                                continue
+                            }
+                            guard let pronunciation = try await pronunciation(for: piece, vocab: vocab) else {
                                 throw KokoroAneError.phonemizationFailed(word: word)
                             }
-                            pronunciations.append(phs.joined())
+                            pronunciations.append(pronunciation)
                         }
                         tokenOutput.append(contentsOf: pronunciations.joined(separator: " "))
                     } else {
-                        guard let phs = try await g2p.phonemize(word: word) else {
+                        guard let pronunciation = try await pronunciation(for: word, vocab: vocab) else {
                             throw KokoroAneError.phonemizationFailed(word: word)
                         }
-                        tokenOutput.append(contentsOf: phs.joined())
+                        tokenOutput.append(contentsOf: pronunciation)
                     }
                     previousPartWasWord = true
                 case .punctuation(let punctuation):
-                    tokenOutput.append(punctuation)
+                    // Punctuation is prosodic only when the loaded acoustic
+                    // vocabulary actually contains it. Never defer this
+                    // check to encode after the whole passage is assembled.
+                    if vocab.contains(punctuation) { tokenOutput.append(punctuation) }
                     previousPartWasWord = false
                 }
             }
             if !tokenOutput.isEmpty { parts.append(tokenOutput) }
         }
         return parts.joined(separator: " ")
+    }
+
+    private func pronunciation(for word: String, vocab: KokoroAneVocab) async throws -> String? {
+        if let phs = try await g2p.phonemize(word: word),
+           let pronunciation = KokoroG2POutput.validatedSequence(phs, against: vocab) {
+            return pronunciation
+        }
+
+        // Bounded spelling is a last resort for short identifiers and names.
+        // It uses only already-known single-letter lexicon entries and never
+        // recursively invokes G2P.
+        guard word.count <= 16 else { return nil }
+        let spelled = word.compactMap { character -> String? in
+            guard let pronunciation = lexicon.pronunciation(for: String(character)),
+                  vocab.validates(pronunciation) else { return nil }
+            return pronunciation
+        }
+        guard spelled.count == word.count else { return nil }
+        return spelled.joined(separator: " ")
     }
 
     // MARK: - Provisioning (S3 → cache, sha256-verified)
@@ -340,7 +363,8 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
 enum KokoroSynthesisRecovery {
     static func recover(
         text: String,
-        synthesize: (String) async throws -> [Float]
+        synthesize: (String) async throws -> [Float],
+        depth: Int = 0
     ) async throws -> [Float] {
         try Task.checkCancellation()
         do {
@@ -348,14 +372,22 @@ enum KokoroSynthesisRecovery {
             try Task.checkCancellation()
             return samples
         } catch let error as KokoroAneError {
-            guard isRecoverable(error), let parts = subdivisions(of: text), parts.count > 1 else {
+            guard isRecoverable(error), depth < 8 else {
+                throw error
+            }
+
+            guard let parts = subdivisions(of: text), parts.count > 1 else {
+                // A single irrecoverable lexical fragment cannot block the
+                // surrounding passage. The caller records this as a bounded
+                // non-spoken fragment; infrastructure failures still throw.
+                if isTextLocal(error) { return [] }
                 throw error
             }
 
             var samples: [Float] = []
             for part in parts {
                 try Task.checkCancellation()
-                let partSamples = try await recover(text: part, synthesize: synthesize)
+                let partSamples = try await recover(text: part, synthesize: synthesize, depth: depth + 1)
                 try Task.checkCancellation()
                 samples.append(contentsOf: partSamples)
             }
@@ -366,7 +398,8 @@ enum KokoroSynthesisRecovery {
 
     private static func isRecoverable(_ error: KokoroAneError) -> Bool {
         switch error {
-        case .acousticFramesExceedCap, .phonemeSequenceTooLong:
+        case .acousticFramesExceedCap, .phonemeSequenceTooLong,
+             .unknownPhoneme, .phonemizationFailed:
             return true
         case .predictionFailed(let stage, _):
             // Core ML reports some valid-but-too-large text shapes as a
@@ -375,6 +408,15 @@ enum KokoroSynthesisRecovery {
             // passage in smaller bounded pieces. Do not retry later stages,
             // where subdivision would hide a model/runtime defect.
             return stage == KokoroAneStage.postAlbert.rawValue
+        default:
+            return false
+        }
+    }
+
+    private static func isTextLocal(_ error: KokoroAneError) -> Bool {
+        switch error {
+        case .unknownPhoneme, .phonemizationFailed:
+            return true
         default:
             return false
         }
@@ -428,7 +470,50 @@ enum KokoroTextNormalizer {
     }
 
     static func tokens(from text: String) -> [[KokoroTextPart]] {
-        text.split(whereSeparator: { $0.isWhitespace }).map(partsInWhitespaceToken)
+        expandedSemanticSymbols(in: text)
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(partsInWhitespaceToken)
+    }
+
+    /// Convert unambiguous symbols to ordinary speech words before lexical
+    /// tokenization. This keeps the meaning-bearing fragment instead of
+    /// treating every non-ASCII symbol as decoration. Numeric verbalization
+    /// remains deliberately conservative; the existing digits stay intact.
+    private static func expandedSemanticSymbols(in text: String) -> String {
+        let characters = Array(text)
+        var result = String(); result.reserveCapacity(text.count)
+        var index = 0
+        while index < characters.count {
+            let character = characters[index]
+            if character == "$",
+               index + 1 < characters.count,
+               characters[index + 1].isNumber {
+                var end = index + 1
+                while end < characters.count,
+                      characters[end].isNumber || characters[end] == "." {
+                    end += 1
+                }
+                result += String(characters[(index + 1)..<end])
+                result += " dollars "
+                index = end
+                continue
+            }
+            switch character {
+            case "$": result += " dollars "
+            case "%": result += " percent "
+            case "°": result += " degrees "
+            case "+": result += " plus "
+            case "=": result += " equals "
+            case "×": result += " times "
+            case "÷": result += " divided by "
+            case "±": result += " plus or minus "
+            case "&": result += " and "
+            case "§": result += " section "
+            default: result.append(character)
+            }
+            index += 1
+        }
+        return result
     }
 
     private static func partsInWhitespaceToken(_ token: Substring) -> [KokoroTextPart] {
@@ -528,7 +613,7 @@ enum KokoroTextNormalizer {
 
 enum KokoroG2PWordFallback {
     static func pieces(of word: String) -> [String] {
-        word.split(separator: "'", omittingEmptySubsequences: true).map(String.init)
+        word.split(whereSeparator: { $0 == "'" || $0 == "-" }).map(String.init)
     }
 }
 
@@ -555,6 +640,13 @@ enum KokoroEdgeCaseCorpus {
         .init(name: "proper-names", text: "Élodie met José, Nguyen, and O’Connor in Zürich."),
         .init(name: "accented-loanwords", text: "The café served déjà vu, résumé, naïve, and jalapeño."),
         .init(name: "typographic-symbols", text: "Use ©, ™, ®, §, ¶, №, ±, ×, ÷, ≠, →, and ~ as labels."),
+        .init(name: "foreign-scripts", text: "She whispered 你好 before leaving. The sign read Привет and مرحبا."),
+        .init(name: "mixed-script-name", text: "Élodie met XÆ-A12 beside the alien name Q'Zara-7."),
+        .init(name: "invisible-formatting", text: "alpha\u{200B}beta co\u{00AD}operate\u{00A0}normally."),
+        .init(name: "directional-controls", text: "safe\u{202E}text\u{202C} remains readable."),
+        .init(name: "compound-emoji", text: "The signal 👩‍🚀⚠️ faded; ★ continue."),
+        .init(name: "decorative-only", text: "*** ~~ ★ ⚠️ ~~ ***"),
+        .init(name: "bounded-identifiers", text: "URL https://example.com/a_b and ID ABC-123-XYZ remain bounded."),
         .init(name: "abbreviations", text: "Dr. A. J. Smith lives in St. Louis, U.S.A."),
         .init(name: "bullet-like-lines", text: "— First: open the door. • Second: check the lock. #3 is optional."),
         .init(name: "long-run-boundary", text: String(repeating: "A careful sentence with ordinary words. ", count: 30)),

@@ -60,6 +60,14 @@ actor G2PModel {
             return nil
         }
 
+        // Never encode an unknown grapheme as the model's UNK token. That
+        // produces a plausible-looking but untrustworthy pronunciation and
+        // makes the failure surface much farther downstream.
+        guard !word.isEmpty, word.count <= 64,
+              word.allSatisfy({ graphemeToId[$0] != nil }) else {
+            return nil
+        }
+
         // Encode: [BOS] + grapheme IDs + [EOS]
         var inputIds: [Int32] = [Int32(bosTokenId)]
         for ch in word {
@@ -245,5 +253,11 @@ enum KokoroG2POutput {
             return nil
         }
         return value
+    }
+
+    static func validatedSequence(_ values: [String], against vocab: KokoroAneVocab) -> String? {
+        let candidate = values.joined()
+        guard !candidate.isEmpty, vocab.validates(candidate) else { return nil }
+        return candidate
     }
 }
