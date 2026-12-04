@@ -153,7 +153,9 @@ actor G2PModel {
             let intId = Int(id)
             if specialTokens.contains(intId) { continue }
             if let ph = idToPhoneme[intId] {
-                phonemes.append(ph)
+                if let ph = KokoroG2POutput.speechPhoneme(from: ph) {
+                    phonemes.append(ph)
+                }
             }
         }
 
@@ -225,5 +227,23 @@ actor G2PModel {
         decoder = try MLModel(contentsOf: decoderURL, configuration: config)
 
         logger.info("Loaded G2P CoreML models")
+    }
+}
+
+/// Filters decoder artifacts that are not speech phonemes. The G2P vocabulary
+/// contains special/blank entries in some model revisions; allowing those
+/// values into the acoustic stream produces an opaque `missing phoneme ''`
+/// error when the character is invisible.
+enum KokoroG2POutput {
+    static func speechPhoneme(from value: String) -> String? {
+        guard !value.isEmpty else { return nil }
+        let scalars = value.unicodeScalars
+        guard !scalars.isEmpty else { return nil }
+        guard !scalars.allSatisfy({ scalar in
+            scalar.properties.isWhitespace || scalar.properties.generalCategory == .format
+        }) else {
+            return nil
+        }
+        return value
     }
 }
