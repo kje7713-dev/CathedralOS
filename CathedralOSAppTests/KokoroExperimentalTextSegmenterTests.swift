@@ -571,10 +571,12 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
     @MainActor
     func testRecoveryBudgetExhaustionStillSynthesizesReadableTrailingText() async throws {
         let events = RecoveryEventProbe()
+        let probe = SynthesisRecoveryProbe()
         let input = "alpha " + String(repeating: "broken ", count: 280) + "omega"
         let output = try await KokoroSynthesisRecovery.recover(
             text: input,
             synthesize: { text in
+                await probe.record(text)
                 if text.contains("broken") { throw KokoroAneError.unknownPhoneme("?") }
                 return text.utf8.map(Float.init)
             },
@@ -583,7 +585,11 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         let rendered = String(decoding: output.map { UInt8($0) }, as: UTF8.self)
         XCTAssertTrue(rendered.contains("alpha"))
         XCTAssertTrue(rendered.contains("omega"))
-        XCTAssertTrue(events.values().contains { $0.category == .budgetExhausted })
+        let recorded = events.values()
+        XCTAssertTrue(recorded.contains { $0.category == .budgetExhausted })
+        let calls = await probe.values()
+        XCTAssertGreaterThan(calls.count, 256)
+        XCTAssertLessThan(calls.count, 600)
     }
 
     @MainActor
@@ -635,6 +641,32 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         do {
             _ = try await task.value
             XCTFail("Expected cancellation")
+        } catch is CancellationError {
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
+    }
+
+    @MainActor
+    func testRecoveryPropagatesCancellationFromDegradedChildSynthesis() async {
+        let budget = KokoroRecoveryBudget()
+        for _ in 0..<256 { XCTAssertTrue(budget.consume()) }
+        let task = Task {
+            try await KokoroSynthesisRecovery.recover(
+                text: "one two",
+                synthesize: { text in
+                    if text == "one two" {
+                        throw KokoroAneError.acousticFramesExceedCap(have: 2_001, cap: 2_000)
+                    }
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return text.utf8.map(Float.init)
+                },
+                budget: budget
+            )
+        }
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation from degraded child synthesis")
         } catch is CancellationError {
         } catch {
             XCTFail("Expected CancellationError, got \(error)")
