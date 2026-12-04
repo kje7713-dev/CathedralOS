@@ -589,7 +589,7 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         XCTAssertTrue(recorded.contains { $0.category == .budgetExhausted })
         let calls = await probe.values()
         XCTAssertGreaterThan(calls.count, 256)
-        XCTAssertLessThan(calls.count, 600)
+        XCTAssertLessThan(calls.count, 1_024)
     }
 
     @MainActor

@@ -648,8 +648,12 @@ enum KokoroSynthesisRecovery {
                 for part in parts {
                     try Task.checkCancellation()
                     do {
-                        let partSamples = try await synthesize(part)
-                        try Task.checkCancellation()
+                        let partSamples = try await recoverAfterBudget(
+                            text: part,
+                            synthesize: synthesize,
+                            depth: depth + 1,
+                            onRecovery: onRecovery
+                        )
                         degraded.append(contentsOf: partSamples)
                     } catch let childError as KokoroAneError where isTextLocal(childError) {
                         onRecovery?(KokoroRecoveryEvent(
@@ -670,6 +674,52 @@ enum KokoroSynthesisRecovery {
                 try Task.checkCancellation()
                 let partSamples = try await recover(
                     text: part, synthesize: synthesize, depth: depth + 1, budget: budget, onRecovery: onRecovery
+                )
+                try Task.checkCancellation()
+                samples.append(contentsOf: partSamples)
+            }
+            try Task.checkCancellation()
+            return samples
+        }
+    }
+
+    /// After exceptional recovery is exhausted, isolate only text-local
+    /// failures. This bounded path still makes one ordinary synthesis attempt
+    /// per independently processable child, so a readable leaf after a bad
+    /// leaf is not discarded with it.
+    private static func recoverAfterBudget(
+        text: String,
+        synthesize: (String) async throws -> [Float],
+        depth: Int,
+        onRecovery: (@Sendable (KokoroRecoveryEvent) -> Void)?
+    ) async throws -> [Float] {
+        try Task.checkCancellation()
+        do {
+            let samples = try await synthesize(text)
+            try Task.checkCancellation()
+            return samples
+        } catch let error as KokoroAneError {
+            guard isTextLocal(error), depth < 8,
+                  let parts = subdivisions(of: text), parts.count > 1 else {
+                if isTextLocal(error) {
+                    onRecovery?(KokoroRecoveryEvent(
+                        category: .skippedText,
+                        textLength: text.count,
+                        depth: depth
+                    ))
+                    return []
+                }
+                throw error
+            }
+
+            var samples: [Float] = []
+            for part in parts {
+                try Task.checkCancellation()
+                let partSamples = try await recoverAfterBudget(
+                    text: part,
+                    synthesize: synthesize,
+                    depth: depth + 1,
+                    onRecovery: onRecovery
                 )
                 try Task.checkCancellation()
                 samples.append(contentsOf: partSamples)
