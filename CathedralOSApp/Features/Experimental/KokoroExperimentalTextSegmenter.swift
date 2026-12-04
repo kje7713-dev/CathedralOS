@@ -50,6 +50,22 @@ enum KokoroExperimentalTextSegmenter {
             }
             var current = ""
             for word in sentence.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" }) {
+                if word.count > maximumCharacters {
+                    if !current.isEmpty {
+                        result.append(Passage(text: current, kind: passage.kind, locator: passage.locator))
+                        current = ""
+                    }
+                    let characters = Array(word)
+                    for start in stride(from: 0, to: characters.count, by: maximumCharacters) {
+                        let end = min(start + maximumCharacters, characters.count)
+                        result.append(Passage(
+                            text: String(characters[start..<end]),
+                            kind: passage.kind,
+                            locator: passage.locator
+                        ))
+                    }
+                    continue
+                }
                 let candidate = current.isEmpty ? String(word) : "\(current) \(word)"
                 if candidate.count > maximumCharacters, !current.isEmpty {
                     result.append(Passage(text: current, kind: passage.kind, locator: passage.locator))

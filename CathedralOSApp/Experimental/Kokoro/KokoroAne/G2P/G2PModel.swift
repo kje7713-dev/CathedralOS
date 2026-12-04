@@ -29,6 +29,8 @@ actor G2PModel {
     /// Flat directory holding the G2P vocab + encoder/decoder `.mlmodelc`
     /// (the same provisioned models directory the acoustic chain loads from).
     private let modelsDirectory: URL
+    private let healthProbe: (@Sendable () throws -> [String]?)?
+    private let phonemizeProbe: (@Sendable (String) throws -> [String]?)?
 
     // Vocab tables (loaded once)
     private var graphemeToId: [Character: Int]?
@@ -36,16 +38,25 @@ actor G2PModel {
     private var bosTokenId: Int = 1
     private var eosTokenId: Int = 2
     private var unkTokenId: Int = 3
+    private var lastHealthProbe: (date: Date, healthy: Bool)?
+    private var lastRuntimeFailureRevalidation: (date: Date, healthy: Bool)?
 
     // CoreML models (lazy-loaded)
     private var encoder: MLModel?
     private var decoder: MLModel?
 
-    init(modelsDirectory: URL) {
+    init(
+        modelsDirectory: URL,
+        healthProbe: (@Sendable () throws -> [String]?)? = nil,
+        phonemizeProbe: (@Sendable (String) throws -> [String]?)? = nil
+    ) {
         self.modelsDirectory = modelsDirectory
+        self.healthProbe = healthProbe
+        self.phonemizeProbe = phonemizeProbe
     }
 
     func phonemize(word: String) throws -> [String]? {
+        if let phonemizeProbe { return try phonemizeProbe(word) }
         do {
             try loadIfNeeded()
         } catch {
@@ -57,6 +68,14 @@ actor G2PModel {
         }
 
         guard let graphemeToId, let idToPhoneme, let encoder, let decoder else {
+            return nil
+        }
+
+        // Never encode an unknown grapheme as the model's UNK token. That
+        // produces a plausible-looking but untrustworthy pronunciation and
+        // makes the failure surface much farther downstream.
+        guard !word.isEmpty, word.count <= 64,
+              word.allSatisfy({ graphemeToId[$0] != nil }) else {
             return nil
         }
 
@@ -167,6 +186,51 @@ actor G2PModel {
         try loadIfNeeded()
     }
 
+    /// Bounded runtime probe used to distinguish a bad lexical input from a
+    /// broken inference runtime. The probe intentionally bypasses the
+    /// lexicon and exercises the loaded CoreML G2P path.
+    func invalidateHealthCheck() {
+        lastHealthProbe = nil
+    }
+
+    func resetHealthState() {
+        lastHealthProbe = nil
+        lastRuntimeFailureRevalidation = nil
+    }
+
+    /// Revalidates after a CoreML prediction failure, while coalescing a
+    /// burst of failures so anomaly-heavy passages cannot create a probe
+    /// storm. Ordinary callers continue to use the 30-second positive cache.
+    func healthCheck(afterRuntimeFailure: Bool = false) throws -> Bool {
+        try Task.checkCancellation()
+        if afterRuntimeFailure,
+           let lastRuntimeFailureRevalidation,
+           !lastRuntimeFailureRevalidation.healthy,
+           Date().timeIntervalSince(lastRuntimeFailureRevalidation.date) < 2 {
+            return lastRuntimeFailureRevalidation.healthy
+        }
+        if !afterRuntimeFailure,
+           let lastHealthProbe, Date().timeIntervalSince(lastHealthProbe.date) < 30 {
+            return lastHealthProbe.healthy
+        }
+        do {
+            let output = try healthProbe?() ?? phonemize(word: "the")
+            let healthy = output?.isEmpty == false
+            try Task.checkCancellation()
+            let evidence = (Date(), healthy)
+            lastHealthProbe = evidence
+            if afterRuntimeFailure { lastRuntimeFailureRevalidation = evidence }
+            return healthy
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            lastHealthProbe = (Date(), false)
+            if afterRuntimeFailure { lastRuntimeFailureRevalidation = (Date(), false) }
+            throw error
+        }
+    }
+
     // MARK: - Private
 
     private func loadIfNeeded() throws {
@@ -245,5 +309,11 @@ enum KokoroG2POutput {
             return nil
         }
         return value
+    }
+
+    static func validatedSequence(_ values: [String], against vocab: KokoroAneVocab) -> String? {
+        let candidate = values.joined()
+        guard !candidate.isEmpty, vocab.validates(candidate) else { return nil }
+        return candidate
     }
 }

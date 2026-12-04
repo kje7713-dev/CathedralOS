@@ -163,7 +163,7 @@ public final class TTSModelsManager: ObservableObject {
         do {
             // The engine is an actor; synthesis runs off the main thread.
             let samples = try await engine.synthesize(
-                text: text, voice: voice, speed: speed
+                text: text, voice: voice, speed: speed, onRecovery: nil
             )
             await MainActor.run {
                 isGenerateSpeechInProgress = false

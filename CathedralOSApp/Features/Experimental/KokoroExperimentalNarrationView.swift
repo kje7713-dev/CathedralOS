@@ -157,6 +157,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
     private var scheduledPassages: [KokoroExperimentalTextSegmenter.Passage] = []
     private var nextSegmentIndex = 0
     private var bufferedSeconds = 0.0
+    private var outstandingPlaybackBuffers = 0
     private var generatedPassages = 0
     private var playedPassages = 0
     private var underruns = 0
@@ -262,13 +263,14 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
                 isPlaying: isPlaying,
                 nextSegmentIndex: nextSegmentIndex,
                 segmentCount: segments.count,
-                bufferedSeconds: bufferedSeconds
+                outstandingPlaybackBuffers: outstandingPlaybackBuffers
             ) {
                 generationTask = nil
                 generationID = UUID()
                 playbackID = UUID()
                 nextSegmentIndex = 0
                 bufferedSeconds = 0
+                outstandingPlaybackBuffers = 0
                 generatedPassages = 0
                 playedPassages = 0
                 underruns = 0
@@ -293,6 +295,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         }
         nextSegmentIndex = 0
         bufferedSeconds = 0
+        outstandingPlaybackBuffers = 0
         generatedPassages = 0
         playedPassages = 0
         underruns = 0
@@ -326,10 +329,18 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         generationID = UUID()
         playbackID = UUID()
         playerNode.stop()
+        segments = []
+        scheduledPassages = []
         passageProvider = passages
         sourceExhausted = false
         completedPlaybackID = nil
         hasStarted = true
+        nextSegmentIndex = 0
+        bufferedSeconds = 0
+        outstandingPlaybackBuffers = 0
+        generatedPassages = 0
+        playedPassages = 0
+        underruns = 0
         isPlaying = false
         isPreparing = false
         userPaused = true
@@ -411,6 +422,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         sourceExhausted = true
         nextSegmentIndex = 0
         bufferedSeconds = 0
+        outstandingPlaybackBuffers = 0
         status = "Stopped."
         recordDiagnostic("user stop")
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -641,11 +653,18 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
                 let samples = try await model.synthesize(
                     text: segment.text,
                     voice: VoiceStyle(rawValue: selectedVoice) ?? .afHeart,
-                    speed: speed
+                    speed: speed,
+                    onRecovery: { [weak self] event in
+                        Task { @MainActor [weak self] in
+                            self?.recordDiagnostic("recovery category=\(event.category.rawValue) length=\(event.textLength) depth=\(event.depth)")
+                        }
+                    }
                 )
                 guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
                 let latency = Date().timeIntervalSince(started)
-                schedule(samples: samples, passage: segment)
+                guard schedule(samples: samples, passage: segment) else {
+                    throw KokoroAneError.audioConversionFailed("Could not schedule generated passage audio.")
+                }
                 nextSegmentIndex += 1
                 generatedPassages += 1
                 if firstAudioAt == nil { firstAudioAt = Date() }
@@ -675,22 +694,32 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         completePlaybackIfReady()
     }
 
-    private func schedule(samples: [Float], passage: KokoroExperimentalTextSegmenter.Passage?) {
-        guard !samples.isEmpty else { return }
+    @discardableResult
+    private func schedule(samples: [Float], passage: KokoroExperimentalTextSegmenter.Passage?) -> Bool {
+        guard !samples.isEmpty else {
+            // Route non-spoken passages through the same ordered callback as
+            // spoken audio. This short silence cannot overtake earlier
+            // buffers, advances the locator exactly once, and keeps natural
+            // completion/checkpoint accounting intact.
+            recordDiagnostic("non-spoken passage scheduled as ordered silence")
+            return schedule(samples: Array(repeating: Float.zero, count: 240), passage: passage)
+        }
         guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
-              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)) else { return }
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)) else { return false }
         buffer.frameLength = AVAudioFrameCount(samples.count)
         samples.withUnsafeBufferPointer { source in
             buffer.floatChannelData?.pointee.update(from: source.baseAddress!, count: samples.count)
         }
         let duration = Double(samples.count) / sampleRate
         bufferedSeconds += duration
+        outstandingPlaybackBuffers += 1
         if let passage { scheduledPassages.append(passage) }
         let scheduledPlaybackID = playbackID
         playerNode.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, scheduledPlaybackID == self.playbackID else { return }
                 self.bufferedSeconds = max(0, self.bufferedSeconds - duration)
+                self.outstandingPlaybackBuffers = max(0, self.outstandingPlaybackBuffers - 1)
                 self.playedPassages += 1
                 if let playedPassage = self.scheduledPassages.first {
                     self.scheduledPassages.removeFirst()
@@ -706,6 +735,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
             }
         }
         if !playerNode.isPlaying { playerNode.play() }
+        return true
     }
 
     /// Completion is driven by both sides of the lazy pipeline. The source
@@ -718,6 +748,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
             nextSegmentIndex: nextSegmentIndex,
             segmentCount: segments.count,
             bufferedSeconds: bufferedSeconds,
+            outstandingPlaybackBuffers: outstandingPlaybackBuffers,
             alreadyCompleted: completedPlaybackID == playbackID
         ) else { return }
         completedPlaybackID = playbackID
@@ -740,6 +771,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         sourceExhausted = true
         nextSegmentIndex = 0
         bufferedSeconds = 0
+        outstandingPlaybackBuffers = 0
     }
 
     private func configureObservers() {
@@ -854,7 +886,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
                   isPlaying: isPlaying
               ) || wasPlayingBeforeInterruption || shouldResumeAfterInterruption,
               !userPaused,
-              nextSegmentIndex < segments.count || bufferedSeconds > 0.05 || prerecordedPlayer != nil
+              nextSegmentIndex < segments.count || outstandingPlaybackBuffers > 0 || prerecordedPlayer != nil
         else { return }
         do {
             let session = AVAudioSession.sharedInstance()
@@ -971,6 +1003,14 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         } else {
             try? data.write(to: url, options: .atomic)
         }
+        // Keep recovery diagnostics useful on-device without allowing an
+        // anomaly-heavy book to grow the log without bound.
+        let maximumBytes = 256 * 1024
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attributes[.size] as? Int,
+              size > maximumBytes,
+              let contents = try? Data(contentsOf: url) else { return }
+        try? contents.suffix(maximumBytes).write(to: url, options: .atomic)
     }
 
     private func configureRemoteCommands() {
@@ -1088,9 +1128,12 @@ enum KokoroPlaybackRun {
         isPlaying: Bool,
         nextSegmentIndex: Int,
         segmentCount: Int,
-        bufferedSeconds: Double
+        outstandingPlaybackBuffers: Int
     ) -> Bool {
-        !isPlaying && segmentCount > 0 && nextSegmentIndex >= segmentCount && bufferedSeconds <= 0.05
+        !isPlaying &&
+            segmentCount > 0 &&
+            nextSegmentIndex >= segmentCount &&
+            outstandingPlaybackBuffers == 0
     }
 }
 
@@ -1106,11 +1149,12 @@ enum KokoroPlaybackCompletion {
         nextSegmentIndex: Int,
         segmentCount: Int,
         bufferedSeconds: Double,
+        outstandingPlaybackBuffers: Int,
         alreadyCompleted: Bool
     ) -> Bool {
         sourceExhausted &&
             nextSegmentIndex >= segmentCount &&
-            bufferedSeconds <= 0.05 &&
+            outstandingPlaybackBuffers == 0 &&
             !alreadyCompleted
     }
 }

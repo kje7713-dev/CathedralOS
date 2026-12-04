@@ -69,6 +69,14 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         )
     }
 
+    func testOOVApostropheWordsSplitBeforeG2P() {
+        XCTAssertEqual(KokoroG2PWordFallback.pieces(of: "O'Connor"), ["O", "Connor"])
+        XCTAssertEqual(KokoroG2PWordFallback.pieces(of: "mother-in-law's"), ["mother", "in", "law", "s"])
+        XCTAssertTrue(KokoroG2PWordFallback.pieces(of: "'").isEmpty)
+        XCTAssertEqual(KokoroG2PWordFallback.joined(["A", nil, "C"]), "A C")
+        XCTAssertNil(KokoroG2PWordFallback.joined([]))
+    }
+
     func testTextNormalizerDropsMarkdownEmphasisMarkers() {
         XCTAssertEqual(
             KokoroTextNormalizer.parts(from: "*quiet* **warning**"),
@@ -80,11 +88,63 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         XCTAssertEqual(
             KokoroTextNormalizer.parts(from: "Price $19.99 ~ 20% ★ ⚠️ [draft] {retry} foo/bar"),
             [
-                .word("Price"), .word("19"), .punctuation("."), .word("99"),
-                .word("20"), .word("draft"), .word("retry"),
+                .word("Price"), .word("nineteen"), .word("dollars"), .word("and"), .word("ninety-nine"), .word("cents"),
+                .word("twenty"), .word("percent"), .word("draft"), .word("retry"),
                 .word("foo"), .punctuation(" "), .word("bar"),
             ]
         )
+    }
+
+    func testTextNormalizerSpeaksUnambiguousMathAndMeasurementSymbols() {
+        XCTAssertEqual(
+            KokoroTextNormalizer.parts(from: "2 + 2 = 4; 5 × 8; 10 ÷ 2; ±0.5 mm; 98°F"),
+            [
+                .word("2"), .word("plus"), .word("2"), .word("equals"), .word("4"), .punctuation(";"),
+                .word("5"), .word("times"), .word("8"), .punctuation(";"),
+                .word("10"), .word("divided"), .word("by"), .word("2"), .punctuation(";"),
+                .word("plus"), .word("or"), .word("minus"), .word("zero"), .word("point"), .word("five"), .word("mm"), .punctuation(";"),
+                .word("ninety-eight"), .word("degrees"), .word("Fahrenheit"),
+            ]
+        )
+    }
+
+    func testTextNormalizerDoesNotTrapOnNonDecimalUnicodeNumbers() {
+        let input = "Beginning 1.² 1.½ 1.Ⅷ 1.٣ 1.９ 1.𝟠 $1.² 1.Ⅷ% ending."
+        let words = KokoroTextNormalizer.parts(from: input).compactMap { part -> String? in
+            if case .word(let value) = part { return value }
+            return nil
+        }
+        XCTAssertEqual(words.first, "Beginning")
+        XCTAssertEqual(words.last, "ending")
+    }
+
+    func testTextNormalizerVerbalizesNegativeCelsiusWithoutDroppingSurroundingText() {
+        let words = KokoroTextNormalizer.parts(from: "Before −5°C after.").compactMap { part -> String? in
+            if case .word(let value) = part { return value }
+            return nil
+        }
+        XCTAssertEqual(words.first, "Before")
+        XCTAssertTrue(words.contains("minus"))
+        XCTAssertTrue(words.contains("Celsius"))
+        XCTAssertEqual(words.last, "after")
+    }
+
+    func testSeededUnicodeAnomaliesPreserveReadableSentinels() {
+        // Fixed seed keeps failures reproducible while exercising the real
+        // narration normalizer rather than a disconnected string helper.
+        var state: UInt64 = 0x5EED_889
+        let anomalies = ["²", "½", "Ⅷ", "٣", "９", "𝟠", "\u{200B}", "\u{2066}", "★", "🧑‍🚀", "\u{E000}", "�", "×", "—"]
+        for _ in 0..<128 {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            let anomaly = anomalies[Int(state % UInt64(anomalies.count))]
+            let parts = KokoroTextNormalizer.parts(from: "Beginning \(anomaly) ending.")
+            let words = parts.compactMap { part -> String? in
+                if case .word(let value) = part { return value }
+                return nil
+            }
+            XCTAssertEqual(words.first, "Beginning")
+            XCTAssertEqual(words.last, "ending")
+        }
     }
 
     func testTextNormalizerFoldsAccentedLatinLettersForEnglishG2P() {
@@ -98,6 +158,18 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
                 .punctuation("."),
             ]
         )
+    }
+
+    func testTextNormalizerTransliteratesCommonCyrillicLetters() {
+        XCTAssertEqual(
+            KokoroTextNormalizer.parts(from: "Привет"),
+            [.word("Privet")]
+        )
+    }
+
+    func testDecorativeOnlyCorpusIsExplicitlyNonLexical() {
+        let decorative = KokoroEdgeCaseCorpus.cases.first { $0.name == "decorative-only" }!
+        XCTAssertTrue(KokoroTextNormalizer.parts(from: decorative.text).isEmpty)
     }
 
     func testTextNormalizerExpandsEllipsisToSupportedPeriods() {
@@ -117,6 +189,16 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
                 return XCTFail("Expected unknown phoneme error, got \(error)")
             }
         }
+    }
+
+    func testAcousticVocabValidationUsesLoadedMapBeforeEncoding() {
+        let vocab = KokoroAneVocab(map: ["a": 1, " ": 2])
+        XCTAssertTrue(vocab.validates("a a"))
+        XCTAssertFalse(vocab.validates("a?"))
+        XCTAssertFalse(vocab.validates("!!!"))
+        XCTAssertFalse(vocab.validates(""))
+        XCTAssertTrue(vocab.contains("a"))
+        XCTAssertFalse(vocab.contains("?"))
     }
 
     func testG2PSkipsEmptyWhitespaceAndFormatArtifacts() {
@@ -388,11 +470,358 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
                     underlying: NSError(domain: "CoreML", code: 1))
             }
             return text.utf8.map { Float($0) }
-        })
+        }, classifyTextLocal: { _ in true })
 
         XCTAssertEqual(output, input.utf8.map { Float($0) })
         let calls = await probe.values()
         XCTAssertEqual(calls, [input, "First sentence! ", "Second sentence?"])
+    }
+
+    @MainActor
+    func testPersistentPostAlbertFailurePropagatesWithoutSubdivision() async {
+        let probe = SynthesisRecoveryProbe()
+        let events = RecoveryEventProbe()
+        let failure = KokoroAneError.predictionFailed(
+            stage: KokoroAneStage.postAlbert.rawValue,
+            underlying: NSError(domain: "CoreML", code: 99))
+        do {
+            _ = try await KokoroSynthesisRecovery.recover(
+                text: "alpha beta",
+                synthesize: { text in
+                    await probe.record(text)
+                    throw failure
+                },
+                classifyTextLocal: { _ in false },
+                onRecovery: { event in events.record(event) }
+            )
+            XCTFail("Expected systemic postAlbert failure")
+        } catch let error as KokoroAneError {
+            guard case .predictionFailed(let stage, _) = error else {
+                return XCTFail("Wrong error: \(error)")
+            }
+            XCTAssertEqual(stage, KokoroAneStage.postAlbert.rawValue)
+            let calls = await probe.values()
+            XCTAssertEqual(calls, ["alpha beta"])
+            XCTAssertFalse(events.values().contains { $0.category == .subdivision })
+            XCTAssertFalse(events.values().contains { $0.category == .skippedText })
+        } catch {
+            XCTFail("Wrong error: \(error)")
+        }
+    }
+
+    @MainActor
+    func testSystemicPostAlbertFailureNeverSubdividesAtDepthOrAfterBudget() async {
+        for (depth, budget) in [(8, KokoroRecoveryBudget()), (0, KokoroRecoveryBudget())] {
+            if depth == 0 {
+                while budget.consume() {}
+            }
+            let probe = SynthesisRecoveryProbe()
+            let events = RecoveryEventProbe()
+            let failure = KokoroAneError.predictionFailed(
+                stage: KokoroAneStage.postAlbert.rawValue,
+                underlying: NSError(domain: "CoreML", code: 100 + depth))
+            do {
+                _ = try await KokoroSynthesisRecovery.recover(
+                    text: "alpha beta",
+                    synthesize: { text in
+                        await probe.record(text)
+                        throw failure
+                    },
+                    depth: depth,
+                    budget: budget,
+                    classifyTextLocal: { _ in false },
+                    onRecovery: { event in events.record(event) }
+                )
+                XCTFail("Expected systemic postAlbert failure")
+            } catch {
+                let calls = await probe.values()
+                XCTAssertEqual(calls, ["alpha beta"])
+                XCTAssertTrue(events.values().isEmpty)
+            }
+        }
+    }
+
+    @MainActor
+    func testG2PHealthCheckDoesNotReusePositiveEvidenceAfterRuntimeFailure() async throws {
+        let probe = SequencedHealthProbe(outcomes: [
+            .success(["AH"]),
+            .success(["AH"]),
+        ])
+        let model = G2PModel(modelsDirectory: URL(fileURLWithPath: "/unused"), healthProbe: {
+            try probe.next()
+        })
+
+        let initialHealth = try await model.healthCheck()
+        XCTAssertTrue(initialHealth)
+        await model.invalidateHealthCheck()
+        let revalidatedHealth = try await model.healthCheck(afterRuntimeFailure: true)
+        XCTAssertTrue(revalidatedHealth)
+        XCTAssertEqual(probe.count(), 2)
+    }
+
+    @MainActor
+    func testG2PHealthCheckPropagatesEncoderAndDecoderFailures() async {
+        for failure in [G2PModel.G2PModelError.encoderPredictionFailed,
+                        G2PModel.G2PModelError.decoderPredictionFailed] {
+            let model = G2PModel(modelsDirectory: URL(fileURLWithPath: "/unused"), healthProbe: {
+                throw failure
+            })
+            do {
+                _ = try await model.healthCheck(afterRuntimeFailure: true)
+                XCTFail("Expected runtime failure to propagate")
+            } catch let error as G2PModel.G2PModelError {
+                XCTAssertEqual(error.localizedDescription, failure.localizedDescription)
+            } catch {
+                XCTFail("Wrong error: \(error)")
+            }
+        }
+    }
+
+    @MainActor
+    func testG2PHealthCheckHonorsCancellationBeforeProbe() async {
+        let probe = SequencedHealthProbe(outcomes: [.success(["AH"])])
+        let model = G2PModel(modelsDirectory: URL(fileURLWithPath: "/unused"), healthProbe: {
+            try probe.next()
+        })
+        let task = Task {
+            try await model.healthCheck(afterRuntimeFailure: true)
+        }
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
+        XCTAssertEqual(probe.count(), 0)
+    }
+
+    @MainActor
+    func testCancelledG2PHealthProbeDoesNotContaminateNextValidation() async throws {
+        let probe = SequencedHealthProbe(outcomes: [
+            .failure(CancellationError()),
+            .success(["AH"]),
+        ])
+        let model = G2PModel(modelsDirectory: URL(fileURLWithPath: "/unused"), healthProbe: {
+            try probe.next()
+        })
+
+        do {
+            _ = try await model.healthCheck(afterRuntimeFailure: true)
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {
+        }
+        let recovered = try await model.healthCheck(afterRuntimeFailure: true)
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(probe.count(), 2)
+    }
+
+    @MainActor
+    func testPreviouslyUnhealthyG2PRuntimeCanRecoverAfterHealthReset() async throws {
+        let probe = SequencedHealthProbe(outcomes: [
+            .failure(G2PModel.G2PModelError.encoderPredictionFailed),
+            .success(["AH"]),
+        ])
+        let model = G2PModel(modelsDirectory: URL(fileURLWithPath: "/unused"), healthProbe: {
+            try probe.next()
+        })
+
+        do {
+            _ = try await model.healthCheck(afterRuntimeFailure: true)
+            XCTFail("Expected initial runtime failure")
+        } catch is G2PModel.G2PModelError {
+        }
+        await model.resetHealthState()
+        let recovered = try await model.healthCheck(afterRuntimeFailure: true)
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(probe.count(), 2)
+    }
+
+    @MainActor
+    func testUnsupportedAndEmptyG2PResultsDoNotInvokeHealthProbe() async throws {
+        let probe = SequencedHealthProbe(outcomes: [.success(["AH"])])
+        let model = G2PModel(
+            modelsDirectory: URL(fileURLWithPath: "/unused"),
+            healthProbe: { try probe.next() },
+            phonemizeProbe: { word in word == "unsupported" ? nil : [] }
+        )
+
+        let unsupported = try await model.phonemize(word: "unsupported")
+        XCTAssertNil(unsupported)
+        let empty = try await model.phonemize(word: "empty")
+        XCTAssertEqual(empty ?? ["unexpected"], [])
+        XCTAssertEqual(probe.count(), 0)
+    }
+
+    func testInvalidAcousticVocabularyResultIsRejectedWithoutRuntimeProbe() {
+        let vocab = KokoroAneVocab(map: ["a": 1])
+        XCTAssertFalse(KokoroG2POutput.validatedSequence(["?"], against: vocab) != nil)
+        XCTAssertThrowsError(try vocab.encode("?"))
+    }
+
+    @MainActor
+    func testAcousticHealthProbeRevalidatesAfterPreviouslyHealthyFailure() async throws {
+        let probe = SequencedAudioHealthProbe(outcomes: [
+            .success([0.1]),
+            .failure(NSError(domain: "CoreML", code: 99)),
+        ])
+        let engine = KokoroTTSEngine(
+            baseURL: URL(fileURLWithPath: "/unused"),
+            cacheDirectory: URL(fileURLWithPath: "/unused"),
+            acousticHealthProbe: { text, voice, speed in
+                try await probe.next(text: text, voice: voice, speed: speed)
+            }
+        )
+        let failure = KokoroAneError.predictionFailed(
+            stage: KokoroAneStage.postAlbert.rawValue,
+            underlying: NSError(domain: "CoreML", code: 1))
+
+        let firstClassification = try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1)
+        XCTAssertTrue(firstClassification)
+        let secondClassification = try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1)
+        XCTAssertFalse(secondClassification)
+        let probeCount = await probe.count()
+        XCTAssertEqual(probeCount, 2)
+    }
+
+    @MainActor
+    func testAcousticHealthEvidenceIsIsolatedByVoiceAndSpeed() async throws {
+        let probe = SequencedAudioHealthProbe(outcomes: [
+            .failure(NSError(domain: "CoreML", code: 10)),
+            .success([0.1]),
+            .success([0.1]),
+        ])
+        let engine = KokoroTTSEngine(
+            baseURL: URL(fileURLWithPath: "/unused"),
+            cacheDirectory: URL(fileURLWithPath: "/unused"),
+            acousticHealthProbe: { text, voice, speed in
+                try await probe.next(text: text, voice: voice, speed: speed)
+            }
+        )
+        let failure = KokoroAneError.predictionFailed(
+            stage: KokoroAneStage.postAlbert.rawValue,
+            underlying: NSError(domain: "CoreML", code: 11))
+
+        let firstClassification = try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1)
+        let repeatedClassification = try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1)
+        let otherVoiceClassification = try await engine.isTextLocalAcousticFailure(failure, voice: "bf", speed: 1)
+        let otherSpeedClassification = try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1.25)
+        XCTAssertFalse(firstClassification)
+        XCTAssertFalse(repeatedClassification)
+        XCTAssertTrue(otherVoiceClassification)
+        XCTAssertTrue(otherSpeedClassification)
+        let configurations = await probe.configurations()
+        XCTAssertEqual(configurations.count, 3)
+        XCTAssertEqual(configurations[0].voice, "af")
+        XCTAssertEqual(configurations[0].speed, 1)
+        XCTAssertEqual(configurations[1].voice, "bf")
+        XCTAssertEqual(configurations[1].speed, 1)
+        XCTAssertEqual(configurations[2].voice, "af")
+        XCTAssertEqual(configurations[2].speed, 1.25)
+    }
+
+    @MainActor
+    func testAcousticHealthEvidenceResetsForAHealthyRuntime() async throws {
+        let probe = SequencedAudioHealthProbe(outcomes: [
+            .failure(NSError(domain: "CoreML", code: 12)),
+            .success([0.1]),
+        ])
+        let engine = KokoroTTSEngine(
+            baseURL: URL(fileURLWithPath: "/unused"),
+            cacheDirectory: URL(fileURLWithPath: "/unused"),
+            acousticHealthProbe: { text, voice, speed in
+                try await probe.next(text: text, voice: voice, speed: speed)
+            }
+        )
+        let failure = KokoroAneError.predictionFailed(
+            stage: KokoroAneStage.postAlbert.rawValue,
+            underlying: NSError(domain: "CoreML", code: 13))
+
+        let initialClassification = try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1)
+        XCTAssertFalse(initialClassification)
+        await engine.resetAcousticHealthEvidence()
+        let recoveredClassification = try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1)
+        XCTAssertTrue(recoveredClassification)
+        let probeCount = await probe.count()
+        XCTAssertEqual(probeCount, 2)
+    }
+
+    @MainActor
+    func testCancelledAcousticHealthProbeDoesNotContaminateNextValidation() async throws {
+        let probe = SequencedAudioHealthProbe(outcomes: [.success([0.1])])
+        let engine = KokoroTTSEngine(
+            baseURL: URL(fileURLWithPath: "/unused"),
+            cacheDirectory: URL(fileURLWithPath: "/unused"),
+            acousticHealthProbe: { text, voice, speed in
+                try await Task.sleep(nanoseconds: 50_000_000)
+                try Task.checkCancellation()
+                return try await probe.next(text: text, voice: voice, speed: speed)
+            }
+        )
+        let failure = KokoroAneError.predictionFailed(
+            stage: KokoroAneStage.postAlbert.rawValue,
+            underlying: NSError(domain: "CoreML", code: 14))
+        let task = Task {
+            try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1)
+        }
+        try await Task.sleep(nanoseconds: 5_000_000)
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {
+        }
+        let recovered = try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1)
+        XCTAssertTrue(recovered)
+        let probeCount = await probe.count()
+        XCTAssertEqual(probeCount, 1)
+    }
+
+    @MainActor
+    func testInputSpecificPostAlbertFailureAfterBudgetExhaustionPreservesOrder() async throws {
+        let budget = KokoroRecoveryBudget()
+        while budget.consume() {}
+        let input = "alpha broken omega"
+        let output = try await KokoroSynthesisRecovery.recover(
+            text: input,
+            synthesize: { text in
+                if text.contains("broken") {
+                    throw KokoroAneError.predictionFailed(
+                        stage: KokoroAneStage.postAlbert.rawValue,
+                        underlying: NSError(domain: "CoreML", code: 1))
+                }
+                return text.utf8.map(Float.init)
+            },
+            budget: budget,
+            classifyTextLocal: { _ in true }
+        )
+        XCTAssertEqual(
+            String(decoding: output.map { UInt8($0) }, as: UTF8.self),
+            "alpha omega"
+        )
+    }
+
+    @MainActor
+    func testInputSpecificPostAlbertFailureAtDepthLimitIsIsolated() async throws {
+        let input = "alpha broken omega"
+        let output = try await KokoroSynthesisRecovery.recover(
+            text: input,
+            synthesize: { text in
+                if text.contains("broken") {
+                    throw KokoroAneError.predictionFailed(
+                        stage: KokoroAneStage.postAlbert.rawValue,
+                        underlying: NSError(domain: "CoreML", code: 1))
+                }
+                return text.utf8.map(Float.init)
+            },
+            depth: 8,
+            classifyTextLocal: { _ in true }
+        )
+        XCTAssertEqual(
+            String(decoding: output.map { UInt8($0) }, as: UTF8.self),
+            "alpha omega"
+        )
     }
 
     @MainActor
@@ -414,27 +843,100 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
     }
 
     @MainActor
-    func testRecoveryPropagatesUnrelatedAndIrrecoverableErrors() async {
+    func testRecoverySkipsSingleTextLocalFragmentButPropagatesInfrastructureErrors() async {
         let unrelated = KokoroAneError.unknownPhoneme("?")
         do {
-            _ = try await KokoroSynthesisRecovery.recover(text: "one two", synthesize: { _ in throw unrelated })
-            XCTFail("Expected unrelated error")
-        } catch let error as KokoroAneError {
-            guard case .unknownPhoneme = error else { return XCTFail("Wrong error: \(error)") }
+            let skipped = try await KokoroSynthesisRecovery.recover(text: "one", synthesize: { _ in throw unrelated })
+            XCTAssertEqual(skipped, [])
         } catch {
-            XCTFail("Wrong error: \(error)")
+            XCTFail("Text-local recovery should return an explicit empty result: \(error)")
         }
 
+        let infrastructure = KokoroAneError.modelNotLoaded("test")
         do {
-            _ = try await KokoroSynthesisRecovery.recover(text: "singleword", synthesize: { _ in
-                throw KokoroAneError.phonemeSequenceTooLong(511)
-            })
-            XCTFail("Expected irrecoverable error")
+            _ = try await KokoroSynthesisRecovery.recover(text: "one", synthesize: { _ in throw infrastructure })
+            XCTFail("Expected infrastructure error")
         } catch let error as KokoroAneError {
-            guard case .phonemeSequenceTooLong = error else { return XCTFail("Wrong error: \(error)") }
+            guard case .modelNotLoaded = error else { return XCTFail("Wrong error: \(error)") }
         } catch {
             XCTFail("Wrong error: \(error)")
         }
+    }
+
+    func testLongUnbrokenWordsAreBoundedIntoGraphemeSafePassages() {
+        let input = String(repeating: "x", count: KokoroExperimentalTextSegmenter.maximumCharacters + 37)
+        let passages = KokoroExperimentalTextSegmenter.boundedPassages(from: input)
+        XCTAssertGreaterThan(passages.count, 1)
+        XCTAssertTrue(passages.allSatisfy { $0.text.count <= KokoroExperimentalTextSegmenter.maximumCharacters })
+        XCTAssertEqual(passages.map(\.text).joined(), input)
+    }
+
+    func testRecoveryEmitsStructuredEventsForSubdivisionAndSkippedText() async throws {
+        let events = RecoveryEventProbe()
+        let output = try await KokoroSynthesisRecovery.recover(
+            text: "good bad", synthesize: { text in
+                if text.contains("bad") { throw KokoroAneError.unknownPhoneme("?") }
+                return text.utf8.map(Float.init)
+            },
+            onRecovery: { event in events.record(event) }
+        )
+        XCTAssertEqual(output, "good ".utf8.map(Float.init))
+        let recorded = events.values()
+        XCTAssertTrue(recorded.contains { $0.category == .subdivision })
+        XCTAssertTrue(recorded.contains { $0.category == .skippedText })
+    }
+
+    func testRecoveryBoundsSingleUnbrokenTextLocalFailureWithoutThrowing() async throws {
+        let probe = SynthesisRecoveryProbe()
+        let input = String(repeating: "x", count: 40)
+        let output = try await KokoroSynthesisRecovery.recover(text: input, synthesize: { text in
+            await probe.record(text)
+            throw KokoroAneError.phonemeSequenceTooLong(text.count)
+        })
+
+        XCTAssertTrue(output.isEmpty)
+        let calls = await probe.values()
+        XCTAssertTrue(calls.contains { $0.count < input.count })
+        XCTAssertTrue(calls.allSatisfy { $0.count <= input.count })
+    }
+
+    @MainActor
+    func testRecoveryPreservesValidAudioBeforeAndAfterTextLocalFailure() async throws {
+        let probe = SynthesisRecoveryProbe()
+        let output = try await KokoroSynthesisRecovery.recover(text: "alpha broken gamma", synthesize: { text in
+            await probe.record(text)
+            if text.contains("broken") { throw KokoroAneError.unknownPhoneme("?") }
+            return text.utf8.map { Float($0) }
+        })
+
+        XCTAssertEqual(output, "alpha ".utf8.map { Float($0) } + "gamma".utf8.map { Float($0) })
+        let calls = await probe.values()
+        XCTAssertTrue(calls.contains("alpha "))
+        XCTAssertTrue(calls.contains("gamma"))
+    }
+
+    @MainActor
+    func testRecoveryBudgetExhaustionStillSynthesizesReadableTrailingText() async throws {
+        let events = RecoveryEventProbe()
+        let probe = SynthesisRecoveryProbe()
+        let input = "alpha " + String(repeating: "broken ", count: 280) + "omega"
+        let output = try await KokoroSynthesisRecovery.recover(
+            text: input,
+            synthesize: { text in
+                await probe.record(text)
+                if text.contains("broken") { throw KokoroAneError.unknownPhoneme("?") }
+                return text.utf8.map(Float.init)
+            },
+            onRecovery: { event in events.record(event) }
+        )
+        let rendered = String(decoding: output.map { UInt8($0) }, as: UTF8.self)
+        XCTAssertTrue(rendered.contains("alpha"))
+        XCTAssertTrue(rendered.contains("omega"))
+        let recorded = events.values()
+        XCTAssertTrue(recorded.contains { $0.category == .budgetExhausted })
+        let calls = await probe.values()
+        XCTAssertGreaterThan(calls.count, 256)
+        XCTAssertLessThan(calls.count, 1_024)
     }
 
     @MainActor
@@ -492,18 +994,53 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testRecoveryPropagatesCancellationFromDegradedChildSynthesis() async {
+        let budget = KokoroRecoveryBudget()
+        for _ in 0..<256 { XCTAssertTrue(budget.consume()) }
+        let task = Task {
+            try await KokoroSynthesisRecovery.recover(
+                text: "one two",
+                synthesize: { text in
+                    if text == "one two" {
+                        throw KokoroAneError.acousticFramesExceedCap(have: 2_001, cap: 2_000)
+                    }
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return text.utf8.map(Float.init)
+                },
+                budget: budget
+            )
+        }
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation from degraded child synthesis")
+        } catch is CancellationError {
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
+    }
+
     func testCompletedPlaybackCanReplayFromFirstSegment() {
         XCTAssertTrue(KokoroPlaybackRun.needsReplay(
-            isPlaying: false, nextSegmentIndex: 7, segmentCount: 7, bufferedSeconds: 0
+            isPlaying: false, nextSegmentIndex: 7, segmentCount: 7, outstandingPlaybackBuffers: 0
         ))
         XCTAssertFalse(KokoroPlaybackRun.needsReplay(
-            isPlaying: false, nextSegmentIndex: 3, segmentCount: 7, bufferedSeconds: 0
+            isPlaying: false, nextSegmentIndex: 3, segmentCount: 7, outstandingPlaybackBuffers: 0
         ))
         XCTAssertFalse(KokoroPlaybackRun.needsReplay(
-            isPlaying: true, nextSegmentIndex: 7, segmentCount: 7, bufferedSeconds: 0
+            isPlaying: true, nextSegmentIndex: 7, segmentCount: 7, outstandingPlaybackBuffers: 0
         ))
         XCTAssertFalse(KokoroPlaybackRun.needsReplay(
-            isPlaying: false, nextSegmentIndex: 7, segmentCount: 7, bufferedSeconds: 1
+            isPlaying: false, nextSegmentIndex: 7, segmentCount: 7, outstandingPlaybackBuffers: 1
+        ))
+    }
+
+    func testShortOutstandingBuffersNeverTriggerReplay() {
+        XCTAssertFalse(KokoroPlaybackRun.needsReplay(
+            isPlaying: false, nextSegmentIndex: 7, segmentCount: 7, outstandingPlaybackBuffers: 1
+        ))
+        XCTAssertFalse(KokoroPlaybackRun.needsReplay(
+            isPlaying: false, nextSegmentIndex: 7, segmentCount: 7, outstandingPlaybackBuffers: 3
         ))
     }
 
@@ -594,19 +1131,23 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
     func testCompletionWaitsForBothSourceExhaustionAndAudioDrain() {
         XCTAssertFalse(KokoroPlaybackCompletion.shouldComplete(
             sourceExhausted: false, nextSegmentIndex: 1, segmentCount: 1,
-            bufferedSeconds: 0, alreadyCompleted: false
+            bufferedSeconds: 0, outstandingPlaybackBuffers: 0, alreadyCompleted: false
         ))
         XCTAssertFalse(KokoroPlaybackCompletion.shouldComplete(
             sourceExhausted: true, nextSegmentIndex: 1, segmentCount: 1,
-            bufferedSeconds: 1, alreadyCompleted: false
+            bufferedSeconds: 1, outstandingPlaybackBuffers: 1, alreadyCompleted: false
         ))
         XCTAssertTrue(KokoroPlaybackCompletion.shouldComplete(
             sourceExhausted: true, nextSegmentIndex: 1, segmentCount: 1,
-            bufferedSeconds: 0, alreadyCompleted: false
+            bufferedSeconds: 0, outstandingPlaybackBuffers: 0, alreadyCompleted: false
         ))
         XCTAssertFalse(KokoroPlaybackCompletion.shouldComplete(
             sourceExhausted: true, nextSegmentIndex: 1, segmentCount: 1,
-            bufferedSeconds: 0, alreadyCompleted: true
+            bufferedSeconds: 0, outstandingPlaybackBuffers: 0, alreadyCompleted: true
+        ))
+        XCTAssertFalse(KokoroPlaybackCompletion.shouldComplete(
+            sourceExhausted: true, nextSegmentIndex: 1, segmentCount: 1,
+            bufferedSeconds: 0, outstandingPlaybackBuffers: 1, alreadyCompleted: false
         ))
     }
 
@@ -873,6 +1414,21 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
     }
 }
 
+private final class RecoveryEventProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recordedEvents: [KokoroRecoveryEvent] = []
+
+    func record(_ event: KokoroRecoveryEvent) {
+        lock.lock(); defer { lock.unlock() }
+        recordedEvents.append(event)
+    }
+
+    func values() -> [KokoroRecoveryEvent] {
+        lock.lock(); defer { lock.unlock() }
+        return recordedEvents
+    }
+}
+
 private actor SynthesisRecoveryProbe {
     private var recordedValues: [String] = []
 
@@ -882,6 +1438,55 @@ private actor SynthesisRecoveryProbe {
 
     func values() -> [String] {
         recordedValues
+    }
+}
+
+private final class SequencedHealthProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var outcomes: [Result<[String]?, Error>]
+    private(set) var invocationCount = 0
+
+    init(outcomes: [Result<[String]?, Error>]) {
+        self.outcomes = outcomes
+    }
+
+    func next() throws -> [String]? {
+        lock.lock(); defer { lock.unlock() }
+        invocationCount += 1
+        guard !outcomes.isEmpty else { return ["AH"] }
+        return try outcomes.removeFirst().get()
+    }
+
+    func count() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return invocationCount
+    }
+}
+
+private actor SequencedAudioHealthProbe {
+    private var outcomes: [Result<[Float], Error>]
+    private var invocationCount = 0
+    private var recordedConfigurations: [(text: String, voice: String, speed: Float)] = []
+
+    init(outcomes: [Result<[Float], Error>]) {
+        self.outcomes = outcomes
+    }
+
+    func next() throws -> [Float] {
+        try next(text: "the", voice: "", speed: 0)
+    }
+
+    func next(text: String, voice: String, speed: Float) throws -> [Float] {
+        invocationCount += 1
+        recordedConfigurations.append((text, voice, speed))
+        guard !outcomes.isEmpty else { return [0.1] }
+        return try outcomes.removeFirst().get()
+    }
+
+    func count() -> Int { invocationCount }
+
+    func configurations() -> [(text: String, voice: String, speed: Float)] {
+        recordedConfigurations
     }
 }
 
