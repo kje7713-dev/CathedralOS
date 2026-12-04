@@ -682,7 +682,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
             // index, so later passages continue and completion accounting stays
             // ordered without pretending that audio was scheduled.
             if let passage {
-                recordDiagnostic("non-spoken passage completed; locator=\(passage.locator?.href ?? "none")")
+                recordDiagnostic("non-spoken passage completed; locator=\(String(describing: passage.locator?.href))")
             } else {
                 recordDiagnostic("non-spoken passage completed")
             }
