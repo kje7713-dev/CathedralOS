@@ -620,7 +620,12 @@ enum KokoroSynthesisRecovery {
             if depth >= 8 {
                 if isTextLocal(error) {
                     onRecovery?(KokoroRecoveryEvent(category: .budgetExhausted, textLength: text.count, depth: depth))
-                    return []
+                    return try await recoverAfterBudget(
+                        text: text,
+                        synthesize: synthesize,
+                        depth: depth,
+                        onRecovery: onRecovery
+                    )
                 }
                 throw error
             }
