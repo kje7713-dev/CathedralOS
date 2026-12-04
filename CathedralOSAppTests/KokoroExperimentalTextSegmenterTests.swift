@@ -560,6 +560,44 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
     }
 
     @MainActor
+    func testG2PHealthCheckPropagatesEncoderAndDecoderFailures() async {
+        for failure in [G2PModel.G2PModelError.encoderPredictionFailed,
+                        G2PModel.G2PModelError.decoderPredictionFailed] {
+            let model = G2PModel(modelsDirectory: URL(fileURLWithPath: "/unused"), healthProbe: {
+                throw failure
+            })
+            do {
+                _ = try await model.healthCheck(afterRuntimeFailure: true)
+                XCTFail("Expected runtime failure to propagate")
+            } catch let error as G2PModel.G2PModelError {
+                XCTAssertEqual(error.localizedDescription, failure.localizedDescription)
+            } catch {
+                XCTFail("Wrong error: \(error)")
+            }
+        }
+    }
+
+    @MainActor
+    func testG2PHealthCheckHonorsCancellationBeforeProbe() async {
+        let probe = SequencedHealthProbe(outcomes: [.success(["AH"])])
+        let model = G2PModel(modelsDirectory: URL(fileURLWithPath: "/unused"), healthProbe: {
+            try probe.next()
+        })
+        let task = Task {
+            try await model.healthCheck(afterRuntimeFailure: true)
+        }
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
+        XCTAssertEqual(probe.count(), 0)
+    }
+
+    @MainActor
     func testAcousticHealthProbeRevalidatesAfterPreviouslyHealthyFailure() async throws {
         let probe = SequencedAudioHealthProbe(outcomes: [
             .success([0.1]),
