@@ -510,6 +510,79 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
     }
 
     @MainActor
+    func testSystemicPostAlbertFailureNeverSubdividesAtDepthOrAfterBudget() async {
+        for (depth, budget) in [(8, KokoroRecoveryBudget()), (0, KokoroRecoveryBudget())] {
+            if depth == 0 {
+                while budget.consume() {}
+            }
+            let probe = SynthesisRecoveryProbe()
+            let events = RecoveryEventProbe()
+            let failure = KokoroAneError.predictionFailed(
+                stage: KokoroAneStage.postAlbert.rawValue,
+                underlying: NSError(domain: "CoreML", code: 100 + depth))
+            do {
+                _ = try await KokoroSynthesisRecovery.recover(
+                    text: "alpha beta",
+                    synthesize: { text in
+                        await probe.record(text)
+                        throw failure
+                    },
+                    depth: depth,
+                    budget: budget,
+                    classifyTextLocal: { _ in false },
+                    onRecovery: { event in events.record(event) }
+                )
+                XCTFail("Expected systemic postAlbert failure")
+            } catch {
+                let calls = await probe.values()
+                XCTAssertEqual(calls, ["alpha beta"])
+                XCTAssertTrue(events.values().isEmpty)
+            }
+        }
+    }
+
+    @MainActor
+    func testG2PHealthCheckDoesNotReusePositiveEvidenceAfterRuntimeFailure() async throws {
+        let probe = SequencedHealthProbe(outcomes: [
+            .success(["AH"]),
+            .success(["AH"]),
+        ])
+        let model = G2PModel(modelsDirectory: URL(fileURLWithPath: "/unused"), healthProbe: {
+            try probe.next()
+        })
+
+        let initialHealth = try await model.healthCheck()
+        XCTAssertTrue(initialHealth)
+        await model.invalidateHealthCheck()
+        let revalidatedHealth = try await model.healthCheck(afterRuntimeFailure: true)
+        XCTAssertTrue(revalidatedHealth)
+        XCTAssertEqual(probe.count(), 2)
+    }
+
+    @MainActor
+    func testAcousticHealthProbeRevalidatesAfterPreviouslyHealthyFailure() async throws {
+        let probe = SequencedAudioHealthProbe(outcomes: [
+            .success([0.1]),
+            .failure(NSError(domain: "CoreML", code: 99)),
+        ])
+        let engine = KokoroTTSEngine(
+            baseURL: URL(fileURLWithPath: "/unused"),
+            cacheDirectory: URL(fileURLWithPath: "/unused"),
+            acousticHealthProbe: { _, _, _ in try await probe.next() }
+        )
+        let failure = KokoroAneError.predictionFailed(
+            stage: KokoroAneStage.postAlbert.rawValue,
+            underlying: NSError(domain: "CoreML", code: 1))
+
+        let firstClassification = try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1)
+        XCTAssertTrue(firstClassification)
+        let secondClassification = try await engine.isTextLocalAcousticFailure(failure, voice: "af", speed: 1)
+        XCTAssertFalse(secondClassification)
+        let probeCount = await probe.count()
+        XCTAssertEqual(probeCount, 2)
+    }
+
+    @MainActor
     func testInputSpecificPostAlbertFailureAfterBudgetExhaustionPreservesOrder() async throws {
         let budget = KokoroRecoveryBudget()
         while budget.consume() {}
@@ -1170,6 +1243,45 @@ private actor SynthesisRecoveryProbe {
     func values() -> [String] {
         recordedValues
     }
+}
+
+private final class SequencedHealthProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var outcomes: [Result<[String]?, Error>]
+    private(set) var invocationCount = 0
+
+    init(outcomes: [Result<[String]?, Error>]) {
+        self.outcomes = outcomes
+    }
+
+    func next() throws -> [String]? {
+        lock.lock(); defer { lock.unlock() }
+        invocationCount += 1
+        guard !outcomes.isEmpty else { return ["AH"] }
+        return try outcomes.removeFirst().get()
+    }
+
+    func count() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return invocationCount
+    }
+}
+
+private actor SequencedAudioHealthProbe {
+    private var outcomes: [Result<[Float], Error>]
+    private var invocationCount = 0
+
+    init(outcomes: [Result<[Float], Error>]) {
+        self.outcomes = outcomes
+    }
+
+    func next() throws -> [Float] {
+        invocationCount += 1
+        guard !outcomes.isEmpty else { return [0.1] }
+        return try outcomes.removeFirst().get()
+    }
+
+    func count() -> Int { invocationCount }
 }
 
 private actor DelayedContentIterator: ContentIterator {

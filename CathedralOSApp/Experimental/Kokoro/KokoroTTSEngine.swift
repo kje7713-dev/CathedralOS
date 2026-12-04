@@ -68,12 +68,19 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
     private let store: KokoroAneModelStore
     private let g2p: G2PModel
     private let lexicon: KokoroUSLexicon
+    private let acousticHealthProbe: (@Sendable (String, String, Float) async throws -> [Float])?
     private var didWarmUp = false
     private var lastAcousticFailureRevalidation: (date: Date, healthy: Bool)?
 
-    init(baseURL: URL, cacheDirectory: URL, computeMode: ComputeMode = .deviceOptimized) {
+    init(
+        baseURL: URL,
+        cacheDirectory: URL,
+        computeMode: ComputeMode = .deviceOptimized,
+        acousticHealthProbe: (@Sendable (String, String, Float) async throws -> [Float])? = nil
+    ) {
         self.baseURL = baseURL
         self.cacheDirectory = cacheDirectory
+        self.acousticHealthProbe = acousticHealthProbe
         // Flat asset directory the provisioned snapshot unpacks into.
         let modelsDir = cacheDirectory
             .appendingPathComponent("Models")
@@ -151,7 +158,7 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
     /// A postAlbert prediction failure is text-local only when a bounded,
     /// known-good probe still synthesizes. Coalesce repeated failures, but
     /// never let a prior success classify a newly broken runtime forever.
-    private func isTextLocalAcousticFailure(
+    func isTextLocalAcousticFailure(
         _ error: KokoroAneError,
         voice: String,
         speed: Float
@@ -159,19 +166,25 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
         guard case .predictionFailed(let stage, _) = error,
               stage == KokoroAneStage.postAlbert.rawValue else { return false }
         if let lastAcousticFailureRevalidation,
+           !lastAcousticFailureRevalidation.healthy,
            Date().timeIntervalSince(lastAcousticFailureRevalidation.date) < 2 {
             return lastAcousticFailureRevalidation.healthy
         }
         // A new runtime failure invalidates the previous positive probe. The
         // short revalidation window above coalesces repeated failures.
         do {
-            let probe = try await synthesizeSingle(
-                text: "the",
-                voice: voice,
-                speed: speed,
-                onRecovery: nil,
-                budget: KokoroRecoveryBudget()
-            )
+            let probe: [Float]
+            if let acousticHealthProbe {
+                probe = try await acousticHealthProbe("the", voice, speed)
+            } else {
+                probe = try await synthesizeSingle(
+                    text: "the",
+                    voice: voice,
+                    speed: speed,
+                    onRecovery: nil,
+                    budget: KokoroRecoveryBudget()
+                )
+            }
             let healthy = !probe.isEmpty
             lastAcousticFailureRevalidation = (Date(), healthy)
             return healthy
@@ -660,29 +673,29 @@ enum KokoroSynthesisRecovery {
             }
             let textLocal = try await isTextLocal(error, classifier: classifyTextLocal)
 
+            // A classifier-negative postAlbert failure is confirmed systemic.
+            // Propagate it before any depth handling or subdivision so a
+            // broken runtime is never retried against child inputs or
+            // converted into a text omission.
+            guard textLocal else { throw error }
+
             if depth >= 8 {
-                if textLocal {
-                    onRecovery?(KokoroRecoveryEvent(category: .budgetExhausted, textLength: text.count, depth: depth))
-                    return try await recoverAfterBudget(
-                        text: text,
-                        synthesize: synthesize,
-                        depth: depth,
-                        classifyTextLocal: classifyTextLocal,
-                        onRecovery: onRecovery
-                    )
-                }
-                throw error
+                onRecovery?(KokoroRecoveryEvent(category: .budgetExhausted, textLength: text.count, depth: depth))
+                return try await recoverAfterBudget(
+                    text: text,
+                    synthesize: synthesize,
+                    depth: depth,
+                    classifyTextLocal: classifyTextLocal,
+                    onRecovery: onRecovery
+                )
             }
 
             guard let parts = subdivisions(of: text), parts.count > 1 else {
                 // A single irrecoverable lexical fragment cannot block the
                 // surrounding passage. The caller records this as a bounded
                 // non-spoken fragment; infrastructure failures still throw.
-                if textLocal {
-                    onRecovery?(KokoroRecoveryEvent(category: .skippedText, textLength: text.count, depth: depth))
-                    return []
-                }
-                throw error
+                onRecovery?(KokoroRecoveryEvent(category: .skippedText, textLength: text.count, depth: depth))
+                return []
             }
 
             // The budget limits exceptional recovery work, not the ordinary

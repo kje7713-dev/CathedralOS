@@ -29,6 +29,7 @@ actor G2PModel {
     /// Flat directory holding the G2P vocab + encoder/decoder `.mlmodelc`
     /// (the same provisioned models directory the acoustic chain loads from).
     private let modelsDirectory: URL
+    private let healthProbe: (@Sendable () throws -> [String]?)?
 
     // Vocab tables (loaded once)
     private var graphemeToId: [Character: Int]?
@@ -43,8 +44,12 @@ actor G2PModel {
     private var encoder: MLModel?
     private var decoder: MLModel?
 
-    init(modelsDirectory: URL) {
+    init(
+        modelsDirectory: URL,
+        healthProbe: (@Sendable () throws -> [String]?)? = nil
+    ) {
         self.modelsDirectory = modelsDirectory
+        self.healthProbe = healthProbe
     }
 
     func phonemize(word: String) throws -> [String]? {
@@ -191,14 +196,16 @@ actor G2PModel {
         try Task.checkCancellation()
         if afterRuntimeFailure,
            let lastRuntimeFailureRevalidation,
+           !lastRuntimeFailureRevalidation.healthy,
            Date().timeIntervalSince(lastRuntimeFailureRevalidation.date) < 2 {
             return lastRuntimeFailureRevalidation.healthy
         }
-        if let lastHealthProbe, Date().timeIntervalSince(lastHealthProbe.date) < 30 {
+        if !afterRuntimeFailure,
+           let lastHealthProbe, Date().timeIntervalSince(lastHealthProbe.date) < 30 {
             return lastHealthProbe.healthy
         }
         do {
-            let output = try phonemize(word: "the")
+            let output = try healthProbe?() ?? phonemize(word: "the")
             let healthy = output?.isEmpty == false
             lastHealthProbe = (Date(), healthy)
             if afterRuntimeFailure { lastRuntimeFailureRevalidation = (Date(), healthy) }
