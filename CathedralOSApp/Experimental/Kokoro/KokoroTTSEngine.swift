@@ -214,14 +214,89 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
     }
 
     private func pronunciation(for word: String, vocab: KokoroAneVocab) async throws -> String? {
-        if let phs = try await g2p.phonemize(word: word),
-           let pronunciation = KokoroG2POutput.validatedSequence(phs, against: vocab) {
-            return pronunciation
+        try Task.checkCancellation()
+        let candidates = Array(Set([word, word.applyingTransform(.toLatin, reverse: false) ?? word]))
+        for candidate in candidates {
+            try Task.checkCancellation()
+            do {
+                if let phs = try await g2p.phonemize(word: candidate),
+                   let pronunciation = KokoroG2POutput.validatedSequence(phs, against: vocab) {
+                    return pronunciation
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as G2PModel.G2PModelError {
+                switch error {
+                case .encoderPredictionFailed, .decoderPredictionFailed:
+                    // These are bounded input/inference failures. Continue
+                    // through transliteration and spelling before declaring
+                    // this lexical unit irrecoverable.
+                    continue
+                case .vocabLoadFailed, .modelLoadFailed:
+                    // A missing/corrupt model is systemic, not text-local.
+                    throw error
+                }
+            }
         }
 
-        // Bounded spelling is a last resort for short identifiers and names.
-        // It uses only already-known single-letter lexicon entries and never
-        // recursively invokes G2P.
+        if let spelled = spellingPronunciation(for: word, vocab: vocab) {
+            return spelled
+        }
+
+        // Long identifiers are divided into bounded grapheme-safe chunks.
+        // Each chunk is strictly smaller and uses the same finite recovery
+        // hierarchy without recursively retrying an identical candidate.
+        guard word.count > 1, word.count > 16 else { return nil }
+        let characters = Array(word)
+        var recovered: [String] = []
+        for start in stride(from: 0, to: characters.count, by: 12) {
+            try Task.checkCancellation()
+            let end = min(start + 12, characters.count)
+            let chunk = String(characters[start..<end])
+            guard let pronunciation = try await pronunciation(for: chunk, vocab: vocab, allowSubdivision: false) else {
+                return nil
+            }
+            recovered.append(pronunciation)
+        }
+        return recovered.joined(separator: " ")
+    }
+
+    private func pronunciation(
+        for word: String,
+        vocab: KokoroAneVocab,
+        allowSubdivision: Bool
+    ) async throws -> String? {
+        let candidate = word.applyingTransform(.toLatin, reverse: false) ?? word
+        do {
+            if let phs = try await g2p.phonemize(word: candidate),
+               let pronunciation = KokoroG2POutput.validatedSequence(phs, against: vocab) {
+                return pronunciation
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as G2PModel.G2PModelError {
+            switch error {
+            case .encoderPredictionFailed, .decoderPredictionFailed:
+                break
+            case .vocabLoadFailed, .modelLoadFailed:
+                throw error
+            }
+        }
+        if let spelled = spellingPronunciation(for: word, vocab: vocab) { return spelled }
+        guard allowSubdivision, word.count > 1 else { return nil }
+        let characters = Array(word)
+        var result: [String] = []
+        for start in stride(from: 0, to: characters.count, by: 12) {
+            let end = min(start + 12, characters.count)
+            guard let part = try await pronunciation(
+                for: String(characters[start..<end]), vocab: vocab, allowSubdivision: false
+            ) else { return nil }
+            result.append(part)
+        }
+        return result.joined(separator: " ")
+    }
+
+    private func spellingPronunciation(for word: String, vocab: KokoroAneVocab) -> String? {
         guard word.count <= 16 else { return nil }
         let spelled = word.compactMap { character -> String? in
             guard let pronunciation = lexicon.pronunciation(for: String(character)),
@@ -365,11 +440,24 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
     }
 }
 
+enum KokoroRecoveryCategory: String, Sendable {
+    case subdivision
+    case skippedText
+    case budgetExhausted
+}
+
+struct KokoroRecoveryEvent: Sendable, Equatable {
+    let category: KokoroRecoveryCategory
+    let textLength: Int
+    let depth: Int
+}
+
 enum KokoroSynthesisRecovery {
     static func recover(
         text: String,
         synthesize: (String) async throws -> [Float],
-        depth: Int = 0
+        depth: Int = 0,
+        onRecovery: (@Sendable (KokoroRecoveryEvent) -> Void)? = nil
     ) async throws -> [Float] {
         try Task.checkCancellation()
         do {
@@ -377,7 +465,15 @@ enum KokoroSynthesisRecovery {
             try Task.checkCancellation()
             return samples
         } catch let error as KokoroAneError {
-            guard isRecoverable(error), depth < 8 else {
+            guard isRecoverable(error) else {
+                throw error
+            }
+
+            if depth >= 8 {
+                if isTextLocal(error) {
+                    onRecovery?(KokoroRecoveryEvent(category: .budgetExhausted, textLength: text.count, depth: depth))
+                    return []
+                }
                 throw error
             }
 
@@ -385,14 +481,21 @@ enum KokoroSynthesisRecovery {
                 // A single irrecoverable lexical fragment cannot block the
                 // surrounding passage. The caller records this as a bounded
                 // non-spoken fragment; infrastructure failures still throw.
-                if isTextLocal(error) { return [] }
+                if isTextLocal(error) {
+                    onRecovery?(KokoroRecoveryEvent(category: .skippedText, textLength: text.count, depth: depth))
+                    return []
+                }
                 throw error
             }
+
+            onRecovery?(KokoroRecoveryEvent(category: .subdivision, textLength: text.count, depth: depth))
 
             var samples: [Float] = []
             for part in parts {
                 try Task.checkCancellation()
-                let partSamples = try await recover(text: part, synthesize: synthesize, depth: depth + 1)
+                let partSamples = try await recover(
+                    text: part, synthesize: synthesize, depth: depth + 1, onRecovery: onRecovery
+                )
                 try Task.checkCancellation()
                 samples.append(contentsOf: partSamples)
             }
@@ -494,12 +597,54 @@ enum KokoroTextNormalizer {
                index + 1 < characters.count,
                characters[index + 1].isNumber {
                 var end = index + 1
-                while end < characters.count,
-                      characters[end].isNumber || characters[end] == "." {
-                    end += 1
+                var sawDecimal = false
+                while end < characters.count {
+                    if characters[end].isNumber { end += 1; continue }
+                    if characters[end] == "." && !sawDecimal,
+                       end + 1 < characters.count, characters[end + 1].isNumber {
+                        sawDecimal = true; end += 1; continue
+                    }
+                    break
                 }
-                result += String(characters[(index + 1)..<end])
-                result += " dollars "
+                let raw = String(characters[(index + 1)..<end])
+                result += KokoroNumberSpeech.currency(raw) ?? "\(raw) dollars "
+                index = end
+                continue
+            }
+            if character.isNumber {
+                var end = index
+                var sawDecimal = false
+                while end < characters.count {
+                    if characters[end].isNumber { end += 1; continue }
+                    if characters[end] == "." && !sawDecimal,
+                       end + 1 < characters.count, characters[end + 1].isNumber {
+                        sawDecimal = true; end += 1; continue
+                    }
+                    break
+                }
+                let raw = String(characters[index..<end])
+                if end < characters.count, characters[end] == "%",
+                   let spoken = KokoroNumberSpeech.number(raw) {
+                    result += " \(spoken) percent "
+                    index = end + 1
+                    continue
+                }
+                if end < characters.count, characters[end] == "°",
+                   let spoken = KokoroNumberSpeech.number(raw) {
+                    result += " \(spoken) degrees"
+                    index = end + 1
+                    if index < characters.count, characters[index] == "F" {
+                        result += " Fahrenheit"; index += 1
+                    }
+                    result += " "
+                    continue
+                }
+                if raw.contains("."), let spoken = KokoroNumberSpeech.number(raw) {
+                    result += " \(spoken) "
+                    index = end
+                    continue
+                }
+                result.append(contentsOf: raw)
                 index = end
                 continue
             }
@@ -519,6 +664,41 @@ enum KokoroTextNormalizer {
             index += 1
         }
         return result
+    }
+
+    private enum KokoroNumberSpeech {
+        private static let small = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+        private static let tens = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+
+        static func number(_ raw: String) -> String? {
+            let components = raw.split(separator: ".", omittingEmptySubsequences: false)
+            guard components.count <= 2, let integer = Int(components[0]), integer >= 0, integer <= 999_999_999 else { return nil }
+            var result = integerWords(integer)
+            if components.count == 2 {
+                guard !components[1].isEmpty, components[1].allSatisfy(\.isNumber) else { return nil }
+                result += " point " + components[1].map { small[Int(String($0))!] }.joined(separator: " ")
+            }
+            return result
+        }
+
+        static func currency(_ raw: String) -> String? {
+            let components = raw.split(separator: ".", omittingEmptySubsequences: false)
+            guard components.count <= 2, let dollars = Int(components[0]), dollars >= 0, dollars <= 999_999_999 else { return nil }
+            let cents = components.count == 2 ? Int(components[1].padding(toLength: 2, withPad: "0", startingAt: 0)) : 0
+            guard let cents else { return nil }
+            var result = "\(integerWords(dollars)) \(dollars == 1 ? "dollar" : "dollars")"
+            if cents > 0 { result += " and \(integerWords(cents)) \(cents == 1 ? "cent" : "cents")" }
+            return result + " "
+        }
+
+        private static func integerWords(_ value: Int) -> String {
+            if value < 20 { return small[value] }
+            if value < 100 { return tens[value / 10] + (value % 10 == 0 ? "" : "-\(small[value % 10])") }
+            if value < 1_000 { return "\(small[value / 100]) hundred" + (value % 100 == 0 ? "" : " \(integerWords(value % 100))") }
+            let unit = value >= 1_000_000 ? 1_000_000 : 1_000
+            let label = unit == 1_000_000 ? "million" : "thousand"
+            return "\(integerWords(value / unit)) \(label)" + (value % unit == 0 ? "" : " \(integerWords(value % unit))")
+        }
     }
 
     private static func partsInWhitespaceToken(_ token: Substring) -> [KokoroTextPart] {
@@ -607,26 +787,9 @@ enum KokoroTextNormalizer {
         case "þ", "Þ": return "th"
         case "ł", "Ł": return "l"
         case "đ", "Đ": return "d"
-        case "А": return "A"; case "В": return "B"; case "С": return "S"
-        case "Е": return "E"; case "Н": return "N"; case "О": return "O"
-        case "Р": return "R"; case "Т": return "T"; case "Х": return "H"
-        case "а": return "a"; case "в": return "v"; case "с": return "s"
-        case "е": return "e"; case "н": return "n"; case "о": return "o"
-        case "р": return "r"; case "т": return "t"; case "х": return "h"
-        case "Б": return "B"; case "Г": return "G"; case "Д": return "D"
-        case "З": return "Z"; case "И": return "I"; case "Л": return "L"
-        case "М": return "M"; case "П": return "P"; case "У": return "U"
-        case "Ф": return "F"; case "Ц": return "Ts"; case "Ч": return "Ch"
-        case "Ш": return "Sh"; case "Щ": return "Shch"; case "Ы": return "Y"
-        case "Ь", "Ъ": return ""; case "Ю": return "Yu"; case "Я": return "Ya"
-        case "б": return "b"; case "г": return "g"; case "д": return "d"
-        case "з": return "z"; case "и": return "i"; case "л": return "l"
-        case "м": return "m"; case "п": return "p"; case "у": return "u"
-        case "ф": return "f"; case "ц": return "ts"; case "ч": return "ch"
-        case "ш": return "sh"; case "щ": return "shch"; case "ы": return "y"
-        case "ь", "ъ": return ""; case "ю": return "yu"; case "я": return "ya"
         default:
-            return String(character).folding(
+            let transliterated = String(character).applyingTransform(.toLatin, reverse: false) ?? String(character)
+            return transliterated.folding(
                 options: [.diacriticInsensitive, .widthInsensitive],
                 locale: Locale(identifier: "en_US_POSIX")
             )

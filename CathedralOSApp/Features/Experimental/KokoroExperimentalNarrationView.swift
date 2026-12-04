@@ -645,7 +645,9 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
                 )
                 guard KokoroGenerationGate.accepts(id: id, currentID: generationID, isCancelled: Task.isCancelled) else { return }
                 let latency = Date().timeIntervalSince(started)
-                schedule(samples: samples, passage: segment)
+                guard schedule(samples: samples, passage: segment) else {
+                    throw KokoroAneError.audioConversionFailed("Could not schedule generated passage audio.")
+                }
                 nextSegmentIndex += 1
                 generatedPassages += 1
                 if firstAudioAt == nil { firstAudioAt = Date() }
@@ -675,21 +677,18 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         completePlaybackIfReady()
     }
 
-    private func schedule(samples: [Float], passage: KokoroExperimentalTextSegmenter.Passage?) {
+    @discardableResult
+    private func schedule(samples: [Float], passage: KokoroExperimentalTextSegmenter.Passage?) -> Bool {
         guard !samples.isEmpty else {
-            // Empty output is an explicit completed non-spoken passage, not a
-            // silent early return. Generation has already advanced the source
-            // index, so later passages continue and completion accounting stays
-            // ordered without pretending that audio was scheduled.
-            if let passage {
-                recordDiagnostic("non-spoken passage completed; locator=\(String(describing: passage.locator?.href))")
-            } else {
-                recordDiagnostic("non-spoken passage completed")
-            }
-            return
+            // Route non-spoken passages through the same ordered callback as
+            // spoken audio. This short silence cannot overtake earlier
+            // buffers, advances the locator exactly once, and keeps natural
+            // completion/checkpoint accounting intact.
+            recordDiagnostic("non-spoken passage scheduled as ordered silence")
+            return schedule(samples: Array(repeating: Float.zero, count: 240), passage: passage)
         }
         guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
-              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)) else { return }
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)) else { return false }
         buffer.frameLength = AVAudioFrameCount(samples.count)
         samples.withUnsafeBufferPointer { source in
             buffer.floatChannelData?.pointee.update(from: source.baseAddress!, count: samples.count)
@@ -717,6 +716,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
             }
         }
         if !playerNode.isPlaying { playerNode.play() }
+        return true
     }
 
     /// Completion is driven by both sides of the lazy pipeline. The source

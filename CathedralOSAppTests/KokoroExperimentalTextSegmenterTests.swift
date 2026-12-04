@@ -86,8 +86,8 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         XCTAssertEqual(
             KokoroTextNormalizer.parts(from: "Price $19.99 ~ 20% ★ ⚠️ [draft] {retry} foo/bar"),
             [
-                .word("Price"), .word("19"), .punctuation("."), .word("99"), .word("dollars"),
-                .word("20"), .word("percent"), .word("draft"), .word("retry"),
+                .word("Price"), .word("nineteen"), .word("dollars"), .word("and"), .word("ninety-nine"), .word("cents"),
+                .word("twenty"), .word("percent"), .word("draft"), .word("retry"),
                 .word("foo"), .punctuation(" "), .word("bar"),
             ]
         )
@@ -100,8 +100,8 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
                 .word("2"), .word("plus"), .word("2"), .word("equals"), .word("4"), .punctuation(";"),
                 .word("5"), .word("times"), .word("8"), .punctuation(";"),
                 .word("10"), .word("divided"), .word("by"), .word("2"), .punctuation(";"),
-                .word("plus"), .word("or"), .word("minus"), .word("0"), .punctuation("."), .word("5"), .word("mm"), .punctuation(";"),
-                .word("98"), .word("degrees"), .word("F"),
+                .word("plus"), .word("or"), .word("minus"), .word("zero"), .word("point"), .word("five"), .word("mm"), .punctuation(";"),
+                .word("ninety-eight"), .word("degrees"), .word("Fahrenheit"),
             ]
         )
     }
@@ -455,8 +455,12 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
     @MainActor
     func testRecoverySkipsSingleTextLocalFragmentButPropagatesInfrastructureErrors() async {
         let unrelated = KokoroAneError.unknownPhoneme("?")
-        let skipped = try? await KokoroSynthesisRecovery.recover(text: "one", synthesize: { _ in throw unrelated })
-        XCTAssertEqual(skipped ?? [], [])
+        do {
+            let skipped = try await KokoroSynthesisRecovery.recover(text: "one", synthesize: { _ in throw unrelated })
+            XCTAssertEqual(skipped, [])
+        } catch {
+            XCTFail("Text-local recovery should return an explicit empty result: \(error)")
+        }
 
         let infrastructure = KokoroAneError.modelNotLoaded("test")
         do {
@@ -467,6 +471,29 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         } catch {
             XCTFail("Wrong error: \(error)")
         }
+    }
+
+    func testLongUnbrokenWordsAreBoundedIntoGraphemeSafePassages() {
+        let input = String(repeating: "x", count: KokoroExperimentalTextSegmenter.maximumCharacters + 37)
+        let passages = KokoroExperimentalTextSegmenter.boundedPassages(from: input)
+        XCTAssertGreaterThan(passages.count, 1)
+        XCTAssertTrue(passages.allSatisfy { $0.text.count <= KokoroExperimentalTextSegmenter.maximumCharacters })
+        XCTAssertEqual(passages.map(\.text).joined(), input)
+    }
+
+    func testRecoveryEmitsStructuredEventsForSubdivisionAndSkippedText() async throws {
+        let events = RecoveryEventProbe()
+        let output = try await KokoroSynthesisRecovery.recover(
+            text: "good bad", synthesize: { text in
+                if text.contains("bad") { throw KokoroAneError.unknownPhoneme("?") }
+                return text.utf8.map(Float.init)
+            },
+            onRecovery: { event in events.record(event) }
+        )
+        XCTAssertEqual(output, "good ".utf8.map(Float.init))
+        let recorded = events.values()
+        XCTAssertTrue(recorded.contains { $0.category == .subdivision })
+        XCTAssertTrue(recorded.contains { $0.category == .skippedText })
     }
 
     @MainActor
@@ -917,6 +944,21 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
             wasPlayingBeforeBackground: false,
             systemRequestedResume: false
         ))
+    }
+}
+
+private final class RecoveryEventProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recordedEvents: [KokoroRecoveryEvent] = []
+
+    func record(_ event: KokoroRecoveryEvent) {
+        lock.lock(); defer { lock.unlock() }
+        recordedEvents.append(event)
+    }
+
+    func values() -> [KokoroRecoveryEvent] {
+        lock.lock(); defer { lock.unlock() }
+        return recordedEvents
     }
 }
 
