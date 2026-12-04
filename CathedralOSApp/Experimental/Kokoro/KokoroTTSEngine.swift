@@ -546,7 +546,10 @@ enum KokoroSynthesisRecovery {
             // recovery opportunity. Split by Character so we never cut a
             // grapheme cluster in half, and ensure both halves make progress.
             let characters = Array(text)
-            guard characters.count > 1 else { return nil }
+            // Short lexical units should reach the leaf recovery path so a
+            // real pronunciation failure is recorded as one fragment. Only
+            // subdivide genuinely long unbroken identifiers/names.
+            guard characters.count > 16 else { return nil }
             let midpoint = characters.count / 2
             let first = String(characters[..<midpoint])
             let second = String(characters[midpoint...])
