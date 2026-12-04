@@ -119,6 +119,18 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         )
     }
 
+    func testTextNormalizerTransliteratesCommonCyrillicLetters() {
+        XCTAssertEqual(
+            KokoroTextNormalizer.parts(from: "Привет"),
+            [.word("Privet")]
+        )
+    }
+
+    func testDecorativeOnlyCorpusIsExplicitlyNonLexical() {
+        let decorative = KokoroEdgeCaseCorpus.cases.first { $0.name == "decorative-only" }!
+        XCTAssertTrue(KokoroTextNormalizer.parts(from: decorative.text).isEmpty)
+    }
+
     func testTextNormalizerExpandsEllipsisToSupportedPeriods() {
         XCTAssertEqual(
             KokoroTextNormalizer.parts(from: "Wait… really?"),

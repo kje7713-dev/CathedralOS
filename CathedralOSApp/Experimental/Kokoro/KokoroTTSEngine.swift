@@ -121,6 +121,11 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
 
         let vocab = try await store.vocabulary()
         let phonemes = try await phonemize(text, vocab: vocab)
+        // Formatting-only and whitespace-only passages are valid source
+        // passages, but they are not acoustic input. Return an explicit empty
+        // result so the controller can advance the locator without invoking
+        // CoreML on BOS/EOS alone.
+        guard !phonemes.isEmpty else { return [] }
         let inputIds = try vocab.encode(phonemes)
 
         let pack = try await store.voicePack(voice)
@@ -602,6 +607,24 @@ enum KokoroTextNormalizer {
         case "þ", "Þ": return "th"
         case "ł", "Ł": return "l"
         case "đ", "Đ": return "d"
+        case "А": return "A"; case "В": return "B"; case "С": return "S"
+        case "Е": return "E"; case "Н": return "N"; case "О": return "O"
+        case "Р": return "R"; case "Т": return "T"; case "Х": return "H"
+        case "а": return "a"; case "в": return "v"; case "с": return "s"
+        case "е": return "e"; case "н": return "n"; case "о": return "o"
+        case "р": return "r"; case "т": return "t"; case "х": return "h"
+        case "Б": return "B"; case "Г": return "G"; case "Д": return "D"
+        case "З": return "Z"; case "И": return "I"; case "Л": return "L"
+        case "М": return "M"; case "П": return "P"; case "У": return "U"
+        case "Ф": return "F"; case "Ц": return "Ts"; case "Ч": return "Ch"
+        case "Ш": return "Sh"; case "Щ": return "Shch"; case "Ы": return "Y"
+        case "Ь", "Ъ": return ""; case "Ю": return "Yu"; case "Я": return "Ya"
+        case "б": return "b"; case "г": return "g"; case "д": return "d"
+        case "з": return "z"; case "и": return "i"; case "л": return "l"
+        case "м": return "m"; case "п": return "p"; case "у": return "u"
+        case "ф": return "f"; case "ц": return "ts"; case "ч": return "ch"
+        case "ш": return "sh"; case "щ": return "shch"; case "ы": return "y"
+        case "ь", "ъ": return ""; case "ю": return "yu"; case "я": return "ya"
         default:
             return String(character).folding(
                 options: [.diacriticInsensitive, .widthInsensitive],
