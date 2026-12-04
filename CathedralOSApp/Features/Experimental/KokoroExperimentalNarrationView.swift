@@ -263,7 +263,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
                 isPlaying: isPlaying,
                 nextSegmentIndex: nextSegmentIndex,
                 segmentCount: segments.count,
-                bufferedSeconds: bufferedSeconds
+                outstandingPlaybackBuffers: outstandingPlaybackBuffers
             ) {
                 generationTask = nil
                 generationID = UUID()
@@ -329,10 +329,18 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         generationID = UUID()
         playbackID = UUID()
         playerNode.stop()
+        segments = []
+        scheduledPassages = []
         passageProvider = passages
         sourceExhausted = false
         completedPlaybackID = nil
         hasStarted = true
+        nextSegmentIndex = 0
+        bufferedSeconds = 0
+        outstandingPlaybackBuffers = 0
+        generatedPassages = 0
+        playedPassages = 0
+        underruns = 0
         isPlaying = false
         isPreparing = false
         userPaused = true
@@ -878,7 +886,7 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
                   isPlaying: isPlaying
               ) || wasPlayingBeforeInterruption || shouldResumeAfterInterruption,
               !userPaused,
-              nextSegmentIndex < segments.count || bufferedSeconds > 0.05 || prerecordedPlayer != nil
+              nextSegmentIndex < segments.count || outstandingPlaybackBuffers > 0 || prerecordedPlayer != nil
         else { return }
         do {
             let session = AVAudioSession.sharedInstance()
@@ -995,6 +1003,14 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
         } else {
             try? data.write(to: url, options: .atomic)
         }
+        // Keep recovery diagnostics useful on-device without allowing an
+        // anomaly-heavy book to grow the log without bound.
+        let maximumBytes = 256 * 1024
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attributes[.size] as? Int,
+              size > maximumBytes,
+              let contents = try? Data(contentsOf: url) else { return }
+        try? contents.suffix(maximumBytes).write(to: url, options: .atomic)
     }
 
     private func configureRemoteCommands() {
@@ -1112,9 +1128,12 @@ enum KokoroPlaybackRun {
         isPlaying: Bool,
         nextSegmentIndex: Int,
         segmentCount: Int,
-        bufferedSeconds: Double
+        outstandingPlaybackBuffers: Int
     ) -> Bool {
-        !isPlaying && segmentCount > 0 && nextSegmentIndex >= segmentCount && bufferedSeconds <= 0.05
+        !isPlaying &&
+            segmentCount > 0 &&
+            nextSegmentIndex >= segmentCount &&
+            outstandingPlaybackBuffers == 0
     }
 }
 

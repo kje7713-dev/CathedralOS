@@ -121,12 +121,20 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
         onRecovery: (@Sendable (KokoroRecoveryEvent) -> Void)? = nil
     ) async throws -> [Float] {
         try await warmUp()
+        let budget = KokoroRecoveryBudget()
 
         return try await KokoroSynthesisRecovery.recover(
             text: text,
             synthesize: { [self] chunk in
-                try await synthesizeSingle(text: chunk, voice: voice, speed: speed)
+                try await synthesizeSingle(
+                    text: chunk,
+                    voice: voice,
+                    speed: speed,
+                    onRecovery: onRecovery,
+                    budget: budget
+                )
             },
+            budget: budget,
             onRecovery: { event in
                 onRecovery?(event)
                 AppLogger(category: "KokoroRecovery").warning(
@@ -136,15 +144,24 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
         )
     }
 
-    private func synthesizeSingle(text: String, voice: String, speed: Float) async throws -> [Float] {
+    private func synthesizeSingle(
+        text: String,
+        voice: String,
+        speed: Float,
+        onRecovery: (@Sendable (KokoroRecoveryEvent) -> Void)?,
+        budget: KokoroRecoveryBudget
+    ) async throws -> [Float] {
 
         let vocab = try await store.vocabulary()
-        let phonemes = try await phonemize(text, vocab: vocab)
+        let phonemes = try await phonemize(text, vocab: vocab, budget: budget)
         // Formatting-only and whitespace-only passages are valid source
         // passages, but they are not acoustic input. Return an explicit empty
         // result so the controller can advance the locator without invoking
         // CoreML on BOS/EOS alone.
-        guard !phonemes.isEmpty else { return [] }
+        // Punctuation may be present in the acoustic vocabulary for prosody,
+        // but it is not spoken content by itself. Route decorative passages
+        // through the controller's ordered silence path rather than CoreML.
+        guard !phonemes.isEmpty, phonemes.contains(where: { $0.isLetter }) else { return [] }
         let inputIds = try vocab.encode(phonemes)
 
         let pack = try await store.voicePack(voice)
@@ -172,7 +189,11 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
     /// Punctuation is kept out of G2P input, then restored in the acoustic
     /// stream. A failed word is an error; omitting it produces deceptively
     /// successful audio that no longer matches the source text.
-    private func phonemize(_ text: String, vocab: KokoroAneVocab) async throws -> String {
+    private func phonemize(
+        _ text: String,
+        vocab: KokoroAneVocab,
+        budget: KokoroRecoveryBudget
+    ) async throws -> String {
         let tokens = KokoroTextNormalizer.tokens(from: text)
         var parts: [String] = []
         parts.reserveCapacity(tokens.count)
@@ -206,14 +227,29 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
                                 pronunciations.append(known)
                                 continue
                             }
-                            guard let pronunciation = try await pronunciation(for: piece, vocab: vocab) else {
-                                throw KokoroAneError.phonemizationFailed(word: word)
+                            guard let pronunciation = try await pronunciation(
+                                for: piece, vocab: vocab, budget: budget
+                            ) else {
+                                onRecovery?(KokoroRecoveryEvent(
+                                    category: .skippedText,
+                                    textLength: piece.count,
+                                    depth: 0
+                                ))
+                                continue
                             }
                             pronunciations.append(pronunciation)
                         }
-                        tokenOutput.append(contentsOf: pronunciations.joined(separator: " "))
+                        guard !pronunciations.isEmpty else {
+                            throw KokoroAneError.phonemizationFailed(word: word)
+                        }
+                        guard let joined = KokoroG2PWordFallback.joined(pronunciations.map(Optional.some)) else {
+                            throw KokoroAneError.phonemizationFailed(word: word)
+                        }
+                        tokenOutput.append(contentsOf: joined)
                     } else {
-                        guard let pronunciation = try await pronunciation(for: word, vocab: vocab) else {
+                        guard let pronunciation = try await pronunciation(
+                            for: word, vocab: vocab, budget: budget
+                        ) else {
                             throw KokoroAneError.phonemizationFailed(word: word)
                         }
                         tokenOutput.append(contentsOf: pronunciation)
@@ -232,10 +268,15 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
         return parts.joined(separator: " ")
     }
 
-    private func pronunciation(for word: String, vocab: KokoroAneVocab) async throws -> String? {
+    private func pronunciation(
+        for word: String,
+        vocab: KokoroAneVocab,
+        budget: KokoroRecoveryBudget
+    ) async throws -> String? {
         try Task.checkCancellation()
         var candidates = [word]
-        if let transliterated = word.applyingTransform(.toLatin, reverse: false), transliterated != word {
+        if let transliterated = word.applyingTransform(.toLatin, reverse: false), transliterated != word,
+           budget.consume() {
             candidates.append(transliterated)
         }
         for candidate in candidates {
@@ -261,7 +302,7 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
             }
         }
 
-        if let spelled = spellingPronunciation(for: word, vocab: vocab) {
+        if budget.consume(), let spelled = spellingPronunciation(for: word, vocab: vocab) {
             return spelled
         }
 
@@ -275,7 +316,10 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
             try Task.checkCancellation()
             let end = min(start + 12, characters.count)
             let chunk = String(characters[start..<end])
-            if let pronunciation = try await pronunciation(for: chunk, vocab: vocab, allowSubdivision: false) {
+            if !budget.consume() { break }
+            if let pronunciation = try await pronunciation(
+                for: chunk, vocab: vocab, allowSubdivision: false, budget: budget
+            ) {
                 recovered.append(pronunciation)
             }
         }
@@ -285,7 +329,8 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
     private func pronunciation(
         for word: String,
         vocab: KokoroAneVocab,
-        allowSubdivision: Bool
+        allowSubdivision: Bool,
+        budget: KokoroRecoveryBudget
     ) async throws -> String? {
         let candidate = word.applyingTransform(.toLatin, reverse: false) ?? word
         do {
@@ -303,14 +348,18 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
                 throw error
             }
         }
-        if let spelled = spellingPronunciation(for: word, vocab: vocab) { return spelled }
+        if budget.consume(), let spelled = spellingPronunciation(for: word, vocab: vocab) { return spelled }
         guard allowSubdivision, word.count > 1 else { return nil }
         let characters = Array(word)
         var result: [String] = []
         for start in stride(from: 0, to: characters.count, by: 12) {
+            if !budget.consume() { break }
             let end = min(start + 12, characters.count)
             if let part = try await pronunciation(
-                for: String(characters[start..<end]), vocab: vocab, allowSubdivision: false
+                for: String(characters[start..<end]),
+                vocab: vocab,
+                allowSubdivision: false,
+                budget: budget
             ) {
                 result.append(part)
             }
@@ -496,10 +545,6 @@ enum KokoroSynthesisRecovery {
         onRecovery: (@Sendable (KokoroRecoveryEvent) -> Void)? = nil
     ) async throws -> [Float] {
         try Task.checkCancellation()
-        guard budget.consume() else {
-            onRecovery?(KokoroRecoveryEvent(category: .budgetExhausted, textLength: text.count, depth: depth))
-            return []
-        }
         do {
             let samples = try await synthesize(text)
             try Task.checkCancellation()
@@ -526,6 +571,32 @@ enum KokoroSynthesisRecovery {
                     return []
                 }
                 throw error
+            }
+
+            // The budget limits exceptional recovery work, not the ordinary
+            // attempt for each independently processable subdivision. Once it
+            // is exhausted, keep trying each bounded child once so readable
+            // text after a difficult fragment is not discarded wholesale.
+            guard budget.consume() else {
+                onRecovery?(KokoroRecoveryEvent(
+                    category: .budgetExhausted,
+                    textLength: text.count,
+                    depth: depth
+                ))
+                var degraded: [Float] = []
+                for part in parts {
+                    try Task.checkCancellation()
+                    do {
+                        degraded.append(contentsOf: try await synthesize(part))
+                    } catch let childError as KokoroAneError where isTextLocal(childError) {
+                        onRecovery?(KokoroRecoveryEvent(
+                            category: .skippedText,
+                            textLength: part.count,
+                            depth: depth + 1
+                        ))
+                    }
+                }
+                return degraded
             }
 
             onRecovery?(KokoroRecoveryEvent(category: .subdivision, textLength: text.count, depth: depth))
@@ -756,11 +827,22 @@ enum KokoroTextNormalizer {
         static func number(_ raw: String) -> String? {
             let components = raw.split(separator: ".", omittingEmptySubsequences: false)
             guard components.count <= 2 else { return nil }
-            guard let integer = boundedInteger(components[0]) else { return digitWords(components[0]) }
-            var result = integerWords(integer)
+            let fractionalDigits: [Int]?
             if components.count == 2 {
                 guard let digits = decimalDigits(components[1]), !digits.isEmpty, digits.count <= 32 else { return nil }
-                result += " point " + digits.map { small[$0] }.joined(separator: " ")
+                fractionalDigits = digits
+            } else {
+                fractionalDigits = nil
+            }
+            var result: String
+            if let integer = boundedInteger(components[0]) {
+                result = integerWords(integer)
+            } else {
+                guard let digits = digitWords(components[0]) else { return nil }
+                result = digits
+            }
+            if let fractionalDigits {
+                result += " point " + fractionalDigits.map { small[$0] }.joined(separator: " ")
             }
             return result
         }
@@ -892,6 +974,14 @@ enum KokoroTextNormalizer {
 enum KokoroG2PWordFallback {
     static func pieces(of word: String) -> [String] {
         word.split(whereSeparator: { $0 == "'" || $0 == "-" }).map(String.init)
+    }
+
+    /// Joins only validated, successfully recovered components. A failed
+    /// component is represented by its omission while neighboring speech is
+    /// preserved in source order.
+    static func joined(_ pronunciations: [String?]) -> String? {
+        let recovered = pronunciations.compactMap { $0 }
+        return recovered.isEmpty ? nil : recovered.joined(separator: " ")
     }
 }
 

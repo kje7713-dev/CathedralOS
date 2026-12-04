@@ -73,6 +73,8 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         XCTAssertEqual(KokoroG2PWordFallback.pieces(of: "O'Connor"), ["O", "Connor"])
         XCTAssertEqual(KokoroG2PWordFallback.pieces(of: "mother-in-law's"), ["mother", "in", "law", "s"])
         XCTAssertTrue(KokoroG2PWordFallback.pieces(of: "'").isEmpty)
+        XCTAssertEqual(KokoroG2PWordFallback.joined(["A", nil, "C"]), "A C")
+        XCTAssertNil(KokoroG2PWordFallback.joined([]))
     }
 
     func testTextNormalizerDropsMarkdownEmphasisMarkers() {
@@ -193,6 +195,8 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         let vocab = KokoroAneVocab(map: ["a": 1, " ": 2])
         XCTAssertTrue(vocab.validates("a a"))
         XCTAssertFalse(vocab.validates("a?"))
+        XCTAssertFalse(vocab.validates("!!!"))
+        XCTAssertFalse(vocab.validates(""))
         XCTAssertTrue(vocab.contains("a"))
         XCTAssertFalse(vocab.contains("?"))
     }
@@ -565,6 +569,24 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
     }
 
     @MainActor
+    func testRecoveryBudgetExhaustionStillSynthesizesReadableTrailingText() async throws {
+        let events = RecoveryEventProbe()
+        let input = "alpha " + String(repeating: "broken ", count: 280) + "omega"
+        let output = try await KokoroSynthesisRecovery.recover(
+            text: input,
+            synthesize: { text in
+                if text.contains("broken") { throw KokoroAneError.unknownPhoneme("?") }
+                return text.utf8.map(Float.init)
+            },
+            onRecovery: { event in events.record(event) }
+        )
+        let rendered = String(decoding: output.map { UInt8($0) }, as: UTF8.self)
+        XCTAssertTrue(rendered.contains("alpha"))
+        XCTAssertTrue(rendered.contains("omega"))
+        XCTAssertTrue(events.values().contains { $0.category == .budgetExhausted })
+    }
+
+    @MainActor
     func testRecoveryHonorsCancellationBeforeSynthesis() async {
         let task = Task {
             try await KokoroSynthesisRecovery.recover(text: "one two", synthesize: { _ in
@@ -621,16 +643,25 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
 
     func testCompletedPlaybackCanReplayFromFirstSegment() {
         XCTAssertTrue(KokoroPlaybackRun.needsReplay(
-            isPlaying: false, nextSegmentIndex: 7, segmentCount: 7, bufferedSeconds: 0
+            isPlaying: false, nextSegmentIndex: 7, segmentCount: 7, outstandingPlaybackBuffers: 0
         ))
         XCTAssertFalse(KokoroPlaybackRun.needsReplay(
-            isPlaying: false, nextSegmentIndex: 3, segmentCount: 7, bufferedSeconds: 0
+            isPlaying: false, nextSegmentIndex: 3, segmentCount: 7, outstandingPlaybackBuffers: 0
         ))
         XCTAssertFalse(KokoroPlaybackRun.needsReplay(
-            isPlaying: true, nextSegmentIndex: 7, segmentCount: 7, bufferedSeconds: 0
+            isPlaying: true, nextSegmentIndex: 7, segmentCount: 7, outstandingPlaybackBuffers: 0
         ))
         XCTAssertFalse(KokoroPlaybackRun.needsReplay(
-            isPlaying: false, nextSegmentIndex: 7, segmentCount: 7, bufferedSeconds: 1
+            isPlaying: false, nextSegmentIndex: 7, segmentCount: 7, outstandingPlaybackBuffers: 1
+        ))
+    }
+
+    func testShortOutstandingBuffersNeverTriggerReplay() {
+        XCTAssertFalse(KokoroPlaybackRun.needsReplay(
+            isPlaying: false, nextSegmentIndex: 7, segmentCount: 7, outstandingPlaybackBuffers: 1
+        ))
+        XCTAssertFalse(KokoroPlaybackRun.needsReplay(
+            isPlaying: false, nextSegmentIndex: 7, segmentCount: 7, outstandingPlaybackBuffers: 3
         ))
     }
 
