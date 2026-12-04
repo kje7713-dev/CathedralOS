@@ -36,6 +36,7 @@ actor G2PModel {
     private var bosTokenId: Int = 1
     private var eosTokenId: Int = 2
     private var unkTokenId: Int = 3
+    private var lastHealthProbe: (date: Date, healthy: Bool)?
 
     // CoreML models (lazy-loaded)
     private var encoder: MLModel?
@@ -173,6 +174,24 @@ actor G2PModel {
     /// Verifies that CoreML models and vocab can be loaded.
     func ensureModelsAvailable() throws {
         try loadIfNeeded()
+    }
+
+    /// Bounded runtime probe used to distinguish a bad lexical input from a
+    /// broken inference runtime. The probe intentionally bypasses the
+    /// lexicon and exercises the loaded CoreML G2P path.
+    func healthCheck() throws -> Bool {
+        if let lastHealthProbe, Date().timeIntervalSince(lastHealthProbe.date) < 30 {
+            return lastHealthProbe.healthy
+        }
+        do {
+            let output = try phonemize(word: "the")
+            let healthy = output?.isEmpty == false
+            lastHealthProbe = (Date(), healthy)
+            return healthy
+        } catch {
+            lastHealthProbe = (Date(), false)
+            throw error
+        }
     }
 
     // MARK: - Private

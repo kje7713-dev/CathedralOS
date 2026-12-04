@@ -19,7 +19,12 @@ import CryptoKit
 protocol KokoroTTSSynthesizing: Sendable {
     func provision(offlineOnly: Bool, progress: @Sendable @escaping (Double) -> Void) async throws
     func warmUp() async throws
-    func synthesize(text: String, voice: String, speed: Float) async throws -> [Float]
+    func synthesize(
+        text: String,
+        voice: String,
+        speed: Float,
+        onRecovery: (@Sendable (KokoroRecoveryEvent) -> Void)?
+    ) async throws -> [Float]
     func removeAssets() async throws
 }
 
@@ -109,12 +114,26 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
 
     /// English-only KokoroAne. The US/GB accent is determined by the voice id
     /// prefix (`a*` = American, `b*` = British), so no language argument is needed.
-    func synthesize(text: String, voice: String, speed: Float) async throws -> [Float] {
+    func synthesize(
+        text: String,
+        voice: String,
+        speed: Float,
+        onRecovery: (@Sendable (KokoroRecoveryEvent) -> Void)? = nil
+    ) async throws -> [Float] {
         try await warmUp()
 
-        return try await KokoroSynthesisRecovery.recover(text: text) { [self] chunk in
-            try await synthesizeSingle(text: chunk, voice: voice, speed: speed)
-        }
+        return try await KokoroSynthesisRecovery.recover(
+            text: text,
+            synthesize: { [self] chunk in
+                try await synthesizeSingle(text: chunk, voice: voice, speed: speed)
+            },
+            onRecovery: { event in
+                onRecovery?(event)
+                AppLogger(category: "KokoroRecovery").warning(
+                    "category=\(event.category.rawValue) length=\(event.textLength) depth=\(event.depth)"
+                )
+            }
+        )
     }
 
     private func synthesizeSingle(text: String, voice: String, speed: Float) async throws -> [Float] {
@@ -215,7 +234,10 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
 
     private func pronunciation(for word: String, vocab: KokoroAneVocab) async throws -> String? {
         try Task.checkCancellation()
-        let candidates = Array(Set([word, word.applyingTransform(.toLatin, reverse: false) ?? word]))
+        var candidates = [word]
+        if let transliterated = word.applyingTransform(.toLatin, reverse: false), transliterated != word {
+            candidates.append(transliterated)
+        }
         for candidate in candidates {
             try Task.checkCancellation()
             do {
@@ -228,9 +250,9 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
             } catch let error as G2PModel.G2PModelError {
                 switch error {
                 case .encoderPredictionFailed, .decoderPredictionFailed:
-                    // These are bounded input/inference failures. Continue
-                    // through transliteration and spelling before declaring
-                    // this lexical unit irrecoverable.
+                    // Only continue when a known-valid probe demonstrates
+                    // that the loaded inference runtime is healthy.
+                    guard try await g2p.healthCheck() else { throw error }
                     continue
                 case .vocabLoadFailed, .modelLoadFailed:
                     // A missing/corrupt model is systemic, not text-local.
@@ -253,12 +275,11 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
             try Task.checkCancellation()
             let end = min(start + 12, characters.count)
             let chunk = String(characters[start..<end])
-            guard let pronunciation = try await pronunciation(for: chunk, vocab: vocab, allowSubdivision: false) else {
-                return nil
+            if let pronunciation = try await pronunciation(for: chunk, vocab: vocab, allowSubdivision: false) {
+                recovered.append(pronunciation)
             }
-            recovered.append(pronunciation)
         }
-        return recovered.joined(separator: " ")
+        return recovered.isEmpty ? nil : recovered.joined(separator: " ")
     }
 
     private func pronunciation(
@@ -277,7 +298,7 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
         } catch let error as G2PModel.G2PModelError {
             switch error {
             case .encoderPredictionFailed, .decoderPredictionFailed:
-                break
+                guard try await g2p.healthCheck() else { throw error }
             case .vocabLoadFailed, .modelLoadFailed:
                 throw error
             }
@@ -288,12 +309,13 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
         var result: [String] = []
         for start in stride(from: 0, to: characters.count, by: 12) {
             let end = min(start + 12, characters.count)
-            guard let part = try await pronunciation(
+            if let part = try await pronunciation(
                 for: String(characters[start..<end]), vocab: vocab, allowSubdivision: false
-            ) else { return nil }
-            result.append(part)
+            ) {
+                result.append(part)
+            }
         }
-        return result.joined(separator: " ")
+        return result.isEmpty ? nil : result.joined(separator: " ")
     }
 
     private func spellingPronunciation(for word: String, vocab: KokoroAneVocab) -> String? {
@@ -452,14 +474,32 @@ struct KokoroRecoveryEvent: Sendable, Equatable {
     let depth: Int
 }
 
+final class KokoroRecoveryBudget: @unchecked Sendable {
+    private let lock = NSLock()
+    private var attempts = 0
+    private let maximumAttempts = 256
+
+    func consume() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard attempts < maximumAttempts else { return false }
+        attempts += 1
+        return true
+    }
+}
+
 enum KokoroSynthesisRecovery {
     static func recover(
         text: String,
         synthesize: (String) async throws -> [Float],
         depth: Int = 0,
+        budget: KokoroRecoveryBudget = KokoroRecoveryBudget(),
         onRecovery: (@Sendable (KokoroRecoveryEvent) -> Void)? = nil
     ) async throws -> [Float] {
         try Task.checkCancellation()
+        guard budget.consume() else {
+            onRecovery?(KokoroRecoveryEvent(category: .budgetExhausted, textLength: text.count, depth: depth))
+            return []
+        }
         do {
             let samples = try await synthesize(text)
             try Task.checkCancellation()
@@ -494,7 +534,7 @@ enum KokoroSynthesisRecovery {
             for part in parts {
                 try Task.checkCancellation()
                 let partSamples = try await recover(
-                    text: part, synthesize: synthesize, depth: depth + 1, onRecovery: onRecovery
+                    text: part, synthesize: synthesize, depth: depth + 1, budget: budget, onRecovery: onRecovery
                 )
                 try Task.checkCancellation()
                 samples.append(contentsOf: partSamples)
@@ -650,6 +690,8 @@ enum KokoroTextNormalizer {
                     index = end + 1
                     if index < characters.count, characters[index] == "F" {
                         result += " Fahrenheit"; index += 1
+                    } else if index < characters.count, characters[index] == "C" {
+                        result += " Celsius"; index += 1
                     }
                     result += " "
                     continue
@@ -674,6 +716,7 @@ enum KokoroTextNormalizer {
             case "±": result += " plus or minus "
             case "&": result += " and "
             case "§": result += " section "
+            case "−": result += " minus "
             default: result.append(character)
             }
             index += 1
@@ -685,22 +728,53 @@ enum KokoroTextNormalizer {
         private static let small = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
         private static let tens = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
 
+        private static func decimalDigits(_ value: Substring) -> [Int]? {
+            value.map { character in
+                guard character.unicodeScalars.count == 1,
+                      let scalar = character.unicodeScalars.first,
+                      scalar.properties.numericType == .decimal,
+                      let numericValue = scalar.properties.numericValue,
+                      numericValue.rounded() == numericValue,
+                      (0...9).contains(Int(numericValue)) else { return nil }
+                return Int(numericValue)
+            }
+        }
+
+        private static func boundedInteger(_ value: Substring) -> Int? {
+            guard let digits = decimalDigits(value), !digits.isEmpty, digits.count <= 9 else { return nil }
+            return digits.reduce(0) { $0 * 10 + $1 }
+        }
+
+        private static func digitWords(_ value: Substring) -> String? {
+            guard let digits = decimalDigits(value), !digits.isEmpty, digits.count <= 64 else { return nil }
+            return digits.map { small[$0] }.joined(separator: " ")
+        }
+
         static func number(_ raw: String) -> String? {
             let components = raw.split(separator: ".", omittingEmptySubsequences: false)
-            guard components.count <= 2, let integer = Int(components[0]), integer >= 0, integer <= 999_999_999 else { return nil }
+            guard components.count <= 2 else { return nil }
+            guard let integer = boundedInteger(components[0]) else { return digitWords(components[0]) }
             var result = integerWords(integer)
             if components.count == 2 {
-                guard !components[1].isEmpty, components[1].allSatisfy(\.isNumber) else { return nil }
-                result += " point " + components[1].map { small[Int(String($0))!] }.joined(separator: " ")
+                guard let digits = decimalDigits(components[1]), !digits.isEmpty, digits.count <= 32 else { return nil }
+                result += " point " + digits.map { small[$0] }.joined(separator: " ")
             }
             return result
         }
 
         static func currency(_ raw: String) -> String? {
             let components = raw.split(separator: ".", omittingEmptySubsequences: false)
-            guard components.count <= 2, let dollars = Int(components[0]), dollars >= 0, dollars <= 999_999_999 else { return nil }
-            let cents = components.count == 2 ? Int(components[1].padding(toLength: 2, withPad: "0", startingAt: 0)) : 0
-            guard let cents else { return nil }
+            guard components.count <= 2, let dollars = boundedInteger(components[0]) else {
+                return number(raw).map { "\($0) dollars " }
+            }
+            let cents: Int
+            if components.count == 2 {
+                guard let fraction = decimalDigits(components[1]), !fraction.isEmpty else { return nil }
+                if fraction.count > 2 { return number(raw).map { "\($0) dollars " } }
+                cents = fraction[0] * 10 + (fraction.count == 2 ? fraction[1] : 0)
+            } else {
+                cents = 0
+            }
             var result = "\(integerWords(dollars)) \(dollars == 1 ? "dollar" : "dollars")"
             if cents > 0 { result += " and \(integerWords(cents)) \(cents == 1 ? "cent" : "cents")" }
             return result + " "

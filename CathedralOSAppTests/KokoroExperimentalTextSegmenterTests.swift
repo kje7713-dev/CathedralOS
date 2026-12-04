@@ -106,6 +106,45 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         )
     }
 
+    func testTextNormalizerDoesNotTrapOnNonDecimalUnicodeNumbers() {
+        let input = "Beginning 1.² 1.½ 1.Ⅷ 1.٣ 1.９ 1.𝟠 $1.² 1.Ⅷ% ending."
+        let words = KokoroTextNormalizer.parts(from: input).compactMap { part -> String? in
+            if case .word(let value) = part { return value }
+            return nil
+        }
+        XCTAssertEqual(words.first, "Beginning")
+        XCTAssertEqual(words.last, "ending")
+    }
+
+    func testTextNormalizerVerbalizesNegativeCelsiusWithoutDroppingSurroundingText() {
+        let words = KokoroTextNormalizer.parts(from: "Before −5°C after.").compactMap { part -> String? in
+            if case .word(let value) = part { return value }
+            return nil
+        }
+        XCTAssertEqual(words.first, "Before")
+        XCTAssertTrue(words.contains("minus"))
+        XCTAssertTrue(words.contains("Celsius"))
+        XCTAssertEqual(words.last, "after")
+    }
+
+    func testSeededUnicodeAnomaliesPreserveReadableSentinels() {
+        // Fixed seed keeps failures reproducible while exercising the real
+        // narration normalizer rather than a disconnected string helper.
+        var state: UInt64 = 0x5EED_889
+        let anomalies = ["²", "½", "Ⅷ", "٣", "９", "𝟠", "\u{200B}", "\u{2066}", "★", "🧑‍🚀", "\u{E000}", "�", "×", "—"]
+        for _ in 0..<128 {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            let anomaly = anomalies[Int(state % UInt64(anomalies.count))]
+            let parts = KokoroTextNormalizer.parts(from: "Beginning \(anomaly) ending.")
+            let words = parts.compactMap { part -> String? in
+                if case .word(let value) = part { return value }
+                return nil
+            }
+            XCTAssertEqual(words.first, "Beginning")
+            XCTAssertEqual(words.last, "ending")
+        }
+    }
+
     func testTextNormalizerFoldsAccentedLatinLettersForEnglishG2P() {
         XCTAssertEqual(
             KokoroTextNormalizer.parts(from: "Élodie’s café in Zürich, Straße, cœur, and smørrebrød."),
@@ -682,19 +721,23 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
     func testCompletionWaitsForBothSourceExhaustionAndAudioDrain() {
         XCTAssertFalse(KokoroPlaybackCompletion.shouldComplete(
             sourceExhausted: false, nextSegmentIndex: 1, segmentCount: 1,
-            bufferedSeconds: 0, alreadyCompleted: false
+            bufferedSeconds: 0, outstandingPlaybackBuffers: 0, alreadyCompleted: false
         ))
         XCTAssertFalse(KokoroPlaybackCompletion.shouldComplete(
             sourceExhausted: true, nextSegmentIndex: 1, segmentCount: 1,
-            bufferedSeconds: 1, alreadyCompleted: false
+            bufferedSeconds: 1, outstandingPlaybackBuffers: 1, alreadyCompleted: false
         ))
         XCTAssertTrue(KokoroPlaybackCompletion.shouldComplete(
             sourceExhausted: true, nextSegmentIndex: 1, segmentCount: 1,
-            bufferedSeconds: 0, alreadyCompleted: false
+            bufferedSeconds: 0, outstandingPlaybackBuffers: 0, alreadyCompleted: false
         ))
         XCTAssertFalse(KokoroPlaybackCompletion.shouldComplete(
             sourceExhausted: true, nextSegmentIndex: 1, segmentCount: 1,
-            bufferedSeconds: 0, alreadyCompleted: true
+            bufferedSeconds: 0, outstandingPlaybackBuffers: 0, alreadyCompleted: true
+        ))
+        XCTAssertFalse(KokoroPlaybackCompletion.shouldComplete(
+            sourceExhausted: true, nextSegmentIndex: 1, segmentCount: 1,
+            bufferedSeconds: 0, outstandingPlaybackBuffers: 1, alreadyCompleted: false
         ))
     }
 

@@ -58,7 +58,17 @@ actor KokoroExperimentalModelActor {
         try await engine.warmUp()
     }
 
-    func synthesize(text: String, voice: VoiceStyle, speed: Float) async throws -> [Float] {
-        try await engine.synthesize(text: text, voice: voice.rawValue, speed: speed)
+    func synthesize(
+        text: String,
+        voice: VoiceStyle,
+        speed: Float,
+        onRecovery: (@Sendable (KokoroRecoveryEvent) -> Void)? = nil
+    ) async throws -> [Float] {
+        try await engine.synthesize(
+            text: text,
+            voice: voice.rawValue,
+            speed: speed,
+            onRecovery: onRecovery
+        )
     }
 }

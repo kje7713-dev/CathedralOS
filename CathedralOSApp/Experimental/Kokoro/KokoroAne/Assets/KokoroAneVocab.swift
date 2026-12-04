@@ -57,7 +57,8 @@ struct KokoroAneVocab: Sendable {
     /// The provisioned acoustic vocabulary is the authority; upstream text
     /// allowlists are not proof that a candidate is encodable.
     func validates(_ phonemes: String) -> Bool {
-        phonemes.count <= KokoroAneConstants.maxPhonemeLength
+        !phonemes.isEmpty && phonemes.contains(where: { $0.isLetter }) &&
+            phonemes.count <= KokoroAneConstants.maxPhonemeLength
             && phonemes.allSatisfy { map[$0] != nil }
     }
 
