@@ -154,9 +154,11 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
         parts.reserveCapacity(tokens.count)
         for (tokenIndex, token) in tokens.enumerated() {
             var tokenOutput = ""
+            var previousPartWasWord = false
             for (partIndex, part) in token.enumerated() {
                 switch part {
                 case .word(let word):
+                    if previousPartWasWord { tokenOutput.append(" ") }
                     let context = KokoroContextualPronunciation.context(
                         atToken: tokenIndex,
                         part: partIndex,
@@ -174,8 +176,10 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
                         }
                         tokenOutput.append(contentsOf: phs.joined())
                     }
+                    previousPartWasWord = true
                 case .punctuation(let punctuation):
                     tokenOutput.append(punctuation)
+                    previousPartWasWord = false
                 }
             }
             if !tokenOutput.isEmpty { parts.append(tokenOutput) }
@@ -426,44 +430,88 @@ enum KokoroTextNormalizer {
             // Story text may contain Markdown emphasis markers. They are
             // formatting, not spoken punctuation, and `*` is not part of
             // KokoroAne's acoustic vocabulary.
-            if character == "*" {
+            if character.isEmpty {
                 flushWord()
                 continue
             }
-            if character.isLetter || character.isNumber {
-                word.append(character)
+            if character == "..." {
+                flushWord()
+                result.append(.punctuation("."))
+                result.append(.punctuation("."))
+                result.append(.punctuation("."))
+                continue
+            }
+            if character.allSatisfy({ $0.isLetter || $0.isNumber }) {
+                word.append(contentsOf: character)
                 continue
             }
 
             let isConnector = (character == "'" || character == "-")
                 && !word.isEmpty
                 && characters.indices.contains(index + 1)
-                && normalized(characters[index + 1]).isLetter
+                && normalized(characters[index + 1]).first?.isLetter == true
             if isConnector {
-                word.append(character)
-            } else {
+                word.append(contentsOf: character)
+            } else if let punctuation = character.first, speechPunctuation.contains(punctuation) {
                 flushWord()
-                result.append(.punctuation(character))
+                result.append(.punctuation(punctuation))
+            } else {
+                // A dropped symbol can separate two lexical words (for
+                // example `foo/bar` or `alpha★beta`). Preserve that boundary
+                // without sending the unsupported symbol to the acoustic
+                // vocabulary.
+                let nextCharacter = characters.indices.contains(index + 1)
+                    ? normalized(characters[index + 1])
+                    : ""
+                if !word.isEmpty,
+                   nextCharacter.first?.isLetter == true || nextCharacter.first?.isNumber == true {
+                    flushWord()
+                    result.append(.punctuation(" "))
+                }
             }
         }
         flushWord()
         return result
     }
 
-    private static func normalized(_ character: Character) -> Character {
+    /// Only punctuation with a useful prosodic effect is sent to the acoustic
+    /// model. Kokoro's vocabulary is intentionally small; decorative symbols,
+    /// Markdown delimiters, emoji, currency signs, and code punctuation are
+    /// formatting rather than speech and must not become phoneme input.
+    private static let speechPunctuation: Set<Character> = [
+        "'", "-", ".", ",", "!", "?", ";", ":", "(", ")"
+    ]
+
+    /// Normalize Unicode presentation characters and fold accented Latin
+    /// letters to the ASCII graphemes supported by the English G2P model.
+    /// Returning a String allows one source character such as `…` to become
+    /// several supported periods.
+    private static func normalized(_ character: Character) -> String {
         switch character {
-        case "’", "‘": return "'"
-        case "“", "”": return "\""
-        case "–", "‑": return "-"
-        default: return character
+        case "’", "‘", "′": return "'"
+        case "“", "”", "„", "«", "»": return ""
+        case "–", "—", "‑", "−": return "-"
+        case "…": return "..."
+        case "ß", "ẞ": return "ss"
+        case "æ", "Æ": return "ae"
+        case "œ", "Œ": return "oe"
+        case "ø", "Ø": return "o"
+        case "ð", "Ð": return "d"
+        case "þ", "Þ": return "th"
+        case "ł", "Ł": return "l"
+        case "đ", "Đ": return "d"
+        default:
+            return String(character).folding(
+                options: [.diacriticInsensitive, .widthInsensitive],
+                locale: Locale(identifier: "en_US_POSIX")
+            )
         }
     }
 }
 
 /// Representative text cases for exercising Kokoro's text boundary behavior.
-/// These are intentionally not all expected to synthesize cleanly: the corpus
-/// is a repeatable input set for discovering unsupported punctuation, symbols,
-/// pronunciation, and segmentation assumptions before a long narration run.
+/// Non-speech symbols are expected to be removed by the shared normalizer;
+/// words must be preserved before the text reaches G2P.
 enum KokoroEdgeCaseCorpus {
     struct Case: Sendable {
         let name: String
@@ -482,6 +530,8 @@ enum KokoroEdgeCaseCorpus {
         .init(name: "brackets-and-code", text: "The note said [RETRY]; use `voice_id` (not <default>)."),
         .init(name: "symbols-and-emoji", text: "★ Signal lost. ⚠️ Reconnect… ♥ or leave it?"),
         .init(name: "proper-names", text: "Élodie met José, Nguyen, and O’Connor in Zürich."),
+        .init(name: "accented-loanwords", text: "The café served déjà vu, résumé, naïve, and jalapeño."),
+        .init(name: "typographic-symbols", text: "Use ©, ™, ®, §, ¶, №, ±, ×, ÷, ≠, →, and ~ as labels."),
         .init(name: "abbreviations", text: "Dr. A. J. Smith lives in St. Louis, U.S.A."),
         .init(name: "bullet-like-lines", text: "— First: open the door. • Second: check the lock. #3 is optional."),
         .init(name: "long-run-boundary", text: String(repeating: "A careful sentence with ordinary words. ", count: 30)),

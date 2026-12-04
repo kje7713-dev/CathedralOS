@@ -55,8 +55,8 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         XCTAssertEqual(
             KokoroTextNormalizer.parts(from: "“You came,” said Thomas."),
             [
-                .punctuation("\""), .word("You"), .word("came"),
-                .punctuation(","), .punctuation("\""),
+                .word("You"), .word("came"),
+                .punctuation(","),
                 .word("said"), .word("Thomas"), .punctuation("."),
             ]
         )
@@ -73,6 +73,40 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         XCTAssertEqual(
             KokoroTextNormalizer.parts(from: "*quiet* **warning**"),
             [.word("quiet"), .word("warning")]
+        )
+    }
+
+    func testTextNormalizerDropsNonSpeechSymbols() {
+        XCTAssertEqual(
+            KokoroTextNormalizer.parts(from: "Price $19.99 ~ 20% ★ ⚠️ [draft] {retry} foo/bar"),
+            [
+                .word("Price"), .word("19"), .punctuation("."), .word("99"),
+                .word("20"), .word("draft"), .word("retry"),
+                .word("foo"), .punctuation(" "), .word("bar"),
+            ]
+        )
+    }
+
+    func testTextNormalizerFoldsAccentedLatinLettersForEnglishG2P() {
+        XCTAssertEqual(
+            KokoroTextNormalizer.parts(from: "Élodie’s café in Zürich, Straße, cœur, and smørrebrød."),
+            [
+                .word("Elodie's"), .word("cafe"), .word("in"),
+                .word("Zurich"), .punctuation(","), .word("Strasse"), .punctuation(","),
+                .word("coeur"), .punctuation(","),
+                .word("and"), .word("smorrebrod"),
+                .punctuation("."),
+            ]
+        )
+    }
+
+    func testTextNormalizerExpandsEllipsisToSupportedPeriods() {
+        XCTAssertEqual(
+            KokoroTextNormalizer.parts(from: "Wait… really?"),
+            [
+                .word("Wait"), .punctuation("."), .punctuation("."),
+                .punctuation("."), .word("really"), .punctuation("?"),
+            ]
         )
     }
 
