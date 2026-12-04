@@ -119,6 +119,20 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         }
     }
 
+    func testG2PSkipsEmptyWhitespaceAndFormatArtifacts() {
+        XCTAssertNil(KokoroG2POutput.speechPhoneme(from: ""))
+        XCTAssertNil(KokoroG2POutput.speechPhoneme(from: " \u{200B}"))
+        XCTAssertEqual(KokoroG2POutput.speechPhoneme(from: "ə"), "ə")
+    }
+
+    func testUnknownInvisiblePhonemeHasScalarDiagnostic() {
+        let error = KokoroAneError.unknownPhoneme("\u{200B}")
+        XCTAssertEqual(
+            error.errorDescription,
+            "KokoroAne acoustic vocabulary is missing phoneme 'U+200B'."
+        )
+    }
+
     func testUSLexiconPreservesStressForKnownWords() {
         let lexicon = KokoroUSLexicon(entries: ["record": "ɹˈɛkɚd"])
 

@@ -36,7 +36,9 @@ enum KokoroAneError: Error, LocalizedError {
         case .phonemizationFailed(let word):
             return "KokoroAne could not phonemize the word '\(word)'."
         case .unknownPhoneme(let phoneme):
-            return "KokoroAne acoustic vocabulary is missing phoneme '\(phoneme)'."
+            let scalars = phoneme.unicodeScalars.map { String(format: "U+%04X", $0.value) }
+            let diagnostic = scalars.isEmpty ? "<empty>" : scalars.joined(separator: "+")
+            return "KokoroAne acoustic vocabulary is missing phoneme '\(diagnostic)'."
         case .inputProcessingFailed(let detail):
             return "KokoroAne input processing failed: \(detail)"
         case .acousticFramesExceedCap(let have, let cap):
