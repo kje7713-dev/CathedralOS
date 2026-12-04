@@ -153,7 +153,12 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
     ) async throws -> [Float] {
 
         let vocab = try await store.vocabulary()
-        let phonemes = try await phonemize(text, vocab: vocab, budget: budget)
+        let phonemes = try await phonemize(
+            text,
+            vocab: vocab,
+            budget: budget,
+            onRecovery: onRecovery
+        )
         // Formatting-only and whitespace-only passages are valid source
         // passages, but they are not acoustic input. Return an explicit empty
         // result so the controller can advance the locator without invoking
@@ -192,7 +197,8 @@ actor KokoroTTSEngine: KokoroTTSSynthesizing {
     private func phonemize(
         _ text: String,
         vocab: KokoroAneVocab,
-        budget: KokoroRecoveryBudget
+        budget: KokoroRecoveryBudget,
+        onRecovery: (@Sendable (KokoroRecoveryEvent) -> Void)?
     ) async throws -> String {
         let tokens = KokoroTextNormalizer.tokens(from: text)
         var parts: [String] = []
