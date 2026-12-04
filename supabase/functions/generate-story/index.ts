@@ -61,6 +61,7 @@ import { resolveAudienceFields, validateAudienceCompatibility } from "./_audienc
 import { notifyProviderBillingUnavailable } from "../_shared/_operator_alert.ts";
 import { canonicalUUID } from "../_shared/uuid.ts";
 import { verifyRunOutlineToken } from "../_shared/run-outline-auth.ts";
+import { blueprintContextForSection, parseStoryBlueprint } from "../outline-from-recipe/_integrated_blueprint.ts";
 import {
   durableRunContainsSection,
   isTrustedInternalRequest,
@@ -1513,6 +1514,24 @@ async function fetchOutlineSectionContext(
   }
 }
 
+async function fetchGeneratedStoryKnowledgeContext(
+  adminClient: any,
+  outlineSectionCtx: { section: { id: string; outline_id: string } | null },
+): Promise<string> {
+  if (!outlineSectionCtx.section) return "";
+  try {
+    const { data, error } = await adminClient.from("outlines")
+      .select("story_blueprint,planning_path")
+      .eq("id", outlineSectionCtx.section.outline_id)
+      .maybeSingle();
+    if (error || data?.planning_path !== "integrated_blueprint_v1" || !data.story_blueprint) return "";
+    return blueprintContextForSection(parseStoryBlueprint(data.story_blueprint), outlineSectionCtx.section.id);
+  } catch (error) {
+    console.error("[generate-story] accepted blueprint context unavailable", error);
+    return "";
+  }
+}
+
 // // ---- fetchPriorContextForEmbedSection (Kevin 2026-08-21 17:47 EDT architecture spec) ----
 //
 // Builds the "prior context" string that embed-section's LLM extraction uses to
@@ -1650,6 +1669,8 @@ export function buildPrompt(req: {
   plannedTargetWordsMin?: number;
   plannedTargetWordsMax?: number;
   futureOutlineContext?: string;
+  /** Server-derived accepted integrated StoryDonkey knowledge. */
+  generatedStoryKnowledgeContext?: string;
   // PR-360-Z cleanup pass: Story Arc Context (Kevin 2026-08-21 17:02 EDT).
   // Optional — when any field is set, the buildPrompt renders a
   // "## Story Arc Context" block between Project State and Section Contract.
@@ -2181,6 +2202,9 @@ Structural limits:
   // the cache-key for the upstream stable blocks).
   if (req.futureOutlineContext) {
     contextLines.push(req.futureOutlineContext, "");
+  }
+  if (req.generatedStoryKnowledgeContext) {
+    contextLines.push(req.generatedStoryKnowledgeContext, "");
   }
 
   if (hasSectionContext) {
@@ -3260,6 +3284,10 @@ async function handler(
     adminClient,
     body.outline_section_id,
   );
+  const generatedStoryKnowledgeContext = await fetchGeneratedStoryKnowledgeContext(
+    adminClient,
+    outlineSectionCtx,
+  );
   // Explicit diagnostic log so we can see whether the fetch succeeded
   // (Kevin 19:24 EDT smoke test showed RAG fields missing on Section 2,
   // suggesting the fire-and-forget never entered — either outline_section_id
@@ -3380,6 +3408,7 @@ async function handler(
     plannedTargetWordsMin: body.plannedTargetWordsMin,
     plannedTargetWordsMax: body.plannedTargetWordsMax,
     futureOutlineContext: body.futureOutlineContext,
+    generatedStoryKnowledgeContext,
     // PR-360-Z cleanup pass (Kevin 2026-08-21 17:47 EDT): Story Arc Context
     // resolved SERVER-SIDE from outlineSectionCtx (fetched via
     // fetchOutlineSectionContext at the top of the handler). Caller no longer

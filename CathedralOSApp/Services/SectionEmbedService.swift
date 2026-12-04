@@ -338,6 +338,8 @@ struct AcceptOutlineSectionsRequest: Codable {
     let project_lineage_id: String?
     let idempotency_key: String
     let source_recipe_json: PromptPackExportPayload
+    let story_blueprint: JSONValue?
+    let planning_path: String?
     let sections: [AcceptOutlineSection]
 }
 
@@ -382,7 +384,9 @@ extension SectionEmbedService {
         suggestions: [OutlineSuggestion],
         startingPosition: Int,
         idempotencyKey: String,
-        sourceRecipe: PromptPackExportPayload
+        sourceRecipe: PromptPackExportPayload,
+        storyBlueprint: JSONValue? = nil,
+        planningPath: String? = nil
     ) async throws -> AcceptOutlineSectionsResult {
         let userAccessToken = try await validAccessToken()
         let client: SupabaseBackendClient
@@ -406,6 +410,8 @@ extension SectionEmbedService {
             project_lineage_id: projectLineageID?.uuidString,
             idempotency_key: idempotencyKey,
             source_recipe_json: sourceRecipe,
+            story_blueprint: storyBlueprint,
+            planning_path: planningPath,
             sections: sections
         )
         let url = edgeFunctionURL

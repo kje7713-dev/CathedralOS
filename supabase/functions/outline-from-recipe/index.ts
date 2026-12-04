@@ -45,6 +45,13 @@ import {
   notifyProviderBillingUnavailable,
   type ProviderBillingUnavailableContext,
 } from "../_shared/_operator_alert.ts";
+import {
+  INTEGRATED_BLUEPRINT_PATH,
+  integratedBlueprintPrompt,
+  packageBlueprint,
+  parseStoryBlueprint,
+  type StoryBlueprint,
+} from "./_integrated_blueprint.ts";
 
 // =============================================================================
 // index.ts — outline-from-recipe Edge Function
@@ -999,6 +1006,8 @@ interface OutlineFromRecipeRequest {
   idempotencyKey?: string;
   /** Non-billable planning estimate request; never creates a durable run. */
   estimate_only?: boolean;
+  /** Experimental isolated path; omitted means the unchanged legacy planner. */
+  planningPath?: string;
 }
 
 export interface OutlinePlanningEstimate {
@@ -1038,6 +1047,20 @@ export function estimateOutlinePlanningCost(
     toolCostUsd: 0,
   }, pricing);
   const beatCount = Math.max(1, request.arcTemplate.beats.length);
+  if (request.planningPath === INTEGRATED_BLUEPRINT_PATH) {
+    const integratedCharge = stage(inputTokens, OUTLINE_OUTPUT_TOKEN_BUDGET);
+    const available = availableCredits(entitlement);
+    return {
+      estimatedCredits: integratedCharge,
+      lowerBoundCredits: integratedCharge,
+      upperBoundCredits: integratedCharge,
+      availableCredits: available,
+      projectedBalance: available - integratedCharge,
+      allowed: available >= integratedCharge,
+      model: model.id,
+      expectedStages: 1,
+    };
+  }
   const expansionCalls = Math.max(1, Math.ceil(beatCount / 4) * MAX_EXPANSION_ROUNDS);
   const baseStages = [
     stage(inputTokens, 12_000), // story-material enrichment
@@ -2198,6 +2221,7 @@ export function validateRequest(req: unknown): string | null {
     }
   }
   if (r.requestedFormat !== undefined && !["novel", "shortStory", "other"].includes(r.requestedFormat)) return "requestedFormat must be novel, shortStory, or other";
+  if (r.planningPath !== undefined && r.planningPath !== "legacy_v1" && r.planningPath !== INTEGRATED_BLUEPRINT_PATH) return "planningPath is unsupported";
   if (r.modelID !== undefined && (typeof r.modelID !== "string" || r.modelID.trim() === "")) return "modelID must be a non-empty catalog model ID";
   if (r.reasoningEffort !== undefined && !["low", "medium", "high"].includes(r.reasoningEffort as string)) return "reasoningEffort must be low, medium, or high";
   if (
@@ -5794,7 +5818,7 @@ function exhaustedSuggestionBillingMessage(settledCredits: number | null): strin
 }
 
 export const SUGGESTION_RUN_RECOVERY_COLUMNS =
-  "id, status, suggestions, warnings, error_code, error, diagnostics, planning_state, story_material, created_at, updated_at, completed_at, credit_cost_charged, remaining_credits, request_json, project_id, idempotency_key, request_fingerprint, attempt_count, lease_expires_at";
+  "id, status, suggestions, warnings, error_code, error, diagnostics, planning_state, story_material, story_blueprint, planning_path, created_at, updated_at, completed_at, credit_cost_charged, remaining_credits, request_json, project_id, idempotency_key, request_fingerprint, attempt_count, lease_expires_at";
 
 /** Read the persisted row after reclaim/reconciliation has completed. */
 export async function loadAuthoritativeSuggestionRun(db: any, runID: string): Promise<any | null> {
@@ -5828,6 +5852,8 @@ export function suggestionRunResponse(run: any): Record<string, unknown> {
     diagnostics: run.diagnostics,
     planningState: run.planning_state,
     storyMaterialEnrichment: run.story_material,
+    storyBlueprint: run.story_blueprint ?? null,
+    planningPath: run.planning_path ?? run.request_json?.planningPath ?? "legacy_v1",
     created_at: run.created_at,
     updated_at: run.updated_at,
     completed_at: run.completed_at,
@@ -6114,7 +6140,7 @@ export async function runSuggestionJob(
     lease_owner: workerToken,
     lease_expires_at: leaseExpiry(),
   }).eq("id", runId).eq("status", "pending")
-    .select("id, credit_cost_charged, remaining_credits, story_material, suggestions, diagnostics, planning_context, planning_context_hash, planning_context_version, planning_state, planning_state_version")
+    .select("id, credit_cost_charged, remaining_credits, story_material, story_blueprint, planning_path, suggestions, diagnostics, planning_context, planning_context_hash, planning_context_version, planning_state, planning_state_version")
     .maybeSingle();
   if (claim.error || !claim.data) return;
   const claimedRun: any = claim.data;
@@ -6441,6 +6467,54 @@ export async function runSuggestionJob(
         lease_expires_at: null,
       });
     };
+
+    // Experimental integrated path: one paid creative response becomes the
+    // authoritative blueprint, is checkpointed, and is then deterministically
+    // packaged into the existing section contract. No legacy enrichment,
+    // causal-architecture, allocation, repair, or expansion call is allowed.
+    if (body.planningPath === INTEGRATED_BLUEPRINT_PATH) {
+      const integrated = integratedBlueprintPrompt({
+        recipe: body.recipe,
+        arc: body.arcTemplate,
+        requestedFormat: requestedStoryMaterialFormat(body),
+        targetWords: requestedStoryMaterialFormat(body) === "novel" ? 120_000 : 20_000,
+        existingSections: body.existingSections ?? [],
+        authorInstructions: body.hint,
+      });
+      planningState = { ...planningState, path: INTEGRATED_BLUEPRINT_PATH, phase: "creative_pending", nextAction: "integrated-creative" };
+      diagnostics = { ...diagnostics, stage: "integrated_creative_pending", planningPath: INTEGRATED_BLUEPRINT_PATH, providerCallCount: 1 };
+      const checkpointedBlueprint = claimedRun.story_blueprint
+        ? parseStoryBlueprint(claimedRun.story_blueprint)
+        : null;
+      let resolvedBlueprint: StoryBlueprint;
+      if (checkpointedBlueprint) {
+        resolvedBlueprint = checkpointedBlueprint;
+      } else {
+        const raw = await billableCall(
+          integrated.system,
+          integrated.user,
+          OUTLINE_OUTPUT_TOKEN_BUDGET,
+          { type: "json_object" },
+          "integrated-blueprint-creative",
+        );
+        resolvedBlueprint = parseStoryBlueprint(parseOutlineJSON(raw.content, raw.finishReason));
+      }
+      // This is the paid-stage checkpoint. If packaging or completion fails,
+      // recovery can reuse this exact blueprint without another provider call.
+      planningState = { ...planningState, phase: "creative_checkpointed", nextAction: "package-blueprint" };
+      diagnostics = { ...diagnostics, stage: "integrated_creative_checkpointed", blueprintSectionCount: resolvedBlueprint.sections.length, blueprintCharacterCount: resolvedBlueprint.characters.length, creativeCallReused: checkpointedBlueprint !== null };
+      if (!checkpointedBlueprint) await updateRun({ story_blueprint: resolvedBlueprint, planning_state: planningState, diagnostics });
+      const packaged = packageBlueprint(resolvedBlueprint, body.arcTemplate.beats);
+      const suggestions: Suggestion[] = packaged.map((section) => ({
+        ...section,
+        dramaticFunction: "escalation" as DramaticFunction,
+        plannedWordRange: { minWords: 800, maxWords: 5000 },
+      }));
+      planningState = { ...planningState, phase: "packaged", nextAction: "complete" };
+      await updateRun({ suggestions, planning_state: planningState, diagnostics: { ...diagnostics, stage: "integrated_packaged", packagedSectionCount: suggestions.length } });
+      await completeValidatedOutline(suggestions, []);
+      return;
+    }
 
     const postValidatedOutline = async (
       initialSuggestions: Suggestion[],
@@ -7270,7 +7344,7 @@ Deno.serve(async (req: Request) => {
     const runId = searchParams.get("run_id");
     const projectId = searchParams.get("project_id");
     const runColumns =
-      "id, status, suggestions, warnings, error_code, error, diagnostics, planning_state, story_material, created_at, updated_at, completed_at, credit_cost_charged, remaining_credits, request_json, project_id, idempotency_key, request_fingerprint, attempt_count, lease_expires_at";
+      "id, status, suggestions, warnings, error_code, error, diagnostics, planning_state, story_material, story_blueprint, planning_path, created_at, updated_at, completed_at, credit_cost_charged, remaining_credits, request_json, project_id, idempotency_key, request_fingerprint, attempt_count, lease_expires_at";
 
     let run: any = null;
     let error: any = null;
@@ -7656,6 +7730,7 @@ Deno.serve(async (req: Request) => {
     idempotency_key: identity.key,
     request_fingerprint: identity.fingerprint,
     request_json: body,
+    planning_path: body.planningPath ?? "legacy_v1",
     status: "pending",
   }).select("id, status, created_at, updated_at, suggestions, warnings, error_code, error, credit_cost_charged, remaining_credits, request_json").maybeSingle();
 
@@ -7670,7 +7745,7 @@ Deno.serve(async (req: Request) => {
       return errorResponse("db_error", insert.error.message ?? "Could not create suggestion run", 500);
     }
     const existing = await db.from("outline_suggestion_runs")
-      .select("id, status, created_at, updated_at, suggestions, warnings, error_code, error, diagnostics, planning_state, story_material, credit_cost_charged, remaining_credits, request_json, lease_expires_at, attempt_count, request_fingerprint")
+      .select("id, status, created_at, updated_at, suggestions, warnings, error_code, error, diagnostics, planning_state, story_material, story_blueprint, planning_path, credit_cost_charged, remaining_credits, request_json, lease_expires_at, attempt_count, request_fingerprint")
       .eq("user_id", user.id).eq("idempotency_key", identity.key).single();
     if (existing.error || !existing.data) return errorResponse("db_error", existing.error?.message ?? "Could not resolve suggestion run", 500);
     run = existing.data;

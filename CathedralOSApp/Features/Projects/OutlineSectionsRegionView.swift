@@ -249,6 +249,8 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
     @State private var suggestionSourceRecipe: PromptPackExportPayload?
     @State private var suggestionsLoading = false
     @State private var recoverableSuggestions: OutlineSuggestionResult?
+    @State private var suggestionBlueprint: JSONValue?
+    @State private var suggestionPlanningPath: String?
     @State private var recoverableSuggestionFailureCode: String?
     @State private var recipeSelectionService = RecipeSelectionService()
     @State private var recipeSelection: RecipeSelectionResult?
@@ -554,6 +556,8 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 outline: currentOutline,
                 suggestions: suggestions,
                 sourceRecipe: suggestionSourceRecipe,
+                storyBlueprint: suggestionBlueprint,
+                planningPath: suggestionPlanningPath,
                 project: project,
                 modelContext: modelContext,
                 onProjectRefreshed: onProjectRefreshed
@@ -566,6 +570,8 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         outline: Outline?,
         suggestions: [OutlineSuggestion],
         sourceRecipe: PromptPackExportPayload?,
+        storyBlueprint: JSONValue?,
+        planningPath: String?,
         project: StoryProject,
         modelContext: ModelContext,
         onProjectRefreshed: ((UUID, UUID?) -> Void)?
@@ -789,6 +795,8 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             suggestionsLoading = false
             suggestions = result.suggestions
             suggestionSourceRecipe = result.sourceRecipe
+            suggestionBlueprint = result.storyBlueprint
+            suggestionPlanningPath = result.storyBlueprint == nil ? nil : "integrated_blueprint_v1"
             recoverableSuggestions = result
             recoverableSuggestionFailureCode = completed.failureCode
             var feedback: String
@@ -960,8 +968,11 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 warnings: job.warnings ?? [],
                 creditCostCharged: job.creditCostCharged,
                 remainingCredits: job.remainingCredits,
-                sourceRecipe: sourceRecipe
+                sourceRecipe: sourceRecipe,
+                storyBlueprint: job.storyBlueprint
             )
+            suggestionBlueprint = job.storyBlueprint
+            suggestionPlanningPath = job.storyBlueprint == nil ? nil : "integrated_blueprint_v1"
             recoverableSuggestionFailureCode = job.errorCode
         } catch {
             // Recovery is best-effort and must not block the normal Suggest flow.

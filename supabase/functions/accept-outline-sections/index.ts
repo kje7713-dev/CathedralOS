@@ -102,6 +102,9 @@ type RequestBody = {
   project_lineage_id?: string | null;
   idempotency_key: string;
   source_recipe_json: CanonicalRecipe;
+  /** Optional authoritative blueprint from the isolated integrated planner. */
+  story_blueprint?: Record<string, unknown> | null;
+  planning_path?: string | null;
   sections: Section[];
 };
 
@@ -614,6 +617,13 @@ async function runJob(runID: string, authHeader: string, userID: string) {
       throw new Error(
         `Atomic Accept All commit failed: ${commitError.message}`,
       );
+    }
+    if (normalizedRequest.story_blueprint && normalizedRequest.planning_path === "integrated_blueprint_v1") {
+      const { error: blueprintError } = await db.from("outlines").update({
+        story_blueprint: normalizedRequest.story_blueprint,
+        planning_path: normalizedRequest.planning_path,
+      }).eq("id", normalizedRequest.outline_id).eq("user_id", userID);
+      if (blueprintError) throw new Error(`Could not persist accepted story blueprint: ${blueprintError.message}`);
     }
     const commit = (Array.isArray(commitResult) ? commitResult[0] : commitResult) ?? {};
     if (commit.status === "failed") {

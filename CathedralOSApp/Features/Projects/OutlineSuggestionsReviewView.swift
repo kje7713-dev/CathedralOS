@@ -46,6 +46,8 @@ struct OutlineSuggestionsReviewView: View {
     let outline: Outline
     let suggestions: [OutlineSuggestion]
     let sourceRecipe: PromptPackExportPayload
+    let storyBlueprint: JSONValue?
+    let planningPath: String?
     let project: StoryProject
     let modelContext: ModelContext
     let onProjectRefreshed: ((UUID, UUID?) -> Void)?
@@ -55,6 +57,8 @@ struct OutlineSuggestionsReviewView: View {
         outline: Outline,
         suggestions: [OutlineSuggestion],
         sourceRecipe: PromptPackExportPayload,
+        storyBlueprint: JSONValue? = nil,
+        planningPath: String? = nil,
         project: StoryProject,
         modelContext: ModelContext,
         onProjectRefreshed: ((UUID, UUID?) -> Void)? = nil,
@@ -63,6 +67,8 @@ struct OutlineSuggestionsReviewView: View {
         self.outline = outline
         self.suggestions = suggestions
         self.sourceRecipe = sourceRecipe
+        self.storyBlueprint = storyBlueprint
+        self.planningPath = planningPath
         self.project = project
         self.modelContext = modelContext
         self.onProjectRefreshed = onProjectRefreshed
@@ -327,6 +333,8 @@ struct OutlineSuggestionsReviewView: View {
             startingPosition: (outline.sections.map { $0.position }.max() ?? -1) + 1,
             idempotencyKey: requestBuilder.idempotencyKey,
             sourceRecipe: sourceRecipe,
+            storyBlueprint: storyBlueprint,
+            planningPath: planningPath,
             context: modelContext,
             onProjectRefreshed: onProjectRefreshed,
             onAcceptAllCompleted: acceptAllCompleted

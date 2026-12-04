@@ -62,6 +62,7 @@ struct OutlineSuggestionRequest: Codable {
     let modelID: String?
     /// Optional model-specific reasoning level. Currently honored only by GPT-6 Luna, GPT-6.1 Sol, and GPT-6 Astra.
     let reasoningEffort: String?
+    let planningPath: String?
 
     init(
         recipe: PromptPackExportPayload,
@@ -73,7 +74,8 @@ struct OutlineSuggestionRequest: Codable {
         project_lineage_id: UUID?,
         requestedFormat: String?,
         modelID: String? = nil,
-        reasoningEffort: String? = nil
+        reasoningEffort: String? = nil,
+        planningPath: String? = nil
     ) {
         self.recipe = recipe
         self.arcTemplate = arcTemplate
@@ -85,6 +87,7 @@ struct OutlineSuggestionRequest: Codable {
         self.requestedFormat = requestedFormat
         self.modelID = modelID
         self.reasoningEffort = reasoningEffort
+        self.planningPath = planningPath
     }
 
     func withModelID(_ modelID: String) -> OutlineSuggestionRequest {
@@ -92,7 +95,7 @@ struct OutlineSuggestionRequest: Codable {
             recipe: recipe, arcTemplate: arcTemplate, hint: hint,
             existingSections: existingSections, idempotencyKey: idempotencyKey,
             outline_id: outline_id, project_lineage_id: project_lineage_id,
-            requestedFormat: requestedFormat, modelID: modelID, reasoningEffort: reasoningEffort
+            requestedFormat: requestedFormat, modelID: modelID, reasoningEffort: reasoningEffort, planningPath: planningPath
         )
     }
 
@@ -101,7 +104,7 @@ struct OutlineSuggestionRequest: Codable {
             recipe: recipe, arcTemplate: arcTemplate, hint: hint,
             existingSections: existingSections, idempotencyKey: idempotencyKey,
             outline_id: outline_id, project_lineage_id: project_lineage_id,
-            requestedFormat: requestedFormat, modelID: modelID, reasoningEffort: reasoningEffort
+            requestedFormat: requestedFormat, modelID: modelID, reasoningEffort: reasoningEffort, planningPath: planningPath
         )
     }
 }
@@ -185,11 +188,14 @@ struct OutlineSuggestionJob: Codable {
     let attemptCount: Int?
     let updatedAt: String?
     let leaseExpiresAt: String?
+    let storyBlueprint: JSONValue?
+    let planningPath: String?
 
     enum CodingKeys: String, CodingKey {
         case runID = "run_id"
         case status, suggestions, warnings, error, sourceRecipe, creditCostCharged, remainingCredits
         case errorCode, diagnostics, planningState, attemptCount, updatedAt, leaseExpiresAt
+        case storyBlueprint, planningPath
     }
 }
 
@@ -208,4 +214,5 @@ struct OutlineSuggestionResult {
     /// Exact canonical recipe sent to the planner; carried into Accept All so
     /// the outline can freeze immutable provenance instead of rereading project state.
     let sourceRecipe: PromptPackExportPayload
+    let storyBlueprint: JSONValue? = nil
 }

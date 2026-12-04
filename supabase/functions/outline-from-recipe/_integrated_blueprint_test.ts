@@ -1,0 +1,51 @@
+import { assert, assertEquals, assertStringIncludes, assertThrows } from "https://deno.land/std@0.224.0/assert/mod.ts";
+import { blueprintContextForSection, integratedBlueprintPrompt, packageBlueprint, parseStoryBlueprint } from "./_integrated_blueprint.ts";
+
+function fixture() {
+  return {
+    schema: "cathedralos.story_blueprint", version: 1,
+    identity: { premise: "A cartographer changes the city by drawing it", genre: "speculative", tone: "strange", narrativeApproach: "close", intendedExperience: "wonder", endingDirection: "irreversible transformation" },
+    characters: [
+      { id: "mapmaker", name: "Mara", role: "principal", personality: "precise", motivations: "to be remembered", contradictions: "fears discovery", relationships: [], trajectory: "accepts responsibility", provenance: "authored" },
+      { id: "witness", name: "Ivo", role: "supporting", personality: "curious", motivations: "to understand", contradictions: "lies to himself", relationships: [], trajectory: "becomes an agent", provenance: "generated" },
+    ],
+    relationships: [], world: { locations: ["the flooded archive"], institutions: [], rules: ["drawn streets become real"], importantObjects: ["the red pencil"], constraints: ["the map must be witnessed"] },
+    sections: [
+      { id: "s1", title: "The First Line", summary: "Mara tests the rule", participatingCharacterIDs: ["mapmaker", "witness"], entryCircumstances: "The archive is closed", dramaticEvent: "Mara draws a street", resultingChange: "A door appears", closingCircumstances: "Ivo crosses it", narrativeScale: "developedScene", arcBeatID: "setup" },
+      { id: "s2", title: "The City Answers", summary: "The city moves", participatingCharacterIDs: ["mapmaker"], entryCircumstances: "The door is open", dramaticEvent: "The city redraws Mara", resultingChange: "Her identity becomes public", closingCircumstances: "She burns the map", narrativeScale: "setPiece", arcBeatID: "climax" },
+    ],
+    outcomes: { transformations: ["Mara accepts responsibility"], revelations: ["the city is observing"], climax: "Mara burns the map", irreversibleConsequences: ["the old city is gone"], finalStates: ["a witnessed new city"], unresolvedThreads: [] },
+  };
+}
+
+Deno.test("integrated prompt carries canonical recipe and arc in one creative call", () => {
+  const prompt = integratedBlueprintPrompt({ recipe: { selectedCharacters: ["Mara"] }, arc: { name: "Three Turns", beats: [{ id: "setup" }] }, requestedFormat: "novel", targetWords: 120000, existingSections: [] });
+  assertStringIncludes(prompt.system, "only creative planning call");
+  assertStringIncludes(prompt.user, "selectedCharacters");
+  assertStringIncludes(prompt.user, "targetFinishedProseWords");
+});
+
+Deno.test("packaging preserves event identity and order without creative repair", () => {
+  const blueprint = parseStoryBlueprint(fixture());
+  const packaged = packageBlueprint(blueprint, [{ id: "setup" }, { id: "climax" }]);
+  assertEquals(packaged.map((s) => s.title), ["The First Line", "The City Answers"]);
+  assertEquals(packaged.map((s) => s.dramaticEvent), ["Mara draws a street", "The city redraws Mara"]);
+  assertEquals(packaged.map((s) => s.storyArcBeatID), ["setup", "climax"]);
+  assertEquals(packaged[0].container, "developedScene");
+});
+
+Deno.test("section context preserves generated character and world facts while fencing future events", () => {
+  const context = blueprintContextForSection(parseStoryBlueprint(fixture()), "s1");
+  assertStringIncludes(context, "drawn streets become real");
+  assertStringIncludes(context, "Ivo");
+  assertStringIncludes(context, "Future planned developments (not yet realized; do not disclose early)");
+  assertStringIncludes(context, "The city redraws Mara");
+});
+
+Deno.test("blueprint parser rejects malformed or empty creative output", () => {
+  assertThrows(() => parseStoryBlueprint({ schema: "cathedralos.story_blueprint", version: 1 }), Error);
+  const empty = fixture();
+  empty.sections = [];
+  assertThrows(() => parseStoryBlueprint(empty), Error);
+  assert(parseStoryBlueprint(fixture()).characters.length === 2);
+});
