@@ -578,6 +578,7 @@ final class DataDurabilityCoordinator: ObservableObject {
         sourceRecipe: PromptPackExportPayload,
         storyBlueprint: JSONValue? = nil,
         planningPath: String? = nil,
+        suggestionRunID: String? = nil,
         context: ModelContext,
         service: any SectionEmbedServicing = SectionEmbedService(),
         onProjectRefreshed: ((UUID, UUID?) -> Void)? = nil,
@@ -670,7 +671,8 @@ final class DataDurabilityCoordinator: ObservableObject {
                     idempotencyKey: idempotencyKey,
                     sourceRecipe: sourceRecipe,
                     storyBlueprint: storyBlueprint,
-                    planningPath: planningPath
+                    planningPath: planningPath,
+                    suggestionRunID: suggestionRunID
                 )
                 // Checkpoint 3: run ID received.
                 logger.log("accept_all: run_id received run=\(queued.runID, privacy: .public) status=\(queued.status, privacy: .public)")
@@ -1422,7 +1424,8 @@ final class DataDurabilityCoordinator: ObservableObject {
                         creditCostCharged: job.creditCostCharged,
                         remainingCredits: job.remainingCredits,
                         sourceRecipe: job.sourceRecipe ?? metadata.request.recipe,
-                        storyBlueprint: job.storyBlueprint
+                        storyBlueprint: job.storyBlueprint,
+                        planningPath: job.planningPath
                     )
                     // Keep the completed request identity in the same durable
                     // lineage slot. The next recovery must reconstruct the
@@ -1461,7 +1464,8 @@ final class DataDurabilityCoordinator: ObservableObject {
                             creditCostCharged: job.creditCostCharged,
                             remainingCredits: job.remainingCredits,
                             sourceRecipe: job.sourceRecipe ?? metadata.request.recipe,
-                            storyBlueprint: job.storyBlueprint
+                            storyBlueprint: job.storyBlueprint,
+                            planningPath: job.planningPath
                         )
                         retainCompletedSuggestionMetadata(metadata)
                         activeSuggestionRuns[metadata.projectID] = nil

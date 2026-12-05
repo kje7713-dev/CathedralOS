@@ -47,9 +47,11 @@ import {
 } from "../_shared/_operator_alert.ts";
 import {
   INTEGRATED_BLUEPRINT_PATH,
+  BLUEPRINT_OUTPUT_CONTRACT,
   integratedBlueprintPrompt,
   packageBlueprint,
   parseStoryBlueprint,
+  assessAuthoredCharacterCoverage,
   type StoryBlueprint,
 } from "./_integrated_blueprint.ts";
 
@@ -898,6 +900,14 @@ export const NOVEL_MAX_WORDS = 125000;
 export const NOVEL_MAX_GRACE_WORDS = 5000;
 export const NOVEL_ACCEPTED_MAX_WORDS = NOVEL_MAX_WORDS + NOVEL_MAX_GRACE_WORDS;
 const TOKENS_PER_WORD = 1.3;
+
+function integratedTargetWords(format: StoryMaterialFormat): number {
+  if (format === "novel") return NOVEL_PREFERRED_MIN_WORDS;
+  const range = format === "shortStory"
+    ? CONTAINER_EXPECTED_RANGES.shortStory
+    : CONTAINER_EXPECTED_RANGES.scene;
+  return Math.round((range[0] + range[1]) / 2);
+}
 // A 2% under-target projection is acceptable for completion. Keep the
 // 115,000-word planning goal and the 125,000-word nominal maximum; the bounded
 // accepted grace ceiling is defined separately below.
@@ -1539,6 +1549,7 @@ interface Suggestion {
   terminalState?: string;
   dramaticFunction?: DramaticFunction;
   plannedWordRange?: { minWords: number; maxWords: number };
+  blueprintSectionID?: string;
   storyArcBeatID: string;
   recipeRequirementIDs?: string[];
   arcObligationEvidence?: Record<string, Array<{ field: "dramaticEvent" | "resultingChange" | "terminalState"; quote: string }>>;
@@ -5818,7 +5829,7 @@ function exhaustedSuggestionBillingMessage(settledCredits: number | null): strin
 }
 
 export const SUGGESTION_RUN_RECOVERY_COLUMNS =
-  "id, status, suggestions, warnings, error_code, error, diagnostics, planning_state, story_material, story_blueprint, planning_path, created_at, updated_at, completed_at, credit_cost_charged, remaining_credits, request_json, project_id, idempotency_key, request_fingerprint, attempt_count, lease_expires_at";
+  "id, status, suggestions, warnings, error_code, error, diagnostics, planning_state, story_material, story_blueprint, story_blueprint_raw_response, planning_path, created_at, updated_at, completed_at, credit_cost_charged, remaining_credits, request_json, project_id, idempotency_key, request_fingerprint, attempt_count, lease_expires_at";
 
 /** Read the persisted row after reclaim/reconciliation has completed. */
 export async function loadAuthoritativeSuggestionRun(db: any, runID: string): Promise<any | null> {
@@ -6140,7 +6151,7 @@ export async function runSuggestionJob(
     lease_owner: workerToken,
     lease_expires_at: leaseExpiry(),
   }).eq("id", runId).eq("status", "pending")
-    .select("id, credit_cost_charged, remaining_credits, story_material, story_blueprint, planning_path, suggestions, diagnostics, planning_context, planning_context_hash, planning_context_version, planning_state, planning_state_version")
+    .select("id, credit_cost_charged, remaining_credits, story_material, story_blueprint, story_blueprint_raw_response, planning_path, suggestions, diagnostics, planning_context, planning_context_hash, planning_context_version, planning_state, planning_state_version")
     .maybeSingle();
   if (claim.error || !claim.data) return;
   const claimedRun: any = claim.data;
@@ -6337,8 +6348,23 @@ export async function runSuggestionJob(
           if (validateResponse) await validateResponse(providerResult.content, providerResult.finishReason);
           return providerResult.content;
         },
-        beforeSettlement: action === "outline-semantic-repair-batch"
+        beforeSettlement: action === "outline-semantic-repair-batch" || action === "integrated-blueprint-creative"
           ? async (content, providerResult, context) => {
+            if (action === "integrated-blueprint-creative") {
+              const checkpointDiagnostics = {
+                ...diagnostics,
+                stage: "integrated_creative_raw_checkpointed",
+                integratedCreativeProviderCheckpoint: {
+                  action,
+                  finishReason: providerResult.finishReason ?? null,
+                  attemptKey: context.attemptKey,
+                  checkpointedAt: new Date().toISOString(),
+                },
+              };
+              diagnostics = checkpointDiagnostics;
+              await updateRun({ story_blueprint_raw_response: content, diagnostics: checkpointDiagnostics });
+              return;
+            }
             // The checkpoint must be parseable before settlement. Replacement
             // quality is intentionally validated after replay; malformed JSON
             // is not a usable paid checkpoint and therefore must not settle.
@@ -6477,12 +6503,14 @@ export async function runSuggestionJob(
         recipe: body.recipe,
         arc: body.arcTemplate,
         requestedFormat: requestedStoryMaterialFormat(body),
-        targetWords: requestedStoryMaterialFormat(body) === "novel" ? 120_000 : 20_000,
+        targetWords: requestedStoryMaterialFormat(body) === "novel"
+          ? NOVEL_PREFERRED_MIN_WORDS
+          : integratedTargetWords(requestedStoryMaterialFormat(body)),
         existingSections: body.existingSections ?? [],
         authorInstructions: body.hint,
       });
       planningState = { ...planningState, path: INTEGRATED_BLUEPRINT_PATH, phase: "creative_pending", nextAction: "integrated-creative" };
-      diagnostics = { ...diagnostics, stage: "integrated_creative_pending", planningPath: INTEGRATED_BLUEPRINT_PATH, providerCallCount: 1 };
+      diagnostics = { ...diagnostics, stage: "integrated_creative_pending", planningPath: INTEGRATED_BLUEPRINT_PATH };
       const checkpointedBlueprint = claimedRun.story_blueprint
         ? parseStoryBlueprint(claimedRun.story_blueprint)
         : null;
@@ -6490,25 +6518,40 @@ export async function runSuggestionJob(
       if (checkpointedBlueprint) {
         resolvedBlueprint = checkpointedBlueprint;
       } else {
-        const raw = await billableCall(
-          integrated.system,
-          integrated.user,
-          OUTLINE_OUTPUT_TOKEN_BUDGET,
-          { type: "json_object" },
-          "integrated-blueprint-creative",
-        );
-        resolvedBlueprint = parseStoryBlueprint(parseOutlineJSON(raw.content, raw.finishReason));
+        const rawContent = typeof claimedRun.story_blueprint_raw_response === "string"
+          ? claimedRun.story_blueprint_raw_response
+          : null;
+        if (rawContent) {
+          resolvedBlueprint = parseStoryBlueprint(parseOutlineJSON(rawContent));
+        } else {
+          const raw = await billableCall(
+            integrated.system,
+            integrated.user,
+            OUTLINE_OUTPUT_TOKEN_BUDGET,
+            { type: "json_schema", json_schema: { name: "story_blueprint", strict: true, schema: BLUEPRINT_OUTPUT_CONTRACT } },
+            "integrated-blueprint-creative",
+          );
+          resolvedBlueprint = parseStoryBlueprint(parseOutlineJSON(raw.content, raw.finishReason));
+        }
       }
       // This is the paid-stage checkpoint. If packaging or completion fails,
       // recovery can reuse this exact blueprint without another provider call.
       planningState = { ...planningState, phase: "creative_checkpointed", nextAction: "package-blueprint" };
-      diagnostics = { ...diagnostics, stage: "integrated_creative_checkpointed", blueprintSectionCount: resolvedBlueprint.sections.length, blueprintCharacterCount: resolvedBlueprint.characters.length, creativeCallReused: checkpointedBlueprint !== null };
+      const authoredCharacterCoverage = assessAuthoredCharacterCoverage(body.recipe, resolvedBlueprint);
+      diagnostics = { ...diagnostics, stage: "integrated_creative_checkpointed", blueprintSectionCount: resolvedBlueprint.sections.length, blueprintCharacterCount: resolvedBlueprint.characters.length, authoredCharacterCoverage, creativeCallReused: checkpointedBlueprint !== null, providerCallCount: workerSlice.dispatchCount };
       if (!checkpointedBlueprint) await updateRun({ story_blueprint: resolvedBlueprint, planning_state: planningState, diagnostics });
+      const validRecipeRequirementIDs = new Set(deriveRecipeObligations(body.recipe as any).map((obligation) => obligation.id));
+      for (const section of resolvedBlueprint.sections) {
+        for (const requirementID of section.recipeRequirementIDs) {
+          if (!validRecipeRequirementIDs.has(requirementID)) throw new Error(`story blueprint section ${section.id} references unknown recipe requirement ${requirementID}`);
+        }
+      }
       const packaged = packageBlueprint(resolvedBlueprint, body.arcTemplate.beats);
       const suggestions: Suggestion[] = packaged.map((section) => ({
         ...section,
-        dramaticFunction: "escalation" as DramaticFunction,
-        plannedWordRange: { minWords: 800, maxWords: 5000 },
+        blueprintSectionID: section.blueprintSectionID,
+        dramaticFunction: section.dramaticFunction as DramaticFunction,
+        plannedWordRange: section.plannedWordRange,
       }));
       planningState = { ...planningState, phase: "packaged", nextAction: "complete" };
       await updateRun({ suggestions, planning_state: planningState, diagnostics: { ...diagnostics, stage: "integrated_packaged", packagedSectionCount: suggestions.length } });

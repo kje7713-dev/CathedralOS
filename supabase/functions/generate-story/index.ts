@@ -1365,6 +1365,7 @@ async function fetchOutlineSectionContext(
     position: number;
     outline_id: string;
     story_arc_beat_id: string | null;
+    blueprint_section_id: string | null;
   } | null;
   storyArc: {
     name?: string;
@@ -1387,6 +1388,7 @@ async function fetchOutlineSectionContext(
     position: number;
     outline_id: string;
     story_arc_beat_id: string | null;
+    blueprint_section_id: string | null;
   } | null = null;
   let storyArc: {
     name?: string;
@@ -1406,7 +1408,7 @@ async function fetchOutlineSectionContext(
     const { data: sectionRow, error: sectionErr } = await adminClient
       .from("outline_sections")
       .select(
-        "id, title, summary, container, pov, terminal_beat, position, outline_id, story_arc_beat_id",
+        "id, title, summary, container, pov, terminal_beat, position, outline_id, story_arc_beat_id, blueprint_section_id",
       )
       .eq("id", outlineSectionId)
       .maybeSingle();
@@ -1436,6 +1438,9 @@ async function fetchOutlineSectionContext(
       position: Number(sectionRow.position ?? 0),
       outline_id: String(sectionRow.outline_id),
       story_arc_beat_id: (sectionRow.story_arc_beat_id ?? null) as
+        | string
+        | null,
+      blueprint_section_id: (sectionRow.blueprint_section_id ?? null) as
         | string
         | null,
     };
@@ -1514,9 +1519,9 @@ async function fetchOutlineSectionContext(
   }
 }
 
-async function fetchGeneratedStoryKnowledgeContext(
+export async function fetchGeneratedStoryKnowledgeContext(
   adminClient: any,
-  outlineSectionCtx: { section: { id: string; outline_id: string } | null },
+  outlineSectionCtx: { section: { id: string; outline_id: string; blueprint_section_id?: string | null } | null },
 ): Promise<string> {
   if (!outlineSectionCtx.section) return "";
   try {
@@ -1524,11 +1529,19 @@ async function fetchGeneratedStoryKnowledgeContext(
       .select("story_blueprint,planning_path")
       .eq("id", outlineSectionCtx.section.outline_id)
       .maybeSingle();
-    if (error || data?.planning_path !== "integrated_blueprint_v1" || !data.story_blueprint) return "";
-    return blueprintContextForSection(parseStoryBlueprint(data.story_blueprint), outlineSectionCtx.section.id);
+    if (error || data?.planning_path !== "integrated_blueprint_v1") return "";
+    if (!data.story_blueprint || !outlineSectionCtx.section.blueprint_section_id) {
+      throw new Error("integrated outline is missing authoritative blueprint section mapping");
+    }
+    const context = blueprintContextForSection(
+      parseStoryBlueprint(data.story_blueprint),
+      outlineSectionCtx.section.blueprint_section_id,
+    );
+    if (!context) throw new Error("integrated blueprint section mapping could not be resolved");
+    return context;
   } catch (error) {
     console.error("[generate-story] accepted blueprint context unavailable", error);
-    return "";
+    throw error;
   }
 }
 

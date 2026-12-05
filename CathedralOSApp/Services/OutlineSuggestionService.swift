@@ -328,10 +328,12 @@ struct OutlineSuggestionService {
     private func result(from job: OutlineSuggestionJob, fallbackRecipe: PromptPackExportPayload) throws -> OutlineSuggestionResult {
         let sourceRecipe = job.sourceRecipe ?? fallbackRecipe
         return OutlineSuggestionResult(
+            runID: job.runID,
             suggestions: job.suggestions ?? [], warnings: job.warnings ?? [],
             creditCostCharged: job.creditCostCharged, remainingCredits: job.remainingCredits,
             sourceRecipe: sourceRecipe,
-            storyBlueprint: job.storyBlueprint
+            storyBlueprint: job.storyBlueprint,
+            planningPath: job.planningPath
         )
     }
 

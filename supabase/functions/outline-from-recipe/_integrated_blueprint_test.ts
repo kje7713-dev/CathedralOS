@@ -11,8 +11,8 @@ function fixture() {
     ],
     relationships: [], world: { locations: ["the flooded archive"], institutions: [], rules: ["drawn streets become real"], importantObjects: ["the red pencil"], constraints: ["the map must be witnessed"] },
     sections: [
-      { id: "s1", title: "The First Line", summary: "Mara tests the rule", participatingCharacterIDs: ["mapmaker", "witness"], entryCircumstances: "The archive is closed", dramaticEvent: "Mara draws a street", resultingChange: "A door appears", closingCircumstances: "Ivo crosses it", narrativeScale: "developedScene", arcBeatID: "setup" },
-      { id: "s2", title: "The City Answers", summary: "The city moves", participatingCharacterIDs: ["mapmaker"], entryCircumstances: "The door is open", dramaticEvent: "The city redraws Mara", resultingChange: "Her identity becomes public", closingCircumstances: "She burns the map", narrativeScale: "setPiece", arcBeatID: "climax" },
+      { id: "s1", title: "The First Line", summary: "Mara tests the rule", participatingCharacterIDs: ["mapmaker", "witness"], entryCircumstances: "The archive is closed", dramaticEvent: "Mara draws a street", resultingChange: "A door appears", closingCircumstances: "Ivo crosses it", narrativeScale: "developedScene", pov: "thirdPersonLimited", dramaticFunction: "setup", recipeRequirementIDs: [], arcBeatID: "setup" },
+      { id: "s2", title: "The City Answers", summary: "The city moves", participatingCharacterIDs: ["mapmaker"], entryCircumstances: "The door is open", dramaticEvent: "The city redraws Mara", resultingChange: "Her identity becomes public", closingCircumstances: "She burns the map", narrativeScale: "setPiece", pov: "firstPerson", dramaticFunction: "climax", recipeRequirementIDs: [], arcBeatID: "climax" },
     ],
     outcomes: { transformations: ["Mara accepts responsibility"], revelations: ["the city is observing"], climax: "Mara burns the map", irreversibleConsequences: ["the old city is gone"], finalStates: ["a witnessed new city"], unresolvedThreads: [] },
   };
@@ -23,6 +23,7 @@ Deno.test("integrated prompt carries canonical recipe and arc in one creative ca
   assertStringIncludes(prompt.system, "only creative planning call");
   assertStringIncludes(prompt.user, "selectedCharacters");
   assertStringIncludes(prompt.user, "targetFinishedProseWords");
+  assertStringIncludes(prompt.user, "cathedralos.story_blueprint");
 });
 
 Deno.test("packaging preserves event identity and order without creative repair", () => {
@@ -32,6 +33,7 @@ Deno.test("packaging preserves event identity and order without creative repair"
   assertEquals(packaged.map((s) => s.dramaticEvent), ["Mara draws a street", "The city redraws Mara"]);
   assertEquals(packaged.map((s) => s.storyArcBeatID), ["setup", "climax"]);
   assertEquals(packaged[0].container, "developedScene");
+  assertEquals(packaged.map((s) => s.blueprintSectionID), ["s1", "s2"]);
 });
 
 Deno.test("section context preserves generated character and world facts while fencing future events", () => {

@@ -14,6 +14,7 @@ struct OutlineSuggestion: Codable, Identifiable, Equatable {
     let dramaticEvent: String?
     let resultingChange: String?
     let terminalState: String?
+    let blueprintSectionID: String?
     let storyArcBeatID: String
     /// Server-derived recipe obligations materially advanced by this section.
     /// Optional for compatibility with older suggestion responses.
@@ -207,6 +208,7 @@ struct OutlineSuggestionResponse: Codable {
 }
 
 struct OutlineSuggestionResult {
+    let runID: String? = nil
     let suggestions: [OutlineSuggestion]
     let warnings: [String]
     let creditCostCharged: Double?
@@ -215,4 +217,5 @@ struct OutlineSuggestionResult {
     /// the outline can freeze immutable provenance instead of rereading project state.
     let sourceRecipe: PromptPackExportPayload
     let storyBlueprint: JSONValue? = nil
+    let planningPath: String? = nil
 }

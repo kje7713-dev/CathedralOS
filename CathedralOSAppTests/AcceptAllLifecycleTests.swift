@@ -155,7 +155,10 @@ final class FakeAcceptAllService: SectionEmbedServicing {
         suggestions: [OutlineSuggestion],
         startingPosition: Int,
         idempotencyKey: String,
-        sourceRecipe: PromptPackExportPayload
+        sourceRecipe: PromptPackExportPayload,
+        storyBlueprint: JSONValue?,
+        planningPath: String?,
+        suggestionRunID: String?
     ) async throws -> AcceptOutlineSectionsResult {
         startCallCount += 1
         lastStartRequest = (edgeFunctionURL, outlineID, projectID, projectLineageID)
@@ -803,7 +806,10 @@ final class TransientThenOKService: SectionEmbedServicing {
         suggestions: [OutlineSuggestion],
         startingPosition: Int,
         idempotencyKey: String,
-        sourceRecipe: PromptPackExportPayload
+        sourceRecipe: PromptPackExportPayload,
+        storyBlueprint: JSONValue?,
+        planningPath: String?,
+        suggestionRunID: String?
     ) async throws -> AcceptOutlineSectionsResult {
         try await base.startAcceptAll(
             edgeFunctionURL: edgeFunctionURL,
@@ -813,7 +819,10 @@ final class TransientThenOKService: SectionEmbedServicing {
             suggestions: suggestions,
             startingPosition: startingPosition,
             idempotencyKey: idempotencyKey,
-            sourceRecipe: sourceRecipe
+            sourceRecipe: sourceRecipe,
+            storyBlueprint: storyBlueprint,
+            planningPath: planningPath,
+            suggestionRunID: suggestionRunID
         )
     }
 

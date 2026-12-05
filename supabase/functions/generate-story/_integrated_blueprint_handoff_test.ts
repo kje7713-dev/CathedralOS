@@ -8,8 +8,8 @@ Deno.test("prose prompt consumes accepted integrated blueprint context", () => {
     identity: { premise: "A map changes a city", genre: "speculative", tone: "strange", narrativeApproach: "close", intendedExperience: "wonder", endingDirection: "irreversible" },
     characters: [{ id: "mara", name: "Mara", role: "principal", personality: "precise", motivations: "truth", contradictions: "fear", relationships: [], trajectory: "responsibility", provenance: "authored" }],
     relationships: [], world: { locations: ["archive"], institutions: [], rules: ["drawn streets become real"], importantObjects: [], constraints: [] },
-    sections: [{ id: "s1", title: "Line", summary: "test", participatingCharacterIDs: ["mara"], entryCircumstances: "closed", dramaticEvent: "draws", resultingChange: "door", closingCircumstances: "crosses", narrativeScale: "scene" }],
-    outcomes: { transformations: [], revelations: [], climax: "", irreversibleConsequences: [], finalStates: [], unresolvedThreads: [] },
+    sections: [{ id: "s1", title: "Line", summary: "test", participatingCharacterIDs: ["mara"], entryCircumstances: "closed", dramaticEvent: "draws", resultingChange: "door", closingCircumstances: "crosses", narrativeScale: "scene", pov: "thirdPersonLimited", dramaticFunction: "incitement", recipeRequirementIDs: [] }],
+    outcomes: { transformations: [], revelations: [], climax: "Mara redraws the city", irreversibleConsequences: [], finalStates: [], unresolvedThreads: [] },
   });
   const context = blueprintContextForSection(blueprint, "s1");
   const prompt = buildPrompt({

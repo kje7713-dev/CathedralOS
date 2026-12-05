@@ -44,6 +44,7 @@ struct AcceptAllRequestBuilder {
                 "dramaticEvent:\(s.dramaticEvent ?? "")",
                 "resultingChange:\(s.resultingChange ?? "")",
                 "terminalState:\(s.terminalState ?? "")",
+                "blueprintSectionID:\(s.blueprintSectionID ?? "")",
                 "storyArcBeatID:\(s.storyArcBeatID)",
                 "recipeRequirementIDs:\(((s.recipeRequirementIDs ?? []).sorted().joined(separator: ",")))",
             ].joined(separator: "|")
@@ -102,11 +103,12 @@ struct AcceptAllRequestBuilder {
                 dramaticEvent: suggestion.dramaticEvent,
                 resultingChange: suggestion.resultingChange,
                 terminalState: suggestion.terminalState,
-                targetWords: nil,
-                targetWordsMin: nil,
-                targetWordsMax: nil,
+                targetWords: suggestion.plannedWordRange.map { ($0.minWords + $0.maxWords) / 2 },
+                targetWordsMin: suggestion.plannedWordRange?.minWords,
+                targetWordsMax: suggestion.plannedWordRange?.maxWords,
                 storyArcBeatID: suggestion.storyArcBeatID,
-                recipeRequirementIDs: suggestion.recipeRequirementIDs
+                recipeRequirementIDs: suggestion.recipeRequirementIDs,
+                blueprintSectionID: suggestion.blueprintSectionID
             )
         }
     }
