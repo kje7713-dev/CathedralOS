@@ -206,6 +206,34 @@ struct ExistingSectionBlob: Codable {
     let storyArcBeatID: String?
     let recipeRequirementIDs: [String]?
     let targetWords: Int? = nil
+
+    init(
+        title: String,
+        summary: String,
+        container: String?,
+        pov: String?,
+        terminalBeat: String?,
+        entryState: String?,
+        dramaticEvent: String?,
+        resultingChange: String?,
+        terminalState: String?,
+        storyArcBeatID: String?,
+        recipeRequirementIDs: [String]?,
+        targetWords: Int? = nil
+    ) {
+        self.title = title
+        self.summary = summary
+        self.container = container
+        self.pov = pov
+        self.terminalBeat = terminalBeat
+        self.entryState = entryState
+        self.dramaticEvent = dramaticEvent
+        self.resultingChange = resultingChange
+        self.terminalState = terminalState
+        self.storyArcBeatID = storyArcBeatID
+        self.recipeRequirementIDs = recipeRequirementIDs
+        self.targetWords = targetWords
+    }
 }
 
 struct OutlineSuggestionJob: Codable {
