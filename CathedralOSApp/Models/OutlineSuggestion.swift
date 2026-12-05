@@ -19,7 +19,7 @@ struct OutlineSuggestion: Codable, Identifiable, Equatable {
     let resultingChange: String?
     let terminalState: String?
     let blueprintSectionID: String?
-    let plannedWordRange: PlannedWordRange? = nil
+    let plannedWordRange: PlannedWordRange?
     let storyArcBeatID: String
     /// Server-derived recipe obligations materially advanced by this section.
     /// Optional for compatibility with older suggestion responses.

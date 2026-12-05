@@ -1419,6 +1419,7 @@ final class DataDurabilityCoordinator: ObservableObject {
                         return
                     }
                     let result = OutlineSuggestionResult(
+                        runID: job.runID,
                         suggestions: job.suggestions ?? [],
                         warnings: job.warnings ?? [],
                         creditCostCharged: job.creditCostCharged,
@@ -1459,6 +1460,7 @@ final class DataDurabilityCoordinator: ObservableObject {
                     }
                     if Self.hasRecoverableSuggestionCheckpoint(job) {
                         let result = OutlineSuggestionResult(
+                            runID: job.runID,
                             suggestions: job.suggestions ?? [],
                             warnings: job.warnings ?? [],
                             creditCostCharged: job.creditCostCharged,

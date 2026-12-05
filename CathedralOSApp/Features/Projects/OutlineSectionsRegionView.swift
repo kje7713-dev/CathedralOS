@@ -971,6 +971,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 return
             }
             recoverableSuggestions = OutlineSuggestionResult(
+                runID: job.runID,
                 suggestions: suggestions,
                 warnings: job.warnings ?? [],
                 creditCostCharged: job.creditCostCharged,
