@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertStringIncludes, assertThrows } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { blueprintContextForSection, integratedBlueprintPrompt, packageBlueprint, parseStoryBlueprint, projectedBlueprintWords } from "./_integrated_blueprint.ts";
+import { assessAuthoredCharacterCoverage, blueprintContextForSection, integratedBlueprintPrompt, packageBlueprint, parseStoryBlueprint, projectedBlueprintWords, type StoryBlueprintSection } from "./_integrated_blueprint.ts";
 
 function fixture() {
   return {
@@ -53,6 +53,31 @@ Deno.test("blueprint parser rejects malformed or empty creative output", () => {
   assert(parseStoryBlueprint(fixture()).characters.length === 2);
 });
 
+Deno.test("authored character coverage requires stable IDs and rejects ambiguous names", () => {
+  const blueprint = parseStoryBlueprint(fixture());
+  const recipe = {
+    selectedCharacters: [
+      { id: "mapmaker", name: "Mara" },
+      { id: "missing", name: "Ivo" },
+      { name: "Mara" },
+    ],
+  };
+  const coverage = assessAuthoredCharacterCoverage(recipe, blueprint);
+  assertEquals(coverage.represented, ["mapmaker", "Mara"]);
+  assertEquals(coverage.missing, ["missing"]);
+
+  const duplicateNameBlueprint = parseStoryBlueprint({
+    ...fixture(),
+    characters: [
+      ...fixture().characters,
+      { ...fixture().characters[0], id: "other-mapmaker", name: "Mara" },
+    ],
+  });
+  const duplicateCoverage = assessAuthoredCharacterCoverage({ selectedCharacters: [{ name: "Mara" }] }, duplicateNameBlueprint);
+  assertEquals(duplicateCoverage.represented, []);
+  assertEquals(duplicateCoverage.missing, ["Mara"]);
+});
+
 Deno.test("novel packaging deterministically reconciles heterogeneous sections toward the target", () => {
   const raw = fixture();
   raw.sections = Array.from({ length: 40 }, (_, index) => ({
@@ -72,4 +97,44 @@ Deno.test("novel packaging deterministically reconciles heterogeneous sections t
   assert(packaged.some((section) => section.container !== "scene"));
   const residual = packageBlueprint(parseStoryBlueprint(fixture()), [{ id: "setup" }, { id: "climax" }], 115000, [{ container: "chapter", targetWords: 114000 }]);
   assert(projectedBlueprintWords(residual) <= 115000 - 114000 + 4200);
+});
+
+Deno.test("integrated packaging covers the requested allocation matrix without inventing sections", () => {
+  const arc = [{ id: "setup" }, { id: "climax" }];
+  const makeBlueprint = (count: number, scale: StoryBlueprintSection["narrativeScale"] = "scene") =>
+    parseStoryBlueprint({
+      ...fixture(),
+      knowledge: { ...fixture().knowledge, revelationTiming: count > 1 ? [{ revelation: "the city is observing", sectionID: "matrix-2" }] : [] },
+      sections: Array.from({ length: count }, (_, index) => ({
+        ...fixture().sections[index % 2],
+        id: `matrix-${index + 1}`,
+        title: `Matrix section ${index + 1}`,
+        summary: `Distinct development ${index + 1}`,
+        dramaticEvent: `Distinct event ${index + 1}`,
+        resultingChange: `Distinct consequence ${index + 1}`,
+        closingCircumstances: `Distinct closing state ${index + 1}`,
+        narrativeScale: scale,
+        arcBeatID: index % 2 === 0 ? "setup" : "climax",
+      })),
+    });
+
+  const cases = [
+    { name: "40-section novel", count: 40, target: 115000, minimum: 115000 },
+    { name: "45-section novel", count: 45, target: 115000, minimum: 115000 },
+    { name: "impossible single-section target", count: 1, target: 115000, minimum: 0, scale: "chapter" as const },
+    { name: "short-story target", count: 2, target: 5250, minimum: 5250 },
+  ];
+
+  for (const testCase of cases) {
+    const packaged = packageBlueprint(
+      makeBlueprint(testCase.count, testCase.scale),
+      arc,
+      testCase.target,
+    );
+    assertEquals(packaged.length, testCase.count, `${testCase.name}: packaging must not invent sections`);
+    assertEquals(new Set(packaged.map((section) => section.blueprintSectionID)).size, testCase.count, `${testCase.name}: stable section IDs`);
+    assertEquals(packaged.every((section) => section.plannedWordRange.minWords <= section.plannedWordRange.targetWords && section.plannedWordRange.targetWords <= section.plannedWordRange.maxWords), true, `${testCase.name}: legal word ranges`);
+    if (testCase.minimum > 0) assert(projectedBlueprintWords(packaged) >= testCase.minimum, `${testCase.name}: target is reached deterministically`);
+    else assert(projectedBlueprintWords(packaged) < testCase.target, `${testCase.name}: impossible target remains bounded`);
+  }
 });
