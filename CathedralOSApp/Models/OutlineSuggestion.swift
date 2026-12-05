@@ -8,6 +8,7 @@ struct OutlineSuggestion: Codable, Identifiable, Equatable {
     struct PlannedWordRange: Codable, Equatable {
         let minWords: Int
         let maxWords: Int
+        let targetWords: Int?
     }
     let title: String
     let summary: String

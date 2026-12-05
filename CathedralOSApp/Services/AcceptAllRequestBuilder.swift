@@ -103,7 +103,7 @@ struct AcceptAllRequestBuilder {
                 dramaticEvent: suggestion.dramaticEvent,
                 resultingChange: suggestion.resultingChange,
                 terminalState: suggestion.terminalState,
-                targetWords: suggestion.plannedWordRange.map { ($0.minWords + $0.maxWords) / 2 },
+                targetWords: suggestion.plannedWordRange.map { $0.targetWords ?? (($0.minWords + $0.maxWords) / 2) },
                 targetWordsMin: suggestion.plannedWordRange?.minWords,
                 targetWordsMax: suggestion.plannedWordRange?.maxWords,
                 storyArcBeatID: suggestion.storyArcBeatID,

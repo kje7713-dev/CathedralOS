@@ -6499,13 +6499,14 @@ export async function runSuggestionJob(
     // packaged into the existing section contract. No legacy enrichment,
     // causal-architecture, allocation, repair, or expansion call is allowed.
     if (body.planningPath === INTEGRATED_BLUEPRINT_PATH) {
+      const integratedTarget = requestedStoryMaterialFormat(body) === "novel"
+        ? NOVEL_PREFERRED_MIN_WORDS
+        : integratedTargetWords(requestedStoryMaterialFormat(body));
       const integrated = integratedBlueprintPrompt({
         recipe: body.recipe,
         arc: body.arcTemplate,
         requestedFormat: requestedStoryMaterialFormat(body),
-        targetWords: requestedStoryMaterialFormat(body) === "novel"
-          ? NOVEL_PREFERRED_MIN_WORDS
-          : integratedTargetWords(requestedStoryMaterialFormat(body)),
+        targetWords: integratedTarget,
         existingSections: body.existingSections ?? [],
         authorInstructions: body.hint,
         permittedRecipeRequirementIDs: deriveRecipeObligations(body.recipe as any).map((obligation) => obligation.id),
@@ -6547,7 +6548,7 @@ export async function runSuggestionJob(
           if (!validRecipeRequirementIDs.has(requirementID)) throw new Error(`story blueprint section ${section.id} references unknown recipe requirement ${requirementID}`);
         }
       }
-      const packaged = packageBlueprint(resolvedBlueprint, body.arcTemplate.beats);
+      const packaged = packageBlueprint(resolvedBlueprint, body.arcTemplate.beats, integratedTarget);
       const suggestions: Suggestion[] = packaged.map((section) => ({
         ...section,
         blueprintSectionID: section.blueprintSectionID,
@@ -6555,7 +6556,7 @@ export async function runSuggestionJob(
         plannedWordRange: section.plannedWordRange,
       }));
       planningState = { ...planningState, phase: "packaged", nextAction: "complete" };
-      await updateRun({ suggestions, planning_state: planningState, diagnostics: { ...diagnostics, stage: "integrated_packaged", packagedSectionCount: suggestions.length } });
+      await updateRun({ suggestions, planning_state: planningState, diagnostics: { ...diagnostics, stage: "integrated_packaged", packagedSectionCount: suggestions.length, projectedWords: packaged.reduce((total, section) => total + section.plannedWordRange.targetWords, 0), targetWords: integratedTarget } });
       await completeValidatedOutline(suggestions, []);
       return;
     }

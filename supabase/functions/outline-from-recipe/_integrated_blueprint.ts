@@ -98,7 +98,7 @@ export interface BlueprintSectionContract {
   resultingChange: string;
   terminalState: string;
   blueprintSectionID: string;
-  plannedWordRange: { minWords: number; maxWords: number };
+  plannedWordRange: { minWords: number; maxWords: number; targetWords: number };
   dramaticFunction: StoryBlueprintSection["dramaticFunction"];
   recipeRequirementIDs: string[];
   storyArcBeatID: string;
@@ -236,17 +236,42 @@ function containerFor(scale: StoryBlueprintSection["narrativeScale"]): string {
   return scale;
 }
 
+const SCALE_RANGES: Record<StoryBlueprintSection["narrativeScale"], [number, number]> = {
+  scene: [615, 1385],
+  developedScene: [1154, 2308],
+  setPiece: [1538, 3846],
+  sceneSequence: [2308, 5385],
+  chapter: [2308, 6154],
+};
+
+const SCALE_UPGRADE: Record<StoryBlueprintSection["narrativeScale"], StoryBlueprintSection["narrativeScale"] | null> = {
+  scene: "developedScene",
+  developedScene: "setPiece",
+  setPiece: "sceneSequence",
+  sceneSequence: "chapter",
+  chapter: null,
+};
+
+function sectionComplexity(section: StoryBlueprintSection): number {
+  const functionWeight = ["climax", "crisis", "reversal", "transformation"].includes(section.dramaticFunction) ? 3 : 1;
+  return section.summary.length + section.dramaticEvent.length + section.resultingChange.length + section.participatingCharacterIDs.length * 40 + functionWeight * 100;
+}
+
+export function projectedBlueprintWords(sections: BlueprintSectionContract[]): number {
+  return sections.reduce((total, section) => total + section.plannedWordRange.targetWords, 0);
+}
+
 /** Package only: no new events, reordered sections, or creative substitutions. */
 export function packageBlueprint(
   blueprint: StoryBlueprint,
   arcBeats: Array<{ id: string; label?: string; role?: string }>,
+  targetWords?: number,
 ): BlueprintSectionContract[] {
   const beatIDs = new Set(arcBeats.map((beat) => beat.id));
-  return blueprint.sections.map((section, index) => {
+  const packaged = blueprint.sections.map((section) => {
     const beatID = section.arcBeatID && beatIDs.has(section.arcBeatID) ? section.arcBeatID : undefined;
     if (!beatID) throw new Error("cannot package blueprint without Story Arc beats");
-    const rangeByScale: Record<StoryBlueprintSection["narrativeScale"], [number, number]> = { scene: [615, 1385], developedScene: [1154, 2308], setPiece: [1538, 3846], sceneSequence: [2308, 5385], chapter: [2308, 6154] };
-    const range = rangeByScale[section.narrativeScale];
+    const range = SCALE_RANGES[section.narrativeScale];
     return {
       title: section.title,
       summary: section.summary,
@@ -258,12 +283,38 @@ export function packageBlueprint(
       resultingChange: section.resultingChange,
       terminalState: section.closingCircumstances,
       blueprintSectionID: section.id,
-      plannedWordRange: { minWords: range[0], maxWords: range[1] },
+      plannedWordRange: { minWords: range[0], maxWords: range[1], targetWords: Math.round((range[0] + range[1]) / 2) },
       dramaticFunction: section.dramaticFunction,
       storyArcBeatID: beatID,
       recipeRequirementIDs: section.recipeRequirementIDs,
     };
   });
+  if (targetWords == null || packaged.length === 0) return packaged;
+  const sourceByID = new Map(blueprint.sections.map((section) => [section.id, section]));
+  const currentScales = new Map(blueprint.sections.map((section) => [section.id, section.narrativeScale]));
+  const projected = () => projectedBlueprintWords(packaged);
+  while (projected() < targetWords) {
+    const candidate = packaged
+      .map((section, index) => ({ section, index, source: sourceByID.get(section.blueprintSectionID)!, scale: currentScales.get(section.blueprintSectionID)! }))
+      .filter(({ scale }) => SCALE_UPGRADE[scale] !== null)
+      .sort((a, b) => sectionComplexity(b.source) - sectionComplexity(a.source) || a.index - b.index)[0];
+    if (!candidate) break;
+    const nextScale = SCALE_UPGRADE[candidate.scale]!;
+    const range = SCALE_RANGES[nextScale];
+    currentScales.set(candidate.section.blueprintSectionID, nextScale);
+    candidate.section.container = containerFor(nextScale);
+    candidate.section.plannedWordRange = { minWords: range[0], maxWords: range[1], targetWords: Math.round((range[0] + range[1]) / 2) };
+  }
+  // Use remaining legal headroom without flattening all sections to one size.
+  const ranked = packaged.map((section, index) => ({ section, index, source: sourceByID.get(section.blueprintSectionID)! }))
+    .sort((a, b) => sectionComplexity(b.source) - sectionComplexity(a.source) || a.index - b.index);
+  for (const item of ranked) {
+    if (projected() >= targetWords) break;
+    const range = item.section.plannedWordRange;
+    const additional = Math.min(range.maxWords - range.targetWords, targetWords - projected());
+    item.section.plannedWordRange = { ...range, targetWords: range.targetWords + additional };
+  }
+  return packaged;
 }
 
 export function blueprintContextForSection(blueprint: StoryBlueprint, sectionID: string): string {

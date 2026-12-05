@@ -100,7 +100,7 @@ final class AcceptAllRequestBuilderTests: XCTestCase {
     }
 
     func test_integratedWordRangeDecodesAndReachesAcceptSection() throws {
-        let data = #"{"title":"S","summary":"summary","container":"scene","pov":"thirdPersonLimited","terminalBeat":"end","entryState":"in","dramaticEvent":"event","resultingChange":"change","terminalState":"out","blueprintSectionID":"blueprint_section_001","storyArcBeatID":"beat","recipeRequirementIDs":[],"plannedWordRange":{"minWords":700,"maxWords":1400}}"#.data(using: .utf8)!
+        let data = #"{"title":"S","summary":"summary","container":"scene","pov":"thirdPersonLimited","terminalBeat":"end","entryState":"in","dramaticEvent":"event","resultingChange":"change","terminalState":"out","blueprintSectionID":"blueprint_section_001","storyArcBeatID":"beat","recipeRequirementIDs":[],"plannedWordRange":{"minWords":700,"maxWords":1400,"targetWords":1000}}"#.data(using: .utf8)!
         let suggestion = try JSONDecoder().decode(OutlineSuggestion.self, from: data)
         XCTAssertEqual(suggestion.plannedWordRange?.minWords, 700)
         XCTAssertEqual(suggestion.plannedWordRange?.maxWords, 1400)
@@ -112,7 +112,7 @@ final class AcceptAllRequestBuilderTests: XCTestCase {
             sourceRecipe: makeRecipe()
         )
         let accepted = builder.buildSections(startingPosition: 0)[0]
-        XCTAssertEqual(accepted.targetWords, 1050)
+        XCTAssertEqual(accepted.targetWords, 1000)
         XCTAssertEqual(accepted.targetWordsMin, 700)
         XCTAssertEqual(accepted.targetWordsMax, 1400)
         XCTAssertEqual(accepted.blueprintSectionID, "blueprint_section_001")

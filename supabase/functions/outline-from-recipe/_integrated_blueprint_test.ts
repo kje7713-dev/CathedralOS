@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertStringIncludes, assertThrows } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { blueprintContextForSection, integratedBlueprintPrompt, packageBlueprint, parseStoryBlueprint } from "./_integrated_blueprint.ts";
+import { blueprintContextForSection, integratedBlueprintPrompt, packageBlueprint, parseStoryBlueprint, projectedBlueprintWords } from "./_integrated_blueprint.ts";
 
 function fixture() {
   return {
@@ -50,4 +50,22 @@ Deno.test("blueprint parser rejects malformed or empty creative output", () => {
   empty.sections = [];
   assertThrows(() => parseStoryBlueprint(empty), Error);
   assert(parseStoryBlueprint(fixture()).characters.length === 2);
+});
+
+Deno.test("novel packaging deterministically reconciles heterogeneous sections toward the target", () => {
+  const raw = fixture();
+  raw.sections = Array.from({ length: 40 }, (_, index) => ({
+    ...raw.sections[index % 2],
+    id: `section_${index + 1}`,
+    title: `Section ${index + 1}`,
+    dramaticEvent: `Distinct event ${index + 1}`,
+    resultingChange: `Distinct consequence ${index + 1}`,
+    closingCircumstances: `Closing state ${index + 1}`,
+    arcBeatID: index % 2 === 0 ? "setup" : "climax",
+  }));
+  const blueprint = parseStoryBlueprint(raw);
+  const packaged = packageBlueprint(blueprint, [{ id: "setup" }, { id: "climax" }], 115000);
+  assertEquals(packaged.map((section) => section.blueprintSectionID), raw.sections.map((section) => section.id));
+  assert(projectedBlueprintWords(packaged) >= 115000);
+  assert(packaged.some((section) => section.container !== "scene"));
 });
