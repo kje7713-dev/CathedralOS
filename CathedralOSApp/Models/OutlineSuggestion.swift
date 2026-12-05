@@ -5,6 +5,10 @@ import Foundation
 // Phase 2 of novel-building per docs/novel-building.md.
 
 struct OutlineSuggestion: Codable, Identifiable, Equatable {
+    struct PlannedWordRange: Codable, Equatable {
+        let minWords: Int
+        let maxWords: Int
+    }
     let title: String
     let summary: String
     let container: String
@@ -15,6 +19,7 @@ struct OutlineSuggestion: Codable, Identifiable, Equatable {
     let resultingChange: String?
     let terminalState: String?
     let blueprintSectionID: String?
+    let plannedWordRange: PlannedWordRange? = nil
     let storyArcBeatID: String
     /// Server-derived recipe obligations materially advanced by this section.
     /// Optional for compatibility with older suggestion responses.
