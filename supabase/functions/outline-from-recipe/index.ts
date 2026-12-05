@@ -45,6 +45,18 @@ import {
   notifyProviderBillingUnavailable,
   type ProviderBillingUnavailableContext,
 } from "../_shared/_operator_alert.ts";
+import {
+  INTEGRATED_BLUEPRINT_PATH,
+  BLUEPRINT_OUTPUT_CONTRACT,
+  integratedBlueprintPrompt,
+  packageBlueprint,
+  parseStoryBlueprint,
+  assertDistinctBlueprintNarrative,
+  assessAuthoredCharacterCoverage,
+  type BlueprintPackagingDiagnostics,
+  authoritativePlannedWords,
+  type StoryBlueprint,
+} from "./_integrated_blueprint.ts";
 
 // =============================================================================
 // index.ts — outline-from-recipe Edge Function
@@ -891,6 +903,14 @@ export const NOVEL_MAX_WORDS = 125000;
 export const NOVEL_MAX_GRACE_WORDS = 5000;
 export const NOVEL_ACCEPTED_MAX_WORDS = NOVEL_MAX_WORDS + NOVEL_MAX_GRACE_WORDS;
 const TOKENS_PER_WORD = 1.3;
+
+function integratedTargetWords(format: StoryMaterialFormat): number {
+  if (format === "novel") return NOVEL_PREFERRED_MIN_WORDS;
+  const range = format === "shortStory"
+    ? CONTAINER_EXPECTED_RANGES.shortStory
+    : CONTAINER_EXPECTED_RANGES.scene;
+  return Math.round((range[0] + range[1]) / 2);
+}
 // A 2% under-target projection is acceptable for completion. Keep the
 // 115,000-word planning goal and the 125,000-word nominal maximum; the bounded
 // accepted grace ceiling is defined separately below.
@@ -999,6 +1019,8 @@ interface OutlineFromRecipeRequest {
   idempotencyKey?: string;
   /** Non-billable planning estimate request; never creates a durable run. */
   estimate_only?: boolean;
+  /** Experimental isolated path; omitted means the unchanged legacy planner. */
+  planningPath?: string;
 }
 
 export interface OutlinePlanningEstimate {
@@ -1038,6 +1060,20 @@ export function estimateOutlinePlanningCost(
     toolCostUsd: 0,
   }, pricing);
   const beatCount = Math.max(1, request.arcTemplate.beats.length);
+  if (request.planningPath === INTEGRATED_BLUEPRINT_PATH) {
+    const integratedCharge = stage(inputTokens, OUTLINE_OUTPUT_TOKEN_BUDGET);
+    const available = availableCredits(entitlement);
+    return {
+      estimatedCredits: integratedCharge,
+      lowerBoundCredits: integratedCharge,
+      upperBoundCredits: integratedCharge,
+      availableCredits: available,
+      projectedBalance: available - integratedCharge,
+      allowed: available >= integratedCharge,
+      model: model.id,
+      expectedStages: 1,
+    };
+  }
   const expansionCalls = Math.max(1, Math.ceil(beatCount / 4) * MAX_EXPANSION_ROUNDS);
   const baseStages = [
     stage(inputTokens, 12_000), // story-material enrichment
@@ -1067,6 +1103,7 @@ interface ExistingSectionBlob {
   terminalBeat?: string;
   storyArcBeatID?: string; // null for manual/free-form sections
   recipeRequirementIDs?: string[]; // server-assigned obligations already covered
+  targetWords?: number | null;
 }
 
 export type StoryMaterialSource = "recipe" | "planner";
@@ -1515,8 +1552,10 @@ interface Suggestion {
   resultingChange?: string;
   terminalState?: string;
   dramaticFunction?: DramaticFunction;
-  plannedWordRange?: { minWords: number; maxWords: number };
+  plannedWordRange?: { minWords: number; maxWords: number; targetWords?: number };
+  blueprintSectionID?: string;
   storyArcBeatID: string;
+  sourceBlueprintSectionIDs?: string[];
   recipeRequirementIDs?: string[];
   arcObligationEvidence?: Record<string, Array<{ field: "dramaticEvent" | "resultingChange" | "terminalState"; quote: string }>>;
 }
@@ -2198,6 +2237,7 @@ export function validateRequest(req: unknown): string | null {
     }
   }
   if (r.requestedFormat !== undefined && !["novel", "shortStory", "other"].includes(r.requestedFormat)) return "requestedFormat must be novel, shortStory, or other";
+  if (r.planningPath !== undefined && r.planningPath !== "legacy_v1" && r.planningPath !== INTEGRATED_BLUEPRINT_PATH) return "planningPath is unsupported";
   if (r.modelID !== undefined && (typeof r.modelID !== "string" || r.modelID.trim() === "")) return "modelID must be a non-empty catalog model ID";
   if (r.reasoningEffort !== undefined && !["low", "medium", "high"].includes(r.reasoningEffort as string)) return "reasoningEffort must be low, medium, or high";
   if (
@@ -2248,7 +2288,11 @@ export function projectedTokenRange(suggestions: Array<{ container: string }>): 
   }, [0, 0]);
 }
 
-export type PlannedSectionLike = { container?: string | null };
+export type PlannedSectionLike = {
+  container?: string | null;
+  targetWords?: number | null;
+  plannedWordRange?: { minWords?: number; maxWords?: number; targetWords?: number | null } | null;
+};
 
 export function projectedExpectedTokens(suggestions: PlannedSectionLike[]): number {
   // Provider and legacy telemetry only. Do not use these token estimates to
@@ -2261,9 +2305,13 @@ export function projectedExpectedTokens(suggestions: PlannedSectionLike[]): numb
 
 export function projectedExpectedWords(suggestions: PlannedSectionLike[]): number {
   return suggestions.reduce((total, suggestion) => {
+    const explicitTarget = suggestion.targetWords ?? suggestion.plannedWordRange?.targetWords;
+    if (typeof explicitTarget === "number" && Number.isFinite(explicitTarget) && explicitTarget > 0) {
+      return total + explicitTarget;
+    }
     const container = suggestion.container ?? "";
     if (Object.hasOwn(NOVEL_CONTAINER_WORD_TARGETS, container)) {
-      return total + NOVEL_CONTAINER_WORD_TARGETS[container as typeof NOVEL_LEAF_CONTAINERS[number]];
+      return total + authoritativePlannedWords(suggestion);
     }
     // Existing non-novel/legacy section types retain their historical estimate.
     const [min, max] = CONTAINER_EXPECTED_RANGES[container] ?? [800, 1800];
@@ -5794,7 +5842,7 @@ function exhaustedSuggestionBillingMessage(settledCredits: number | null): strin
 }
 
 export const SUGGESTION_RUN_RECOVERY_COLUMNS =
-  "id, status, suggestions, warnings, error_code, error, diagnostics, planning_state, story_material, created_at, updated_at, completed_at, credit_cost_charged, remaining_credits, request_json, project_id, idempotency_key, request_fingerprint, attempt_count, lease_expires_at";
+  "id, status, suggestions, warnings, error_code, error, diagnostics, planning_state, story_material, story_blueprint, story_blueprint_raw_response, planning_path, created_at, updated_at, completed_at, credit_cost_charged, remaining_credits, request_json, project_id, idempotency_key, request_fingerprint, attempt_count, lease_expires_at";
 
 /** Read the persisted row after reclaim/reconciliation has completed. */
 export async function loadAuthoritativeSuggestionRun(db: any, runID: string): Promise<any | null> {
@@ -5828,6 +5876,8 @@ export function suggestionRunResponse(run: any): Record<string, unknown> {
     diagnostics: run.diagnostics,
     planningState: run.planning_state,
     storyMaterialEnrichment: run.story_material,
+    storyBlueprint: run.story_blueprint ?? null,
+    planningPath: run.planning_path ?? run.request_json?.planningPath ?? "legacy_v1",
     created_at: run.created_at,
     updated_at: run.updated_at,
     completed_at: run.completed_at,
@@ -6114,7 +6164,7 @@ export async function runSuggestionJob(
     lease_owner: workerToken,
     lease_expires_at: leaseExpiry(),
   }).eq("id", runId).eq("status", "pending")
-    .select("id, credit_cost_charged, remaining_credits, story_material, suggestions, diagnostics, planning_context, planning_context_hash, planning_context_version, planning_state, planning_state_version")
+    .select("id, credit_cost_charged, remaining_credits, story_material, story_blueprint, story_blueprint_raw_response, planning_path, suggestions, diagnostics, planning_context, planning_context_hash, planning_context_version, planning_state, planning_state_version")
     .maybeSingle();
   if (claim.error || !claim.data) return;
   const claimedRun: any = claim.data;
@@ -6161,6 +6211,9 @@ export async function runSuggestionJob(
     assertDurableUpdateSucceeded(result);
     return result;
   };
+  // Persist the selected planning path before any provider work so recovery
+  // cannot infer integrated versus legacy behavior from later checkpoints.
+  await updateRun({ planning_path: body.planningPath ?? "legacy_v1" });
   let plannedMinimumSections: number | null = null;
   let providerModelForAlert: string | null = null;
   let latestValidSuggestions: Suggestion[] = Array.isArray(claimedRun.suggestions)
@@ -6311,8 +6364,23 @@ export async function runSuggestionJob(
           if (validateResponse) await validateResponse(providerResult.content, providerResult.finishReason);
           return providerResult.content;
         },
-        beforeSettlement: action === "outline-semantic-repair-batch"
+        beforeSettlement: action === "outline-semantic-repair-batch" || action === "integrated-blueprint-creative"
           ? async (content, providerResult, context) => {
+            if (action === "integrated-blueprint-creative") {
+              const checkpointDiagnostics = {
+                ...diagnostics,
+                stage: "integrated_creative_raw_checkpointed",
+                integratedCreativeProviderCheckpoint: {
+                  action,
+                  finishReason: providerResult.finishReason ?? null,
+                  attemptKey: context.attemptKey,
+                  checkpointedAt: new Date().toISOString(),
+                },
+              };
+              diagnostics = checkpointDiagnostics;
+              await updateRun({ story_blueprint_raw_response: content, diagnostics: checkpointDiagnostics });
+              return;
+            }
             // The checkpoint must be parseable before settlement. Replacement
             // quality is intentionally validated after replay; malformed JSON
             // is not a usable paid checkpoint and therefore must not settle.
@@ -6441,6 +6509,106 @@ export async function runSuggestionJob(
         lease_expires_at: null,
       });
     };
+
+    // Experimental integrated path: one paid creative response becomes the
+    // authoritative blueprint, is checkpointed, and is then deterministically
+    // packaged into the existing section contract. No legacy enrichment,
+    // causal-architecture, allocation, repair, or expansion call is allowed.
+    if (body.planningPath === INTEGRATED_BLUEPRINT_PATH) {
+      const integratedTarget = requestedStoryMaterialFormat(body) === "novel"
+        ? NOVEL_PREFERRED_MIN_WORDS
+        : integratedTargetWords(requestedStoryMaterialFormat(body));
+      const integrated = integratedBlueprintPrompt({
+        recipe: body.recipe,
+        arc: body.arcTemplate,
+        requestedFormat: requestedStoryMaterialFormat(body),
+        targetWords: integratedTarget,
+        existingSections: body.existingSections ?? [],
+        authorInstructions: body.hint,
+        permittedRecipeRequirementIDs: deriveRecipeObligations(body.recipe as any).map((obligation) => obligation.id),
+      });
+      planningState = { ...planningState, path: INTEGRATED_BLUEPRINT_PATH, phase: "creative_pending", nextAction: "integrated-creative" };
+      diagnostics = { ...diagnostics, stage: "integrated_creative_pending", planningPath: INTEGRATED_BLUEPRINT_PATH };
+      const checkpointedBlueprint = claimedRun.story_blueprint
+        ? parseStoryBlueprint(claimedRun.story_blueprint)
+        : null;
+      let resolvedBlueprint: StoryBlueprint;
+      if (checkpointedBlueprint) {
+        resolvedBlueprint = checkpointedBlueprint;
+      } else {
+        const rawContent = typeof claimedRun.story_blueprint_raw_response === "string"
+          ? claimedRun.story_blueprint_raw_response
+          : null;
+        if (rawContent) {
+          resolvedBlueprint = parseStoryBlueprint(parseOutlineJSON(rawContent));
+        } else {
+          const raw = await billableCall(
+            integrated.system,
+            integrated.user,
+            OUTLINE_OUTPUT_TOKEN_BUDGET,
+            { type: "json_schema", json_schema: { name: "story_blueprint", strict: true, schema: BLUEPRINT_OUTPUT_CONTRACT } },
+            "integrated-blueprint-creative",
+          );
+          resolvedBlueprint = parseStoryBlueprint(parseOutlineJSON(raw.content, raw.finishReason));
+        }
+      }
+      // This is the paid-stage checkpoint. If packaging or completion fails,
+      // recovery can reuse this exact blueprint without another provider call.
+      planningState = { ...planningState, phase: "creative_checkpointed", nextAction: "package-blueprint" };
+      const authoredCharacterCoverage = assessAuthoredCharacterCoverage(body.recipe, resolvedBlueprint);
+      const duplicateNarrativeSignals = assertDistinctBlueprintNarrative(resolvedBlueprint.sections);
+      diagnostics = { ...diagnostics, stage: "integrated_creative_checkpointed", blueprintSectionCount: resolvedBlueprint.sections.length, blueprintCharacterCount: resolvedBlueprint.characters.length, authoredCharacterCoverage, duplicateNarrativeSignals, normalizationDiagnostics: resolvedBlueprint.normalizationDiagnostics ?? [], creativeCallReused: checkpointedBlueprint !== null, providerCallCount: workerSlice.dispatchCount };
+      if (authoredCharacterCoverage.missing.length > 0) {
+        diagnostics = {
+          ...diagnostics,
+          authoredCharacterCoverageAssessment: "needs_review",
+          authoredCharacterCoverageMissing: authoredCharacterCoverage.missing,
+        };
+      }
+      if (!checkpointedBlueprint) await updateRun({ story_blueprint: resolvedBlueprint, planning_state: planningState, diagnostics });
+      const validRecipeRequirementIDs = new Set(deriveRecipeObligations(body.recipe as any).map((obligation) => obligation.id));
+      const packagingBlueprint: StoryBlueprint = {
+        ...resolvedBlueprint,
+        sections: resolvedBlueprint.sections.map((section) => {
+          const retained = section.recipeRequirementIDs.filter((requirementID) => validRecipeRequirementIDs.has(requirementID));
+          const dropped = section.recipeRequirementIDs.filter((requirementID) => !validRecipeRequirementIDs.has(requirementID));
+          if (dropped.length > 0) {
+            diagnostics = {
+              ...diagnostics,
+              metadataNormalization: [
+                ...((diagnostics.metadataNormalization as string[] | undefined) ?? []),
+                `dropped unknown recipe requirement IDs from ${section.id}: ${dropped.join(", ")}`,
+              ],
+            };
+          }
+          return { ...section, recipeRequirementIDs: retained };
+        }),
+      };
+      const packagingDiagnostics: BlueprintPackagingDiagnostics = {};
+      const packaged = packageBlueprint(packagingBlueprint, body.arcTemplate.beats, integratedTarget, body.existingSections ?? [], packagingDiagnostics);
+      diagnostics = { ...diagnostics, packagingDiagnostics };
+      const suggestions: Suggestion[] = packaged.map((section) => ({
+        ...section,
+        storyArcBeatID: section.storyArcBeatID as string,
+        blueprintSectionID: section.blueprintSectionID,
+        dramaticFunction: section.dramaticFunction as DramaticFunction,
+        plannedWordRange: section.plannedWordRange,
+      }));
+      if (requestedStoryMaterialFormat(body) === "novel") {
+        const scale = evaluateNovelScale(suggestions, body.existingSections ?? []);
+        if (!scale.meetsMinimum) {
+          diagnostics = {
+            ...diagnostics,
+            novelScaleAssessment: "preferred_target_shortfall",
+            novelScaleShortfallWords: Math.max(0, NOVEL_PREFERRED_MIN_WORDS - scale.projectedWords),
+          };
+        }
+      }
+      planningState = { ...planningState, phase: "packaged", nextAction: "complete" };
+      await updateRun({ suggestions, planning_state: planningState, diagnostics: { ...diagnostics, stage: "integrated_packaged", packagedSectionCount: suggestions.length, projectedWords: packaged.reduce((total, section) => total + section.plannedWordRange.targetWords, 0), targetWords: integratedTarget } });
+      await completeValidatedOutline(suggestions, []);
+      return;
+    }
 
     const postValidatedOutline = async (
       initialSuggestions: Suggestion[],
@@ -7270,7 +7438,7 @@ Deno.serve(async (req: Request) => {
     const runId = searchParams.get("run_id");
     const projectId = searchParams.get("project_id");
     const runColumns =
-      "id, status, suggestions, warnings, error_code, error, diagnostics, planning_state, story_material, created_at, updated_at, completed_at, credit_cost_charged, remaining_credits, request_json, project_id, idempotency_key, request_fingerprint, attempt_count, lease_expires_at";
+      "id, status, suggestions, warnings, error_code, error, diagnostics, planning_state, story_material, story_blueprint, planning_path, created_at, updated_at, completed_at, credit_cost_charged, remaining_credits, request_json, project_id, idempotency_key, request_fingerprint, attempt_count, lease_expires_at";
 
     let run: any = null;
     let error: any = null;
@@ -7656,6 +7824,7 @@ Deno.serve(async (req: Request) => {
     idempotency_key: identity.key,
     request_fingerprint: identity.fingerprint,
     request_json: body,
+    planning_path: body.planningPath ?? "legacy_v1",
     status: "pending",
   }).select("id, status, created_at, updated_at, suggestions, warnings, error_code, error, credit_cost_charged, remaining_credits, request_json").maybeSingle();
 
@@ -7670,7 +7839,7 @@ Deno.serve(async (req: Request) => {
       return errorResponse("db_error", insert.error.message ?? "Could not create suggestion run", 500);
     }
     const existing = await db.from("outline_suggestion_runs")
-      .select("id, status, created_at, updated_at, suggestions, warnings, error_code, error, diagnostics, planning_state, story_material, credit_cost_charged, remaining_credits, request_json, lease_expires_at, attempt_count, request_fingerprint")
+      .select("id, status, created_at, updated_at, suggestions, warnings, error_code, error, diagnostics, planning_state, story_material, story_blueprint, planning_path, credit_cost_charged, remaining_credits, request_json, lease_expires_at, attempt_count, request_fingerprint")
       .eq("user_id", user.id).eq("idempotency_key", identity.key).single();
     if (existing.error || !existing.data) return errorResponse("db_error", existing.error?.message ?? "Could not resolve suggestion run", 500);
     run = existing.data;

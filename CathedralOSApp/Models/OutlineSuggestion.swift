@@ -5,6 +5,11 @@ import Foundation
 // Phase 2 of novel-building per docs/novel-building.md.
 
 struct OutlineSuggestion: Codable, Identifiable, Equatable {
+    struct PlannedWordRange: Codable, Equatable {
+        let minWords: Int
+        let maxWords: Int
+        let targetWords: Int?
+    }
     let title: String
     let summary: String
     let container: String
@@ -14,6 +19,8 @@ struct OutlineSuggestion: Codable, Identifiable, Equatable {
     let dramaticEvent: String?
     let resultingChange: String?
     let terminalState: String?
+    let blueprintSectionID: String?
+    let plannedWordRange: PlannedWordRange?
     let storyArcBeatID: String
     /// Server-derived recipe obligations materially advanced by this section.
     /// Optional for compatibility with older suggestion responses.
@@ -22,6 +29,36 @@ struct OutlineSuggestion: Codable, Identifiable, Equatable {
     /// Client-side stable identity for SwiftUI lists. The edge function does not
     /// emit an id field; titles are unique within a response so they're safe.
     var id: String { title }
+
+    init(
+        title: String,
+        summary: String,
+        container: String,
+        pov: String,
+        terminalBeat: String,
+        entryState: String?,
+        dramaticEvent: String?,
+        resultingChange: String?,
+        terminalState: String?,
+        blueprintSectionID: String? = nil,
+        storyArcBeatID: String,
+        recipeRequirementIDs: [String]?,
+        plannedWordRange: PlannedWordRange? = nil
+    ) {
+        self.title = title
+        self.summary = summary
+        self.container = container
+        self.pov = pov
+        self.terminalBeat = terminalBeat
+        self.entryState = entryState
+        self.dramaticEvent = dramaticEvent
+        self.resultingChange = resultingChange
+        self.terminalState = terminalState
+        self.blueprintSectionID = blueprintSectionID
+        self.storyArcBeatID = storyArcBeatID
+        self.recipeRequirementIDs = recipeRequirementIDs
+        self.plannedWordRange = plannedWordRange
+    }
 }
 
 // MARK: - Request types (mirror of the edge function contract)
@@ -62,6 +99,7 @@ struct OutlineSuggestionRequest: Codable {
     let modelID: String?
     /// Optional model-specific reasoning level. Currently honored only by GPT-6 Luna, GPT-6.1 Sol, and GPT-6 Astra.
     let reasoningEffort: String?
+    let planningPath: String?
 
     init(
         recipe: PromptPackExportPayload,
@@ -73,7 +111,8 @@ struct OutlineSuggestionRequest: Codable {
         project_lineage_id: UUID?,
         requestedFormat: String?,
         modelID: String? = nil,
-        reasoningEffort: String? = nil
+        reasoningEffort: String? = nil,
+        planningPath: String? = nil
     ) {
         self.recipe = recipe
         self.arcTemplate = arcTemplate
@@ -85,6 +124,7 @@ struct OutlineSuggestionRequest: Codable {
         self.requestedFormat = requestedFormat
         self.modelID = modelID
         self.reasoningEffort = reasoningEffort
+        self.planningPath = planningPath
     }
 
     func withModelID(_ modelID: String) -> OutlineSuggestionRequest {
@@ -92,7 +132,7 @@ struct OutlineSuggestionRequest: Codable {
             recipe: recipe, arcTemplate: arcTemplate, hint: hint,
             existingSections: existingSections, idempotencyKey: idempotencyKey,
             outline_id: outline_id, project_lineage_id: project_lineage_id,
-            requestedFormat: requestedFormat, modelID: modelID, reasoningEffort: reasoningEffort
+            requestedFormat: requestedFormat, modelID: modelID, reasoningEffort: reasoningEffort, planningPath: planningPath
         )
     }
 
@@ -101,7 +141,7 @@ struct OutlineSuggestionRequest: Codable {
             recipe: recipe, arcTemplate: arcTemplate, hint: hint,
             existingSections: existingSections, idempotencyKey: idempotencyKey,
             outline_id: outline_id, project_lineage_id: project_lineage_id,
-            requestedFormat: requestedFormat, modelID: modelID, reasoningEffort: reasoningEffort
+            requestedFormat: requestedFormat, modelID: modelID, reasoningEffort: reasoningEffort, planningPath: planningPath
         )
     }
 }
@@ -165,6 +205,35 @@ struct ExistingSectionBlob: Codable {
     /// nil for manual/free-form sections (no story arc beat linkage).
     let storyArcBeatID: String?
     let recipeRequirementIDs: [String]?
+    let targetWords: Int?
+
+    init(
+        title: String,
+        summary: String,
+        container: String?,
+        pov: String?,
+        terminalBeat: String?,
+        entryState: String?,
+        dramaticEvent: String?,
+        resultingChange: String?,
+        terminalState: String?,
+        storyArcBeatID: String?,
+        recipeRequirementIDs: [String]?,
+        targetWords: Int? = nil
+    ) {
+        self.title = title
+        self.summary = summary
+        self.container = container
+        self.pov = pov
+        self.terminalBeat = terminalBeat
+        self.entryState = entryState
+        self.dramaticEvent = dramaticEvent
+        self.resultingChange = resultingChange
+        self.terminalState = terminalState
+        self.storyArcBeatID = storyArcBeatID
+        self.recipeRequirementIDs = recipeRequirementIDs
+        self.targetWords = targetWords
+    }
 }
 
 struct OutlineSuggestionJob: Codable {
@@ -185,11 +254,50 @@ struct OutlineSuggestionJob: Codable {
     let attemptCount: Int?
     let updatedAt: String?
     let leaseExpiresAt: String?
+    let storyBlueprint: JSONValue?
+    let planningPath: String?
 
     enum CodingKeys: String, CodingKey {
         case runID = "run_id"
         case status, suggestions, warnings, error, sourceRecipe, creditCostCharged, remainingCredits
         case errorCode, diagnostics, planningState, attemptCount, updatedAt, leaseExpiresAt
+        case storyBlueprint, planningPath
+    }
+
+    init(
+        runID: String,
+        status: String,
+        suggestions: [OutlineSuggestion]?,
+        warnings: [String]?,
+        error: String?,
+        errorCode: String?,
+        sourceRecipe: PromptPackExportPayload?,
+        creditCostCharged: Double?,
+        remainingCredits: Double?,
+        diagnostics: [String: JSONValue]?,
+        planningState: [String: JSONValue]?,
+        attemptCount: Int?,
+        updatedAt: String?,
+        leaseExpiresAt: String?,
+        storyBlueprint: JSONValue? = nil,
+        planningPath: String? = nil
+    ) {
+        self.runID = runID
+        self.status = status
+        self.suggestions = suggestions
+        self.warnings = warnings
+        self.error = error
+        self.errorCode = errorCode
+        self.sourceRecipe = sourceRecipe
+        self.creditCostCharged = creditCostCharged
+        self.remainingCredits = remainingCredits
+        self.diagnostics = diagnostics
+        self.planningState = planningState
+        self.attemptCount = attemptCount
+        self.updatedAt = updatedAt
+        self.leaseExpiresAt = leaseExpiresAt
+        self.storyBlueprint = storyBlueprint
+        self.planningPath = planningPath
     }
 }
 
@@ -201,6 +309,7 @@ struct OutlineSuggestionResponse: Codable {
 }
 
 struct OutlineSuggestionResult {
+    let runID: String?
     let suggestions: [OutlineSuggestion]
     let warnings: [String]
     let creditCostCharged: Double?
@@ -208,4 +317,26 @@ struct OutlineSuggestionResult {
     /// Exact canonical recipe sent to the planner; carried into Accept All so
     /// the outline can freeze immutable provenance instead of rereading project state.
     let sourceRecipe: PromptPackExportPayload
+    let storyBlueprint: JSONValue?
+    let planningPath: String?
+
+    init(
+        runID: String? = nil,
+        suggestions: [OutlineSuggestion],
+        warnings: [String],
+        creditCostCharged: Double?,
+        remainingCredits: Double?,
+        sourceRecipe: PromptPackExportPayload,
+        storyBlueprint: JSONValue? = nil,
+        planningPath: String? = nil
+    ) {
+        self.runID = runID
+        self.suggestions = suggestions
+        self.warnings = warnings
+        self.creditCostCharged = creditCostCharged
+        self.remainingCredits = remainingCredits
+        self.sourceRecipe = sourceRecipe
+        self.storyBlueprint = storyBlueprint
+        self.planningPath = planningPath
+    }
 }

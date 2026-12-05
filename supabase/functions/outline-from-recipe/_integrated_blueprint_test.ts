@@ -1,0 +1,248 @@
+import { assert, assertEquals, assertStringIncludes, assertThrows } from "https://deno.land/std@0.224.0/assert/mod.ts";
+import { assertDistinctBlueprintNarrative, assessAuthoredCharacterCoverage, blueprintContextForSection, integratedBlueprintPrompt, packageBlueprint, parseStoryBlueprint, projectedBlueprintWords, type StoryBlueprintSection } from "./_integrated_blueprint.ts";
+
+function fixture() {
+  return {
+    schema: "cathedralos.story_blueprint", version: 1,
+    identity: { premise: "A cartographer changes the city by drawing it", genre: "speculative", tone: "strange", narrativeApproach: "close", intendedExperience: "wonder", endingDirection: "irreversible transformation" },
+    characters: [
+      { id: "mapmaker", name: "Mara", role: "principal", personality: "precise", motivations: "to be remembered", contradictions: "fears discovery", relationships: [], trajectory: "accepts responsibility", provenance: "authored" },
+      { id: "witness", name: "Ivo", role: "supporting", personality: "curious", motivations: "to understand", contradictions: "lies to himself", relationships: [], trajectory: "becomes an agent", provenance: "generated" },
+    ],
+    relationships: [], world: { locations: ["the flooded archive"], institutions: [], rules: ["drawn streets become real"], importantObjects: ["the red pencil"], constraints: ["the map must be witnessed"] },
+    sections: [
+      { id: "s1", title: "The First Line", summary: "Mara tests the rule", participatingCharacterIDs: ["mapmaker", "witness"], entryCircumstances: "The archive is closed", dramaticEvent: "Mara draws a street", resultingChange: "A door appears", closingCircumstances: "Ivo crosses it", narrativeScale: "developedScene", pov: "thirdPersonLimited", dramaticFunction: "setup", recipeRequirementIDs: [], arcBeatID: "setup" },
+      { id: "s2", title: "The City Answers", summary: "The city moves", participatingCharacterIDs: ["mapmaker"], entryCircumstances: "The door is open", dramaticEvent: "The city redraws Mara", resultingChange: "Her identity becomes public", closingCircumstances: "She burns the map", narrativeScale: "setPiece", pov: "firstPerson", dramaticFunction: "climax", recipeRequirementIDs: [], arcBeatID: "climax" },
+    ],
+    knowledge: { characterKnowledge: [{ characterID: "mapmaker", knownFacts: ["the map changes the city"], withheldFacts: [] }, { characterID: "witness", knownFacts: [], withheldFacts: ["the city is observing"] }], relationshipDevelopments: [], revelationTiming: [{ revelation: "the city is observing", sectionID: "s2" }] },
+    outcomes: { transformations: ["Mara accepts responsibility"], revelations: ["the city is observing"], climax: "Mara burns the map", irreversibleConsequences: ["the old city is gone"], finalStates: ["a witnessed new city"], unresolvedThreads: [] },
+  };
+}
+
+Deno.test("integrated prompt carries canonical recipe and arc in one creative call", () => {
+  const prompt = integratedBlueprintPrompt({ recipe: { selectedCharacters: ["Mara"] }, arc: { name: "Three Turns", beats: [{ id: "setup" }] }, requestedFormat: "novel", targetWords: 120000, existingSections: [] });
+  assertStringIncludes(prompt.system, "only creative planning call");
+  assertStringIncludes(prompt.system, "creative risks");
+  assertStringIncludes(prompt.system, "120,000");
+  assertStringIncludes(prompt.user, "selectedCharacters");
+  assertStringIncludes(prompt.user, "targetFinishedProseWords");
+  assertStringIncludes(prompt.user, "cathedralos.story_blueprint");
+});
+
+Deno.test("packaging preserves event identity and order without creative repair", () => {
+  const blueprint = parseStoryBlueprint(fixture());
+  const packaged = packageBlueprint(blueprint, [{ id: "setup" }, { id: "climax" }]);
+  assertEquals(packaged.map((s) => s.title), ["The First Line", "The City Answers"]);
+  assertEquals(packaged.map((s) => s.dramaticEvent), ["Mara draws a street", "The city redraws Mara"]);
+  assertEquals(packaged.map((s) => s.storyArcBeatID), ["setup", "climax"]);
+  assertEquals(packaged[0].container, "developedScene");
+  assertEquals(packaged.map((s) => s.blueprintSectionID), ["s1", "s2"]);
+});
+
+Deno.test("section context preserves generated character and world facts while fencing future events", () => {
+  const context = blueprintContextForSection(parseStoryBlueprint(fixture()), "s1");
+  assertStringIncludes(context, "drawn streets become real");
+  assertStringIncludes(context, "Ivo");
+  assertStringIncludes(context, "Future planned developments (not yet realized; do not disclose early;");
+  assertStringIncludes(context, "The city redraws Mara");
+});
+
+Deno.test("blueprint parser rejects malformed or empty creative output", () => {
+  assertThrows(() => parseStoryBlueprint({ schema: "cathedralos.story_blueprint", version: 1 }), Error);
+  const empty = fixture();
+  empty.sections = [];
+  assertThrows(() => parseStoryBlueprint(empty), Error);
+  assert(parseStoryBlueprint(fixture()).characters.length === 2);
+});
+
+Deno.test("blueprint parser preserves duplicate material as an internal QA signal without rejecting the story", () => {
+  const duplicate = fixture();
+  duplicate.sections = [
+    { ...duplicate.sections[0], id: "duplicate-a" },
+    { ...duplicate.sections[0], id: "duplicate-b", title: "A different label" },
+  ];
+  duplicate.knowledge.revelationTiming = [{ revelation: "the city is observing", sectionID: "duplicate-b" }];
+  const parsedDuplicate = parseStoryBlueprint(duplicate);
+  assertEquals(parsedDuplicate.sections.length, 2);
+  assertEquals(assertDistinctBlueprintNarrative(parsedDuplicate.sections), [
+    "duplicate dramatic event: Mara draws a street",
+    "duplicate narrative development: A different label",
+  ]);
+
+  const callback = fixture();
+  callback.sections = [
+    { ...callback.sections[0], id: "callback-a", title: "The First Line", dramaticEvent: "Mara draws a street", resultingChange: "A door appears" },
+    { ...callback.sections[0], id: "callback-b", title: "The Second Line", dramaticEvent: "Mara draws a second street", resultingChange: "A bridge appears", arcBeatID: "climax", dramaticFunction: "climax" },
+  ];
+  callback.knowledge.revelationTiming = [{ revelation: "the city is observing", sectionID: "callback-b" }];
+  assertEquals(parseStoryBlueprint(callback).sections.length, 2);
+});
+
+Deno.test("recoverable character and knowledge references are dropped without losing narrative sections", () => {
+  const raw = fixture();
+  raw.sections[0].participatingCharacterIDs = ["mapmaker", "missing-character"];
+  raw.relationships = [{ fromCharacterID: "mapmaker", toCharacterID: "missing-character", nature: "unknown", trajectory: "unknown" }];
+  raw.knowledge.characterKnowledge.push({ characterID: "missing-character", knownFacts: ["noise"], withheldFacts: [] });
+  raw.knowledge.relationshipDevelopments = [{ fromCharacterID: "mapmaker", toCharacterID: "missing-character", development: "noise" }];
+  raw.knowledge.revelationTiming = [{ revelation: "noise", sectionID: "missing-section" }];
+  const parsed = parseStoryBlueprint(raw);
+  assertEquals(parsed.sections[0].participatingCharacterIDs, ["mapmaker"]);
+  assertEquals(parsed.relationships, []);
+  assertEquals(parsed.knowledge.characterKnowledge.length, 2);
+  assertEquals(parsed.knowledge.characterKnowledge.some((item) => item.characterID === "missing-character"), false);
+  assertEquals(parsed.knowledge.relationshipDevelopments, []);
+  assertEquals(parsed.knowledge.revelationTiming, []);
+});
+
+Deno.test("missing generated identifiers are normalized without discarding narrative material", () => {
+  const raw = fixture();
+  delete (raw.characters[0] as { id?: string }).id;
+  delete (raw.sections[0] as { id?: string }).id;
+  raw.sections[0].arcBeatID = "";
+  const parsed = parseStoryBlueprint(raw);
+  assertEquals(parsed.characters[0].id, "character-1");
+  assertEquals(parsed.sections[0].id, "section-1");
+  assertEquals(parsed.sections.length, 2);
+});
+
+Deno.test("recoverable technical classifications normalize without changing narrative fields", () => {
+  const raw = fixture();
+  (raw.characters[0] as { role: string }).role = "lead character";
+  (raw.sections[0] as { narrativeScale: string; pov: string; dramaticFunction: string }).narrativeScale = "developed-scene";
+  (raw.sections[0] as { narrativeScale: string; pov: string; dramaticFunction: string }).pov = "third person limited";
+  (raw.sections[0] as { narrativeScale: string; pov: string; dramaticFunction: string }).dramaticFunction = "turning point";
+  const parsed = parseStoryBlueprint(raw);
+  assertEquals(parsed.characters[0].role, "supporting");
+  assertEquals(parsed.sections[0].narrativeScale, "developedScene");
+  assertEquals(parsed.sections[0].pov, "thirdPersonLimited");
+  assertEquals(parsed.sections[0].dramaticFunction, "escalation");
+  assertEquals(parsed.sections[0].dramaticEvent, "Mara draws a street");
+  assert(parsed.normalizationDiagnostics!.length >= 2);
+});
+
+Deno.test("exact duplicate packaging consolidates only redundant material and records the mapping", () => {
+  const raw = fixture();
+  raw.sections = [
+    { ...raw.sections[0], id: "same-a", recipeRequirementIDs: ["known"] },
+    { ...raw.sections[0], id: "same-b", recipeRequirementIDs: ["other"] },
+    { ...raw.sections[1], id: "different", dramaticEvent: "A different event", resultingChange: "A different consequence" },
+  ];
+  raw.knowledge.revelationTiming = [{ revelation: "the city is observing", sectionID: "different" }];
+  const blueprint = parseStoryBlueprint(raw);
+  const diagnostics: { consolidatedSections?: Array<{ duplicateSectionID: string; retainedSectionID: string }> } = {};
+  const packaged = packageBlueprint(blueprint, [{ id: "setup" }, { id: "climax" }], undefined, [], diagnostics);
+  assertEquals(packaged.map((section) => section.blueprintSectionID), ["same-a", "different"]);
+  assertEquals(packaged[0].sourceBlueprintSectionIDs, ["same-a", "same-b"]);
+  assertEquals(packaged[0].recipeRequirementIDs, ["known", "other"]);
+  assertEquals(diagnostics.consolidatedSections, [{ duplicateSectionID: "same-b", retainedSectionID: "same-a" }]);
+});
+
+Deno.test("section context follows the effective packaged sequence after consolidation", () => {
+  const raw = fixture();
+  raw.sections = [
+    { ...raw.sections[0], id: "same-a" },
+    { ...raw.sections[0], id: "same-b" },
+    { ...raw.sections[1], id: "late" },
+  ];
+  raw.knowledge.revelationTiming = [{ revelation: "the city is observing", sectionID: "late" }];
+  const blueprint = parseStoryBlueprint(raw);
+  const context = blueprintContextForSection(blueprint, "same-a", undefined, [
+    { packagedSectionID: "same-a", sourceSectionIDs: ["same-a", "same-b"] },
+    { packagedSectionID: "late", sourceSectionIDs: ["late"] },
+  ]);
+  assertEquals((context.match(/Mara draws a street/g) ?? []).length, 1);
+  assertStringIncludes(context, '"id":"late"');
+});
+
+Deno.test("authored character coverage requires stable IDs and rejects ambiguous names", () => {
+  const blueprint = parseStoryBlueprint(fixture());
+  const recipe = {
+    selectedCharacters: [
+      { id: "mapmaker", name: "Mara" },
+      { id: "missing", name: "Ivo" },
+      { name: "Mara" },
+    ],
+  };
+  const coverage = assessAuthoredCharacterCoverage(recipe, blueprint);
+  assertEquals(coverage.represented, ["mapmaker", "Mara"]);
+  assertEquals(coverage.missing, ["missing"]);
+
+  const duplicateNameBlueprint = parseStoryBlueprint({
+    ...fixture(),
+    characters: [
+      ...fixture().characters,
+      { ...fixture().characters[0], id: "other-mapmaker", name: "Mara" },
+    ],
+  });
+  const duplicateCoverage = assessAuthoredCharacterCoverage({ selectedCharacters: [{ name: "Mara" }] }, duplicateNameBlueprint);
+  assertEquals(duplicateCoverage.represented, []);
+  assertEquals(duplicateCoverage.missing, ["Mara"]);
+});
+
+Deno.test("novel packaging deterministically reconciles heterogeneous sections toward the target", () => {
+  const raw = fixture();
+  raw.sections = Array.from({ length: 40 }, (_, index) => ({
+    ...raw.sections[index % 2],
+    id: `section_${index + 1}`,
+    title: `Section ${index + 1}`,
+    dramaticEvent: `Distinct event ${index + 1}`,
+    resultingChange: `Distinct consequence ${index + 1}`,
+    closingCircumstances: `Closing state ${index + 1}`,
+    arcBeatID: index % 2 === 0 ? "setup" : "climax",
+  }));
+  raw.knowledge.revelationTiming = [{ revelation: "the city is observing", sectionID: "section_2" }];
+  const blueprint = parseStoryBlueprint(raw);
+  const packaged = packageBlueprint(blueprint, [{ id: "setup" }, { id: "climax" }], 115000);
+  assertEquals(packaged.map((section) => section.blueprintSectionID), raw.sections.map((section) => section.id));
+  assert(projectedBlueprintWords(packaged) >= 115000);
+  assert(packaged.some((section) => section.container !== "scene"));
+  const residual = packageBlueprint(parseStoryBlueprint(fixture()), [{ id: "setup" }, { id: "climax" }], 115000, [{ container: "chapter", targetWords: 114000 }]);
+  assert(projectedBlueprintWords(residual) <= 115000 - 114000 + 4200);
+});
+
+Deno.test("integrated packaging covers the requested allocation matrix without inventing sections", () => {
+  const arc = [{ id: "setup" }, { id: "climax" }];
+  const makeBlueprint = (count: number, scale: StoryBlueprintSection["narrativeScale"] = "scene") =>
+    parseStoryBlueprint({
+      ...fixture(),
+      knowledge: { ...fixture().knowledge, revelationTiming: count > 1 ? [{ revelation: "the city is observing", sectionID: "matrix-2" }] : [] },
+      sections: Array.from({ length: count }, (_, index) => ({
+        ...fixture().sections[index % 2],
+        id: `matrix-${index + 1}`,
+        title: `Matrix section ${index + 1}`,
+        summary: `Distinct development ${index + 1}`,
+        dramaticEvent: `Distinct event ${index + 1}`,
+        resultingChange: `Distinct consequence ${index + 1}`,
+        closingCircumstances: `Distinct closing state ${index + 1}`,
+        narrativeScale: scale,
+        arcBeatID: index % 2 === 0 ? "setup" : "climax",
+      })),
+    });
+
+  const cases = [
+    { name: "40-section novel", count: 40, target: 115000, minimum: 115000 },
+    { name: "45-section novel", count: 45, target: 115000, minimum: 115000 },
+    { name: "impossible single-section target", count: 1, target: 115000, minimum: 0, scale: "chapter" as const },
+    { name: "short-story target", count: 2, target: 5250, minimum: 5250 },
+  ];
+
+  for (const testCase of cases) {
+    const packaged = packageBlueprint(
+      makeBlueprint(testCase.count, testCase.scale),
+      arc,
+      testCase.target,
+    );
+    assertEquals(packaged.length, testCase.count, `${testCase.name}: packaging must not invent sections`);
+    assertEquals(new Set(packaged.map((section) => section.blueprintSectionID)).size, testCase.count, `${testCase.name}: stable section IDs`);
+    assertEquals(packaged.every((section) => section.plannedWordRange.minWords <= section.plannedWordRange.targetWords && section.plannedWordRange.targetWords <= section.plannedWordRange.maxWords), true, `${testCase.name}: legal word ranges`);
+    if (testCase.minimum > 0) assert(projectedBlueprintWords(packaged) >= testCase.minimum, `${testCase.name}: target is reached deterministically`);
+    else assert(projectedBlueprintWords(packaged) < testCase.target, `${testCase.name}: impossible target remains bounded`);
+  }
+
+  const partiallyCompleted = packageBlueprint(makeBlueprint(2), arc, 15000, [{ container: "chapter", targetWords: 10000 }]);
+  assert(partiallyCompleted.every((section) => section.plannedWordRange.minWords <= section.plannedWordRange.targetWords && section.plannedWordRange.targetWords <= section.plannedWordRange.maxWords));
+  assert(projectedBlueprintWords(partiallyCompleted) <= 15000, "new allocation never exceeds the total target");
+
+  const existingWithoutExplicitTarget = packageBlueprint(makeBlueprint(4), arc, 115000, [{ container: "chapter" }]);
+  assert(existingWithoutExplicitTarget.every((section) => section.plannedWordRange.minWords <= section.plannedWordRange.targetWords && section.plannedWordRange.targetWords <= section.plannedWordRange.maxWords));
+});

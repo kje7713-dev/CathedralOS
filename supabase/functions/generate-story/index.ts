@@ -61,6 +61,7 @@ import { resolveAudienceFields, validateAudienceCompatibility } from "./_audienc
 import { notifyProviderBillingUnavailable } from "../_shared/_operator_alert.ts";
 import { canonicalUUID } from "../_shared/uuid.ts";
 import { verifyRunOutlineToken } from "../_shared/run-outline-auth.ts";
+import { blueprintContextForSection, parseStoryBlueprint } from "../outline-from-recipe/_integrated_blueprint.ts";
 import {
   durableRunContainsSection,
   isTrustedInternalRequest,
@@ -1364,6 +1365,7 @@ async function fetchOutlineSectionContext(
     position: number;
     outline_id: string;
     story_arc_beat_id: string | null;
+    blueprint_section_id: string | null;
   } | null;
   storyArc: {
     name?: string;
@@ -1386,6 +1388,7 @@ async function fetchOutlineSectionContext(
     position: number;
     outline_id: string;
     story_arc_beat_id: string | null;
+    blueprint_section_id: string | null;
   } | null = null;
   let storyArc: {
     name?: string;
@@ -1405,7 +1408,7 @@ async function fetchOutlineSectionContext(
     const { data: sectionRow, error: sectionErr } = await adminClient
       .from("outline_sections")
       .select(
-        "id, title, summary, container, pov, terminal_beat, position, outline_id, story_arc_beat_id",
+        "id, title, summary, container, pov, terminal_beat, position, outline_id, story_arc_beat_id, blueprint_section_id",
       )
       .eq("id", outlineSectionId)
       .maybeSingle();
@@ -1435,6 +1438,9 @@ async function fetchOutlineSectionContext(
       position: Number(sectionRow.position ?? 0),
       outline_id: String(sectionRow.outline_id),
       story_arc_beat_id: (sectionRow.story_arc_beat_id ?? null) as
+        | string
+        | null,
+      blueprint_section_id: (sectionRow.blueprint_section_id ?? null) as
         | string
         | null,
     };
@@ -1510,6 +1516,40 @@ async function fetchOutlineSectionContext(
       }`,
     );
     return { section: null, storyArc: {} };
+  }
+}
+
+export async function fetchGeneratedStoryKnowledgeContext(
+  adminClient: any,
+  outlineSectionCtx: { section: { id: string; outline_id: string; blueprint_section_id?: string | null } | null },
+  requestedSectionID?: string | null,
+): Promise<string> {
+  if (!outlineSectionCtx.section) {
+    if (requestedSectionID) throw new Error("outline section context could not be resolved; refusing provider dispatch");
+    return "";
+  }
+  try {
+    const { data, error } = await adminClient.from("outlines")
+      .select("story_blueprint,story_blueprint_mappings,planning_path,source_recipe_json")
+      .eq("id", outlineSectionCtx.section.outline_id)
+      .maybeSingle();
+    if (error) throw new Error(`outline planning-path lookup failed: ${error.message ?? JSON.stringify(error)}`);
+    if (!data) throw new Error("outline record could not be resolved; refusing provider dispatch");
+    if (data.planning_path !== "integrated_blueprint_v1") return "";
+    if (!data.story_blueprint || !outlineSectionCtx.section.blueprint_section_id) {
+      throw new Error("integrated outline is missing authoritative blueprint section mapping");
+    }
+    const context = blueprintContextForSection(
+      parseStoryBlueprint(data.story_blueprint),
+      outlineSectionCtx.section.blueprint_section_id,
+      data.source_recipe_json,
+      Array.isArray(data.story_blueprint_mappings) ? data.story_blueprint_mappings : [],
+    );
+    if (!context) throw new Error("integrated blueprint section mapping could not be resolved");
+    return context;
+  } catch (error) {
+    console.error("[generate-story] accepted blueprint context unavailable", error);
+    throw error;
   }
 }
 
@@ -1650,6 +1690,8 @@ export function buildPrompt(req: {
   plannedTargetWordsMin?: number;
   plannedTargetWordsMax?: number;
   futureOutlineContext?: string;
+  /** Server-derived accepted integrated StoryDonkey knowledge. */
+  generatedStoryKnowledgeContext?: string;
   // PR-360-Z cleanup pass: Story Arc Context (Kevin 2026-08-21 17:02 EDT).
   // Optional — when any field is set, the buildPrompt renders a
   // "## Story Arc Context" block between Project State and Section Contract.
@@ -2181,6 +2223,9 @@ Structural limits:
   // the cache-key for the upstream stable blocks).
   if (req.futureOutlineContext) {
     contextLines.push(req.futureOutlineContext, "");
+  }
+  if (req.generatedStoryKnowledgeContext) {
+    contextLines.push(req.generatedStoryKnowledgeContext, "");
   }
 
   if (hasSectionContext) {
@@ -3260,6 +3305,11 @@ async function handler(
     adminClient,
     body.outline_section_id,
   );
+  const generatedStoryKnowledgeContext = await fetchGeneratedStoryKnowledgeContext(
+    adminClient,
+    outlineSectionCtx,
+    body.outline_section_id,
+  );
   // Explicit diagnostic log so we can see whether the fetch succeeded
   // (Kevin 19:24 EDT smoke test showed RAG fields missing on Section 2,
   // suggesting the fire-and-forget never entered — either outline_section_id
@@ -3380,6 +3430,7 @@ async function handler(
     plannedTargetWordsMin: body.plannedTargetWordsMin,
     plannedTargetWordsMax: body.plannedTargetWordsMax,
     futureOutlineContext: body.futureOutlineContext,
+    generatedStoryKnowledgeContext,
     // PR-360-Z cleanup pass (Kevin 2026-08-21 17:47 EDT): Story Arc Context
     // resolved SERVER-SIDE from outlineSectionCtx (fetched via
     // fetchOutlineSectionContext at the top of the handler). Caller no longer

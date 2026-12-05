@@ -73,6 +73,7 @@ type Section = {
   targetWordsMin?: number | null;
   targetWordsMax?: number | null;
   recipeRequirementIDs?: string[] | null;
+  blueprintSectionID?: string | null;
 };
 type CanonicalRecipe = Record<string, unknown>;
 export function missingRequiredRecipeObligationIDs(recipe: CanonicalRecipe, sections: Array<{ id?: unknown; recipe_requirement_ids?: unknown; recipeRequirementIDs?: unknown }>): string[] {
@@ -102,6 +103,10 @@ type RequestBody = {
   project_lineage_id?: string | null;
   idempotency_key: string;
   source_recipe_json: CanonicalRecipe;
+  /** Optional authoritative blueprint from the isolated integrated planner. */
+  story_blueprint?: Record<string, unknown> | null;
+  planning_path?: string | null;
+  suggestion_run_id?: string | null;
   sections: Section[];
 };
 
@@ -584,6 +589,7 @@ async function runJob(runID: string, authHeader: string, userID: string) {
     );
     const sectionsPayload = normalizedSections.map((s) => ({
       id: s.id,
+      position: s.position,
       title: s.title,
       summary: s.summary,
       container: s.container,
@@ -594,11 +600,16 @@ async function runJob(runID: string, authHeader: string, userID: string) {
       resulting_change: s.resultingChange,
       terminal_state: s.terminalState,
       story_arc_beat_id: s.storyArcBeatID,
+      target_words: s.targetWords,
+      target_words_min: s.targetWordsMin,
+      target_words_max: s.targetWordsMax,
       recipe_requirement_ids: s.recipeRequirementIDs ?? [],
+      blueprint_section_id: s.blueprintSectionID ?? null,
     }));
-    const { data: commitResult, error: commitError } = await db.rpc(
-      "commit_outline_accept_run",
-      {
+    const commitFunction = normalizedRequest.planning_path === "integrated_blueprint_v1"
+      ? "commit_integrated_outline_accept_run"
+      : "commit_outline_accept_run";
+    const commitArgs = {
         p_run_id: runID,
         p_user_id: userID,
         p_outline_id: normalizedRequest.outline_id,
@@ -608,8 +619,15 @@ async function runJob(runID: string, authHeader: string, userID: string) {
         p_recipe_prompt_pack_name: String(recipeObj.promptPack?.name ?? ""),
         p_source_recipe_json: normalizedRequest.source_recipe_json,
         p_sections: sectionsPayload,
-      },
-    );
+        ...(commitFunction === "commit_integrated_outline_accept_run"
+          ? {
+            p_suggestion_run_id: normalizedRequest.suggestion_run_id,
+            p_planning_path: normalizedRequest.planning_path,
+            p_story_blueprint: normalizedRequest.story_blueprint,
+          }
+          : {}),
+      };
+    const { data: commitResult, error: commitError } = await db.rpc(commitFunction, commitArgs);
     if (commitError) {
       throw new Error(
         `Atomic Accept All commit failed: ${commitError.message}`,

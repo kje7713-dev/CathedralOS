@@ -249,6 +249,9 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
     @State private var suggestionSourceRecipe: PromptPackExportPayload?
     @State private var suggestionsLoading = false
     @State private var recoverableSuggestions: OutlineSuggestionResult?
+    @State private var suggestionBlueprint: JSONValue?
+    @State private var suggestionPlanningPath: String?
+    @State private var suggestionRunID: String?
     @State private var recoverableSuggestionFailureCode: String?
     @State private var recipeSelectionService = RecipeSelectionService()
     @State private var recipeSelection: RecipeSelectionResult?
@@ -554,6 +557,9 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 outline: currentOutline,
                 suggestions: suggestions,
                 sourceRecipe: suggestionSourceRecipe,
+                storyBlueprint: suggestionBlueprint,
+                planningPath: suggestionPlanningPath,
+                suggestionRunID: suggestionRunID,
                 project: project,
                 modelContext: modelContext,
                 onProjectRefreshed: onProjectRefreshed
@@ -566,6 +572,9 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         outline: Outline?,
         suggestions: [OutlineSuggestion],
         sourceRecipe: PromptPackExportPayload?,
+        storyBlueprint: JSONValue?,
+        planningPath: String?,
+        suggestionRunID: String?,
         project: StoryProject,
         modelContext: ModelContext,
         onProjectRefreshed: ((UUID, UUID?) -> Void)?
@@ -575,6 +584,9 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 outline: outline,
                 suggestions: suggestions,
                 sourceRecipe: sourceRecipe,
+                storyBlueprint: storyBlueprint,
+                planningPath: planningPath,
+                suggestionRunID: suggestionRunID,
                 project: project,
                 modelContext: modelContext,
                 onProjectRefreshed: handleProjectRefreshed,
@@ -789,6 +801,9 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             suggestionsLoading = false
             suggestions = result.suggestions
             suggestionSourceRecipe = result.sourceRecipe
+            suggestionBlueprint = result.storyBlueprint
+            suggestionPlanningPath = result.storyBlueprint == nil ? nil : "integrated_blueprint_v1"
+            suggestionRunID = result.runID
             recoverableSuggestions = result
             recoverableSuggestionFailureCode = completed.failureCode
             var feedback: String
@@ -956,12 +971,18 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 return
             }
             recoverableSuggestions = OutlineSuggestionResult(
+                runID: job.runID,
                 suggestions: suggestions,
                 warnings: job.warnings ?? [],
                 creditCostCharged: job.creditCostCharged,
                 remainingCredits: job.remainingCredits,
-                sourceRecipe: sourceRecipe
+                sourceRecipe: sourceRecipe,
+                storyBlueprint: job.storyBlueprint,
+                planningPath: job.planningPath
             )
+            suggestionBlueprint = job.storyBlueprint
+            suggestionPlanningPath = job.planningPath
+            suggestionRunID = job.runID
             recoverableSuggestionFailureCode = job.errorCode
         } catch {
             // Recovery is best-effort and must not block the normal Suggest flow.
@@ -973,6 +994,9 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         guard let result = recoverableSuggestions else { return }
         suggestions = result.suggestions
         suggestionSourceRecipe = result.sourceRecipe
+        suggestionBlueprint = result.storyBlueprint
+        suggestionPlanningPath = result.planningPath
+        suggestionRunID = result.runID
         showingSuggestionSheet = true
     }
 

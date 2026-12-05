@@ -21,6 +21,24 @@ Deno.test("Suggest Sections defaults missing model selection to GPT-6 Luna", () 
   assertEquals(canonicalizeNewPlanningRequest({ modelID: "gpt-6-luna" } as any).modelID, "gpt-6-luna");
 });
 
+Deno.test("integrated completion validation sums explicit allocated targets", () => {
+  const sections = [
+    { container: "scene", plannedWordRange: { targetWords: 70_000 } },
+    { container: "scene", plannedWordRange: { targetWords: 45_000 } },
+  ];
+  assertEquals(projectedExpectedWords(sections), 115_000);
+  assertEquals(evaluateNovelScale(sections).meetsMinimum, true);
+});
+
+Deno.test("projected word accounting honors existing section targets exactly once", () => {
+  const existing = [
+    { container: "chapter", targetWords: 100_000 },
+    { container: "chapter", plannedWordRange: { targetWords: 10_000 } },
+    { container: "chapter" },
+  ];
+  assertEquals(projectedExpectedWords(existing), 100_000 + 10_000 + NOVEL_CONTAINER_WORD_TARGETS.chapter);
+});
+
 Deno.test("outline suggestion polling contract preserves structured failures and success", async () => {
   const source = await Deno.readTextFile(
     "./supabase/functions/outline-from-recipe/index.ts",
@@ -6336,6 +6354,150 @@ function validatedWorkerBilling(
     return { featureResult: typeof content === "string" ? content : JSON.stringify(content), charged: true, actualCharge: 1, remainingCredits: 99 } as any;
   };
 }
+
+Deno.test("integrated worker completes one fixture-backed creative lifecycle without legacy planning calls", async () => {
+  const baseBody = await executableWorkerBody();
+  const body = {
+    ...baseBody,
+    planningPath: "integrated_blueprint_v1",
+    requestedFormat: "shortStory",
+    recipe: {
+      ...baseBody.recipe,
+      selectedCharacters: [
+        { id: "character-1", name: "Character 1", roles: ["survivor"], goals: ["Reach the route"], fears: ["Lose the route"] },
+        { id: "character-omitted", name: "An authored character omitted by the model" },
+      ],
+    },
+  } as any;
+  const blueprint = {
+    schema: "cathedralos.story_blueprint", version: 1,
+    identity: { premise: "A route closes", genre: "speculative", tone: "tense", narrativeApproach: "close", intendedExperience: "pressure", endingDirection: "costly survival" },
+    characters: [{ id: "character-1", name: "Character 1", role: "principal", personality: "alert", motivations: "reach safety", contradictions: "needs others", relationships: [], trajectory: "chooses responsibility", provenance: "authored" }],
+    relationships: [],
+    world: { locations: ["the route"], institutions: [], rules: ["the route closes at dusk"], importantObjects: ["the route key"], constraints: [] },
+    knowledge: { characterKnowledge: [{ characterID: "character-1", knownFacts: ["the route closes at dusk"], withheldFacts: ["the key is damaged"] }], relationshipDevelopments: [], revelationTiming: [{ revelation: "the key is damaged", sectionID: "integrated-s2" }] },
+    sections: [
+      { id: "integrated-s1", title: "The closing route", summary: "The route begins to close.", participatingCharacterIDs: ["character-1"], entryCircumstances: "The route is open.", dramaticEvent: "Character 1 races for the route.", resultingChange: "The route starts closing.", closingCircumstances: "The way narrows.", narrativeScale: "scene", pov: "thirdPersonLimited", dramaticFunction: "incitement", arcBeatID: "beat-1", recipeRequirementIDs: [], futureKnowledge: "The key will fail." },
+      { id: "integrated-s2", title: "The damaged key", summary: "The key fails at the threshold.", participatingCharacterIDs: ["character-1"], entryCircumstances: "The route is narrowing.", dramaticEvent: "Character 1 uses the damaged key.", resultingChange: "Character 1 chooses to help another traveler.", closingCircumstances: "The route closes behind them.", narrativeScale: "scene", pov: "thirdPersonLimited", dramaticFunction: "resolution", arcBeatID: "beat-2", recipeRequirementIDs: [], futureKnowledge: null },
+    ],
+    outcomes: { transformations: ["Character 1 chooses responsibility"], revelations: ["the key is damaged"], climax: "Character 1 gives up the key", irreversibleConsequences: ["the route is lost"], finalStates: ["Character 1 survives outside the route"], unresolvedThreads: [] },
+  };
+  const rawResponse = JSON.stringify(blueprint);
+  const db = new ExecutableRunDb(checkpointedWorkerRow(body));
+  const actions: string[] = [];
+  const billable = async (request: any) => {
+    actions.push(request.action);
+    assertEquals(request.action, "integrated-blueprint-creative");
+    await request.beforeSettlement?.(rawResponse, { content: rawResponse, finishReason: "stop" }, { attemptKey: "integrated-fixture-attempt" });
+    return { featureResult: rawResponse, charged: true, actualCharge: 1, remainingCredits: 99 } as any;
+  };
+  await runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", {
+    db, model: { provider_model: "fixture-model" }, provider: {}, creditStore: {}, billableLLM: billable as any,
+  });
+  assertEquals(db.row.status, "completed", db.row.error ?? "no error");
+  assertEquals(actions, ["integrated-blueprint-creative"]);
+  assertEquals(db.row.story_blueprint_raw_response, rawResponse);
+  assertEquals(db.row.story_blueprint.identity.premise, "A route closes");
+  assertEquals(db.row.suggestions.map((item: any) => item.blueprintSectionID), ["integrated-s1", "integrated-s2"]);
+  assertEquals(db.row.planning_path, "integrated_blueprint_v1");
+  assertEquals(db.row.planning_state.phase, "completed");
+  assertEquals(db.row.diagnostics.authoredCharacterCoverageAssessment, "needs_review");
+  assertEquals(db.row.diagnostics.authoredCharacterCoverageMissing, ["character-omitted"]);
+});
+
+Deno.test("integrated worker interruption matrix replays durable identities without duplicate creative calls", async () => {
+  const baseBody = await executableWorkerBody();
+  const body = {
+    ...baseBody,
+    planningPath: "integrated_blueprint_v1",
+    requestedFormat: "novel",
+    recipe: {
+      ...baseBody.recipe,
+      selectedCharacters: [{ id: "character-1", name: "Character 1", roles: ["survivor"], goals: ["Reach the route"], fears: ["Lose the route"] }],
+    },
+  } as any;
+  const blueprint = {
+    schema: "cathedralos.story_blueprint", version: 1,
+    identity: { premise: "A route closes", genre: "speculative", tone: "tense", narrativeApproach: "close", intendedExperience: "pressure", endingDirection: "costly survival" },
+    characters: [{ id: "character-1", name: "Character 1", role: "principal", personality: "alert", motivations: "reach safety", contradictions: "needs others", relationships: [], trajectory: "chooses responsibility", provenance: "authored" }],
+    relationships: [],
+    world: { locations: ["the route"], institutions: [], rules: ["the route closes at dusk"], importantObjects: ["the route key"], constraints: [] },
+    knowledge: { characterKnowledge: [{ characterID: "character-1", knownFacts: ["the route closes at dusk"], withheldFacts: ["the key is damaged"] }], relationshipDevelopments: [], revelationTiming: [{ revelation: "the key is damaged", sectionID: "integrated-s2" }] },
+    sections: [
+      { id: "integrated-s1", title: "The closing route", summary: "The route begins to close.", participatingCharacterIDs: ["character-1"], entryCircumstances: "The route is open.", dramaticEvent: "Character 1 races for the route.", resultingChange: "The route starts closing.", closingCircumstances: "The way narrows.", narrativeScale: "scene", pov: "thirdPersonLimited", dramaticFunction: "incitement", arcBeatID: "beat-1", recipeRequirementIDs: [], futureKnowledge: "The key will fail." },
+      { id: "integrated-s2", title: "The damaged key", summary: "The key fails at the threshold.", participatingCharacterIDs: ["character-1"], entryCircumstances: "The route is narrowing.", dramaticEvent: "Character 1 uses the damaged key.", resultingChange: "Character 1 chooses to help another traveler.", closingCircumstances: "The route closes behind them.", narrativeScale: "scene", pov: "thirdPersonLimited", dramaticFunction: "resolution", arcBeatID: "beat-2", recipeRequirementIDs: [], futureKnowledge: null },
+    ],
+    outcomes: { transformations: ["Character 1 chooses responsibility"], revelations: ["the key is damaged"], climax: "Character 1 gives up the key", irreversibleConsequences: ["the route is lost"], finalStates: ["Character 1 survives outside the route"], unresolvedThreads: [] },
+  };
+  const rawResponse = JSON.stringify(blueprint);
+
+  const run = async (db: ExecutableRunDb, actions: string[], response = rawResponse) => {
+    await runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", {
+      db,
+      model: { provider_model: "fixture-model" },
+      provider: {},
+      creditStore: {},
+      billableLLM: async (request: any) => {
+        actions.push(request.action);
+        if (request.action !== "integrated-blueprint-creative") throw new Error(`unexpected provider action: ${request.action}`);
+        return { featureResult: response, charged: true, actualCharge: 1, remainingCredits: 99 } as any;
+      },
+    });
+  };
+
+  const completed = new ExecutableRunDb(checkpointedWorkerRow(body));
+  const normalActions: string[] = [];
+  await run(completed, normalActions);
+  assertEquals(completed.row.status, "completed");
+  assertEquals(normalActions, ["integrated-blueprint-creative"]);
+  const persistedSections = structuredClone(completed.row.suggestions);
+
+  const cases = [
+    { name: "before provider dispatch", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = null; row.suggestions = []; } },
+    { name: "immediately after provider response", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative" }; } },
+    { name: "after raw response checkpoint", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative" }; } },
+    { name: "before billing settlement", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative" }; } },
+    { name: "after billing settlement", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative" }; } },
+    { name: "during blueprint parsing", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = "{\"schema\":\"cathedralos.story_blueprint\""; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative" }; } },
+    { name: "after parsed blueprint persistence", setup: (row: any) => { row.status = "pending"; row.story_blueprint = blueprint; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_checkpointed", nextAction: "package-blueprint" }; } },
+    { name: "during deterministic packaging", setup: (row: any) => { row.status = "pending"; row.story_blueprint = blueprint; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_checkpointed", nextAction: "package-blueprint" }; } },
+    { name: "after packaging but before completion", setup: (row: any) => { row.status = "pending"; row.story_blueprint = blueprint; row.story_blueprint_raw_response = rawResponse; row.suggestions = persistedSections; row.planning_state = { version: 2, phase: "packaged", nextAction: "complete" }; } },
+    { name: "during resumed processing", setup: (row: any) => { row.status = "pending"; row.story_blueprint = blueprint; row.story_blueprint_raw_response = rawResponse; row.suggestions = persistedSections; row.planning_state = { version: 2, phase: "packaged", nextAction: "complete" }; } },
+  ];
+
+  for (const testCase of cases) {
+    const row = structuredClone(completed.row);
+    testCase.setup(row);
+    row.lease_owner = null;
+    row.lease_expires_at = null;
+    row.completed_at = null;
+    const db = new ExecutableRunDb(row);
+    const actions: string[] = [];
+    if (testCase.name === "before provider dispatch") {
+      // A lost claim is the pre-dispatch interruption: no creative call is
+      // made, and the subsequent claimant executes the one authoritative call.
+      db.singleClaimOnly = true;
+      db.claims = 1;
+      await run(db, actions);
+      assertEquals(actions, [], testCase.name);
+      db.claims = 0;
+      await run(db, actions);
+      assertEquals(actions, ["integrated-blueprint-creative"], testCase.name);
+    } else {
+      await run(db, actions, testCase.name === "during blueprint parsing" ? row.story_blueprint_raw_response : rawResponse);
+    }
+    if (testCase.name === "during blueprint parsing") {
+      assertEquals(db.row.status, "failed", testCase.name);
+      assertEquals(actions, [], testCase.name);
+    } else if (testCase.name !== "before provider dispatch") {
+      assertEquals(db.row.status, "completed", testCase.name);
+      assertEquals(actions, [], testCase.name);
+      assertEquals(db.row.story_blueprint.identity.premise, "A route closes", testCase.name);
+      assertEquals(db.row.suggestions.map((item: any) => item.blueprintSectionID), ["integrated-s1", "integrated-s2"], testCase.name);
+    }
+    if (testCase.name === "before provider dispatch") assertEquals(db.row.status, "completed", testCase.name);
+  }
+});
 
 function outputExhaustedBilling(actions: string[]) {
   return async (request: any) => {

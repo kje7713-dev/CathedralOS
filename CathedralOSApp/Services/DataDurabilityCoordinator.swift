@@ -576,6 +576,9 @@ final class DataDurabilityCoordinator: ObservableObject {
         startingPosition: Int,
         idempotencyKey: String,
         sourceRecipe: PromptPackExportPayload,
+        storyBlueprint: JSONValue? = nil,
+        planningPath: String? = nil,
+        suggestionRunID: String? = nil,
         context: ModelContext,
         service: any SectionEmbedServicing = SectionEmbedService(),
         onProjectRefreshed: ((UUID, UUID?) -> Void)? = nil,
@@ -666,7 +669,10 @@ final class DataDurabilityCoordinator: ObservableObject {
                     suggestions: suggestions,
                     startingPosition: startingPosition,
                     idempotencyKey: idempotencyKey,
-                    sourceRecipe: sourceRecipe
+                    sourceRecipe: sourceRecipe,
+                    storyBlueprint: storyBlueprint,
+                    planningPath: planningPath,
+                    suggestionRunID: suggestionRunID
                 )
                 // Checkpoint 3: run ID received.
                 logger.log("accept_all: run_id received run=\(queued.runID, privacy: .public) status=\(queued.status, privacy: .public)")
@@ -1413,11 +1419,14 @@ final class DataDurabilityCoordinator: ObservableObject {
                         return
                     }
                     let result = OutlineSuggestionResult(
+                        runID: job.runID,
                         suggestions: job.suggestions ?? [],
                         warnings: job.warnings ?? [],
                         creditCostCharged: job.creditCostCharged,
                         remainingCredits: job.remainingCredits,
-                        sourceRecipe: job.sourceRecipe ?? metadata.request.recipe
+                        sourceRecipe: job.sourceRecipe ?? metadata.request.recipe,
+                        storyBlueprint: job.storyBlueprint,
+                        planningPath: job.planningPath
                     )
                     // Keep the completed request identity in the same durable
                     // lineage slot. The next recovery must reconstruct the
@@ -1451,11 +1460,14 @@ final class DataDurabilityCoordinator: ObservableObject {
                     }
                     if Self.hasRecoverableSuggestionCheckpoint(job) {
                         let result = OutlineSuggestionResult(
+                            runID: job.runID,
                             suggestions: job.suggestions ?? [],
                             warnings: job.warnings ?? [],
                             creditCostCharged: job.creditCostCharged,
                             remainingCredits: job.remainingCredits,
-                            sourceRecipe: job.sourceRecipe ?? metadata.request.recipe
+                            sourceRecipe: job.sourceRecipe ?? metadata.request.recipe,
+                            storyBlueprint: job.storyBlueprint,
+                            planningPath: job.planningPath
                         )
                         retainCompletedSuggestionMetadata(metadata)
                         activeSuggestionRuns[metadata.projectID] = nil

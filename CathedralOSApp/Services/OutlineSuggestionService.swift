@@ -142,7 +142,8 @@ struct OutlineSuggestionService {
         material: AuthoritativeProjectMaterial? = nil,
         requestGenerationID: UUID? = nil,
         modelID: String? = nil,
-        reasoningEffort: String? = nil
+        reasoningEffort: String? = nil,
+        planningPath: String? = nil
     ) throws -> OutlineSuggestionRequest {
         guard let project = recipe.project else {
             throw OutlineSuggestionError.invalidResponse("Recipe has no project")
@@ -186,7 +187,8 @@ struct OutlineSuggestionService {
             project_lineage_id: lineageID,
             requestedFormat: requestedFormat,
             modelID: modelID,
-            reasoningEffort: reasoningEffort
+            reasoningEffort: reasoningEffort,
+            planningPath: planningPath
         )
         return OutlineSuggestionRequest(
             recipe: sourceRecipe, arcTemplate: arcBlob, hint: hint,
@@ -195,7 +197,8 @@ struct OutlineSuggestionService {
             project_lineage_id: lineageID,
             requestedFormat: requestedFormat,
             modelID: modelID,
-            reasoningEffort: reasoningEffort
+            reasoningEffort: reasoningEffort,
+            planningPath: planningPath
         )
     }
 
@@ -325,9 +328,12 @@ struct OutlineSuggestionService {
     private func result(from job: OutlineSuggestionJob, fallbackRecipe: PromptPackExportPayload) throws -> OutlineSuggestionResult {
         let sourceRecipe = job.sourceRecipe ?? fallbackRecipe
         return OutlineSuggestionResult(
+            runID: job.runID,
             suggestions: job.suggestions ?? [], warnings: job.warnings ?? [],
             creditCostCharged: job.creditCostCharged, remainingCredits: job.remainingCredits,
-            sourceRecipe: sourceRecipe
+            sourceRecipe: sourceRecipe,
+            storyBlueprint: job.storyBlueprint,
+            planningPath: job.planningPath
         )
     }
 
@@ -469,7 +475,8 @@ struct OutlineSuggestionService {
                 resultingChange: section.resultingChange,
                 terminalState: section.terminalState,
                 storyArcBeatID: section.storyArcBeatID?.uuidString,
-                recipeRequirementIDs: section.recipeRequirementIDs
+                recipeRequirementIDs: section.recipeRequirementIDs,
+                targetWords: section.targetWords
             )
         }
     }

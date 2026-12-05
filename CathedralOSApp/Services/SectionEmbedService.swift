@@ -56,7 +56,10 @@ protocol SectionEmbedServicing {
         suggestions: [OutlineSuggestion],
         startingPosition: Int,
         idempotencyKey: String,
-        sourceRecipe: PromptPackExportPayload
+        sourceRecipe: PromptPackExportPayload,
+        storyBlueprint: JSONValue?,
+        planningPath: String?,
+        suggestionRunID: String?
     ) async throws -> AcceptOutlineSectionsResult
 
     func acceptAllStatus(runID: String) async throws -> AcceptOutlineSectionsResult
@@ -327,6 +330,7 @@ struct AcceptOutlineSection: Codable {
     let targetWordsMax: Int?
     let storyArcBeatID: String?
     let recipeRequirementIDs: [String]?
+    let blueprintSectionID: String?
 }
 
 struct AcceptOutlineSectionsRequest: Codable {
@@ -338,6 +342,9 @@ struct AcceptOutlineSectionsRequest: Codable {
     let project_lineage_id: String?
     let idempotency_key: String
     let source_recipe_json: PromptPackExportPayload
+    let story_blueprint: JSONValue?
+    let planning_path: String?
+    let suggestion_run_id: String?
     let sections: [AcceptOutlineSection]
 }
 
@@ -382,7 +389,10 @@ extension SectionEmbedService {
         suggestions: [OutlineSuggestion],
         startingPosition: Int,
         idempotencyKey: String,
-        sourceRecipe: PromptPackExportPayload
+        sourceRecipe: PromptPackExportPayload,
+        storyBlueprint: JSONValue? = nil,
+        planningPath: String? = nil,
+        suggestionRunID: String? = nil
     ) async throws -> AcceptOutlineSectionsResult {
         let userAccessToken = try await validAccessToken()
         let client: SupabaseBackendClient
@@ -406,6 +416,9 @@ extension SectionEmbedService {
             project_lineage_id: projectLineageID?.uuidString,
             idempotency_key: idempotencyKey,
             source_recipe_json: sourceRecipe,
+            story_blueprint: storyBlueprint,
+            planning_path: planningPath,
+            suggestion_run_id: suggestionRunID,
             sections: sections
         )
         let url = edgeFunctionURL
