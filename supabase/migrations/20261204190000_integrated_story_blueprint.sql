@@ -58,6 +58,8 @@ declare
   v_section jsonb;
   v_blueprint_id text;
   v_section_id uuid;
+  v_expected jsonb;
+  v_index integer := 0;
 begin
   if p_planning_path <> 'integrated_blueprint_v1' then
     raise exception 'Integrated acceptance requires integrated_blueprint_v1';
@@ -86,6 +88,9 @@ begin
   end if;
   if v_run.story_blueprint <> p_story_blueprint then
     raise exception 'Client blueprint does not match the authoritative suggestion run';
+  end if;
+  if v_run.request_json->'recipe' is distinct from p_source_recipe_json then
+    raise exception 'Client source recipe does not match the authoritative suggestion run';
   end if;
   if jsonb_typeof(p_sections) <> 'array' or jsonb_array_length(p_sections) = 0 then
     raise exception 'Integrated acceptance requires sections';
@@ -116,6 +121,7 @@ begin
 
   for v_section in select value from jsonb_array_elements(p_sections)
   loop
+    v_index := v_index + 1;
     v_blueprint_id := nullif(v_section->>'blueprint_section_id', '');
     if v_blueprint_id is null then
       raise exception 'Integrated section is missing blueprint_section_id';
@@ -125,6 +131,22 @@ begin
        where item->>'id' = v_blueprint_id
     ) then
       raise exception 'Unknown blueprint section identity: %', v_blueprint_id;
+    end if;
+    v_expected := v_run.suggestions->(v_index - 1);
+    if v_expected is null or v_expected->>'blueprintSectionID' <> v_blueprint_id then
+      raise exception 'Integrated section order or membership differs from the authoritative package';
+    end if;
+    if v_section->>'title' is distinct from v_expected->>'title'
+       or v_section->>'summary' is distinct from v_expected->>'summary'
+       or v_section->>'entry_state' is distinct from v_expected->>'entryState'
+       or v_section->>'dramatic_event' is distinct from v_expected->>'dramaticEvent'
+       or v_section->>'resulting_change' is distinct from v_expected->>'resultingChange'
+       or v_section->>'terminal_state' is distinct from v_expected->>'terminalState'
+       or v_section->>'story_arc_beat_id' is distinct from v_expected->>'storyArcBeatID'
+       or v_section->>'target_words' is distinct from coalesce(v_expected->'plannedWordRange'->>'targetWords', ((coalesce(v_expected->'plannedWordRange'->>'minWords', '0')::integer + coalesce(v_expected->'plannedWordRange'->>'maxWords', '0')::integer) / 2)::text)
+       or v_section->>'target_words_min' is distinct from v_expected->'plannedWordRange'->>'minWords'
+       or v_section->>'target_words_max' is distinct from v_expected->'plannedWordRange'->>'maxWords' then
+      raise exception 'Integrated section content or word allocation differs from the authoritative package: %', v_blueprint_id;
     end if;
     v_section_id := (v_section->>'id')::uuid;
     update public.outline_sections
