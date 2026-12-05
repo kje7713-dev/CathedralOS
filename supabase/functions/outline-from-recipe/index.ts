@@ -6508,6 +6508,7 @@ export async function runSuggestionJob(
           : integratedTargetWords(requestedStoryMaterialFormat(body)),
         existingSections: body.existingSections ?? [],
         authorInstructions: body.hint,
+        permittedRecipeRequirementIDs: deriveRecipeObligations(body.recipe as any).map((obligation) => obligation.id),
       });
       planningState = { ...planningState, path: INTEGRATED_BLUEPRINT_PATH, phase: "creative_pending", nextAction: "integrated-creative" };
       diagnostics = { ...diagnostics, stage: "integrated_creative_pending", planningPath: INTEGRATED_BLUEPRINT_PATH };
