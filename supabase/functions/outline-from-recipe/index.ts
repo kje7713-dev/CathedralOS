@@ -53,6 +53,7 @@ import {
   parseStoryBlueprint,
   assertDistinctBlueprintNarrative,
   assessAuthoredCharacterCoverage,
+  type BlueprintPackagingDiagnostics,
   type StoryBlueprint,
 } from "./_integrated_blueprint.ts";
 
@@ -2287,6 +2288,7 @@ export function projectedTokenRange(suggestions: Array<{ container: string }>): 
 
 export type PlannedSectionLike = {
   container?: string | null;
+  targetWords?: number | null;
   plannedWordRange?: { minWords?: number; maxWords?: number; targetWords?: number | null } | null;
 };
 
@@ -2301,7 +2303,7 @@ export function projectedExpectedTokens(suggestions: PlannedSectionLike[]): numb
 
 export function projectedExpectedWords(suggestions: PlannedSectionLike[]): number {
   return suggestions.reduce((total, suggestion) => {
-    const explicitTarget = suggestion.plannedWordRange?.targetWords;
+    const explicitTarget = suggestion.targetWords ?? suggestion.plannedWordRange?.targetWords;
     if (typeof explicitTarget === "number" && Number.isFinite(explicitTarget) && explicitTarget > 0) {
       return total + explicitTarget;
     }
@@ -6563,14 +6565,29 @@ export async function runSuggestionJob(
       }
       if (!checkpointedBlueprint) await updateRun({ story_blueprint: resolvedBlueprint, planning_state: planningState, diagnostics });
       const validRecipeRequirementIDs = new Set(deriveRecipeObligations(body.recipe as any).map((obligation) => obligation.id));
-      for (const section of resolvedBlueprint.sections) {
-        for (const requirementID of section.recipeRequirementIDs) {
-          if (!validRecipeRequirementIDs.has(requirementID)) throw new Error(`story blueprint section ${section.id} references unknown recipe requirement ${requirementID}`);
-        }
-      }
-      const packaged = packageBlueprint(resolvedBlueprint, body.arcTemplate.beats, integratedTarget, body.existingSections ?? []);
+      const packagingBlueprint: StoryBlueprint = {
+        ...resolvedBlueprint,
+        sections: resolvedBlueprint.sections.map((section) => {
+          const retained = section.recipeRequirementIDs.filter((requirementID) => validRecipeRequirementIDs.has(requirementID));
+          const dropped = section.recipeRequirementIDs.filter((requirementID) => !validRecipeRequirementIDs.has(requirementID));
+          if (dropped.length > 0) {
+            diagnostics = {
+              ...diagnostics,
+              metadataNormalization: [
+                ...((diagnostics.metadataNormalization as string[] | undefined) ?? []),
+                `dropped unknown recipe requirement IDs from ${section.id}: ${dropped.join(", ")}`,
+              ],
+            };
+          }
+          return { ...section, recipeRequirementIDs: retained };
+        }),
+      };
+      const packagingDiagnostics: BlueprintPackagingDiagnostics = {};
+      const packaged = packageBlueprint(packagingBlueprint, body.arcTemplate.beats, integratedTarget, body.existingSections ?? [], packagingDiagnostics);
+      diagnostics = { ...diagnostics, packagingDiagnostics };
       const suggestions: Suggestion[] = packaged.map((section) => ({
         ...section,
+        storyArcBeatID: section.storyArcBeatID as string,
         blueprintSectionID: section.blueprintSectionID,
         dramaticFunction: section.dramaticFunction as DramaticFunction,
         plannedWordRange: section.plannedWordRange,

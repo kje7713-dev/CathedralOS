@@ -167,7 +167,13 @@ export interface BlueprintSectionContract {
   plannedWordRange: { minWords: number; maxWords: number; targetWords: number };
   dramaticFunction: StoryBlueprintSection["dramaticFunction"];
   recipeRequirementIDs: string[];
-  storyArcBeatID: string;
+  storyArcBeatID: string | null;
+}
+
+export interface BlueprintPackagingDiagnostics {
+  droppedRecipeRequirementIDs?: Array<{ sectionID: string; requirementIDs: string[] }>;
+  unresolvedArcBeatIDs?: Array<{ sectionID: string; arcBeatID: string }>;
+  consolidatedSections?: Array<{ duplicateSectionID: string; retainedSectionID: string }>;
 }
 
 export const BLUEPRINT_OUTPUT_CONTRACT = {
@@ -242,12 +248,21 @@ export function parseStoryBlueprint(value: unknown): StoryBlueprint {
   const knowledge = candidate.knowledge as Record<string, unknown>;
   const outcomes = candidate.outcomes as Record<string, unknown>;
   if (!identity || !world || !knowledge || !outcomes) throw new Error("story blueprint missing identity, world, knowledge, or outcomes");
+  const usedCharacterIDs = new Set<string>();
+  const stableID = (raw: unknown, prefix: string, index: number, used: Set<string>): string => {
+    const base = text(raw, `${prefix}-${index + 1}`);
+    let id = base;
+    let suffix = 2;
+    while (used.has(id)) id = `${base}-${suffix++}`;
+    used.add(id);
+    return id;
+  };
   const characters = assertArray(candidate.characters, "characters").map((raw, index) => {
     const c = raw as Record<string, unknown>;
     const role = c.role;
     if (!["principal", "supporting", "minor", "cameo"].includes(String(role))) throw new Error(`invalid character role at ${index}`);
     return {
-      id: requiredText(c.id, `character ${index} id`), name: requiredText(c.name, `character ${index} name`), role: role as StoryBlueprintCharacter["role"],
+      id: stableID(c.id, "character", index, usedCharacterIDs), name: requiredText(c.name, `character ${index} name`), role: role as StoryBlueprintCharacter["role"],
       personality: text(c.personality), motivations: text(c.motivations), contradictions: text(c.contradictions),
       relationships: assertArray(c.relationships ?? [], `character ${index} relationships`).map((r) => {
         const relation = r as Record<string, unknown>;
@@ -256,7 +271,7 @@ export function parseStoryBlueprint(value: unknown): StoryBlueprint {
     };
   });
   const characterIDs = new Set(characters.map((character) => character.id));
-  if (characterIDs.size !== characters.length) throw new Error("story blueprint contains duplicate character identifiers");
+  const usedSectionIDs = new Set<string>();
   const sections = assertArray(candidate.sections, "sections").map((raw, index) => {
     const s = raw as Record<string, unknown>;
     const scale = text(s.narrativeScale);
@@ -266,13 +281,13 @@ export function parseStoryBlueprint(value: unknown): StoryBlueprint {
     const dramaticFunction = text(s.dramaticFunction);
     if (!["setup", "incitement", "commitment", "escalation", "reversal", "crisis", "climax", "consequence", "resolution", "aftermath", "transformation"].includes(dramaticFunction)) throw new Error(`invalid dramatic function at ${index}`);
     return {
-      id: requiredText(s.id, `section ${index} id`), title: requiredText(s.title, `section ${index} title`), summary: requiredText(s.summary, `section ${index} summary`),
+      id: stableID(s.id, "section", index, usedSectionIDs), title: requiredText(s.title, `section ${index} title`), summary: requiredText(s.summary, `section ${index} summary`),
       participatingCharacterIDs: assertArray(s.participatingCharacterIDs ?? [], `section ${index} characters`).map(String),
       entryCircumstances: requiredText(s.entryCircumstances, `section ${index} entry circumstances`), dramaticEvent: requiredText(s.dramaticEvent, `section ${index} dramatic event`), resultingChange: requiredText(s.resultingChange, `section ${index} resulting change`),
       closingCircumstances: requiredText(s.closingCircumstances, `section ${index} closing circumstances`), narrativeScale: scale as StoryBlueprintSection["narrativeScale"],
       pov: pov as StoryBlueprintSection["pov"],
       dramaticFunction: dramaticFunction as StoryBlueprintSection["dramaticFunction"],
-      arcBeatID: requiredText(s.arcBeatID, `section ${index} arc beat`),
+      arcBeatID: text(s.arcBeatID),
       recipeRequirementIDs: assertArray(s.recipeRequirementIDs ?? [], `section ${index} recipe requirements`).map(String),
       futureKnowledge: typeof s.futureKnowledge === "string" ? s.futureKnowledge : undefined,
     };
@@ -281,39 +296,39 @@ export function parseStoryBlueprint(value: unknown): StoryBlueprint {
   if (new Set(sections.map((section) => section.id)).size !== sections.length) throw new Error("story blueprint contains duplicate section identifiers");
   assertDistinctBlueprintNarrative(sections);
   for (const section of sections) {
-    for (const characterID of section.participatingCharacterIDs) if (!characterIDs.has(characterID)) throw new Error(`section ${section.id} references unknown character ${characterID}`);
+    section.participatingCharacterIDs = section.participatingCharacterIDs.filter((characterID) => characterIDs.has(characterID));
     if (!section.dramaticEvent || !section.resultingChange || !section.closingCircumstances) throw new Error(`section ${section.id} is missing a concrete dramatic contract`);
   }
-  for (const relationship of assertArray(candidate.relationships ?? [], "relationships")) {
+  const relationships = assertArray(candidate.relationships ?? [], "relationships").flatMap((relationship) => {
     const relation = relationship as Record<string, unknown>;
     const from = requiredText(relation.fromCharacterID, "relationship source");
     const to = requiredText(relation.toCharacterID, "relationship target");
-    if (!characterIDs.has(from) || !characterIDs.has(to)) throw new Error(`relationship references unknown character: ${from} -> ${to}`);
-  }
+    if (!characterIDs.has(from) || !characterIDs.has(to)) return [];
+    return [{ fromCharacterID: from, toCharacterID: to, nature: text(relation.nature), trajectory: text(relation.trajectory) }];
+  });
   const knowledgeCharacterIDs = new Set<string>();
-  const characterKnowledge = assertArray(knowledge.characterKnowledge, "knowledge.characterKnowledge").map((raw, index) => {
+  const characterKnowledge = assertArray(knowledge.characterKnowledge, "knowledge.characterKnowledge").flatMap((raw, index) => {
     const item = raw as Record<string, unknown>;
     const characterID = requiredText(item.characterID, `knowledge character ${index}`);
-    if (!characterIDs.has(characterID)) throw new Error(`knowledge references unknown character ${characterID}`);
-    if (knowledgeCharacterIDs.has(characterID)) throw new Error(`duplicate knowledge identity ${characterID}`);
+    if (!characterIDs.has(characterID) || knowledgeCharacterIDs.has(characterID)) return [];
     knowledgeCharacterIDs.add(characterID);
-    return { characterID, knownFacts: assertArray(item.knownFacts, `knowledge character ${index} knownFacts`).map(String), withheldFacts: assertArray(item.withheldFacts, `knowledge character ${index} withheldFacts`).map(String) };
+    return [{ characterID, knownFacts: assertArray(item.knownFacts, `knowledge character ${index} knownFacts`).map(String), withheldFacts: assertArray(item.withheldFacts, `knowledge character ${index} withheldFacts`).map(String) }];
   });
   const sectionIDs = new Set(sections.map((section) => section.id));
-  const relationshipDevelopments = assertArray(knowledge.relationshipDevelopments, "knowledge.relationshipDevelopments").map((raw, index) => {
+  const relationshipDevelopments = assertArray(knowledge.relationshipDevelopments, "knowledge.relationshipDevelopments").flatMap((raw, index) => {
     const item = raw as Record<string, unknown>;
     const fromCharacterID = requiredText(item.fromCharacterID, `relationship development ${index} source`);
     const toCharacterID = requiredText(item.toCharacterID, `relationship development ${index} target`);
-    if (!characterIDs.has(fromCharacterID) || !characterIDs.has(toCharacterID)) throw new Error(`relationship development references unknown character`);
+    if (!characterIDs.has(fromCharacterID) || !characterIDs.has(toCharacterID)) return [];
     const sectionID = typeof item.sectionID === "string" ? item.sectionID : undefined;
-    if (sectionID && !sectionIDs.has(sectionID)) throw new Error(`relationship development references unknown section ${sectionID}`);
-    return { fromCharacterID, toCharacterID, development: requiredText(item.development, `relationship development ${index}`), ...(sectionID ? { sectionID } : {}) };
+    if (sectionID && !sectionIDs.has(sectionID)) return [];
+    return [{ fromCharacterID, toCharacterID, development: requiredText(item.development, `relationship development ${index}`), ...(sectionID ? { sectionID } : {}) }];
   });
-  const revelationTiming = assertArray(knowledge.revelationTiming, "knowledge.revelationTiming").map((raw, index) => {
+  const revelationTiming = assertArray(knowledge.revelationTiming, "knowledge.revelationTiming").flatMap((raw, index) => {
     const item = raw as Record<string, unknown>;
     const sectionID = requiredText(item.sectionID, `revelation timing ${index} section`);
-    if (!sectionIDs.has(sectionID)) throw new Error(`revelation timing references unknown section ${sectionID}`);
-    return { revelation: requiredText(item.revelation, `revelation timing ${index}`), sectionID };
+    if (!sectionIDs.has(sectionID)) return [];
+    return [{ revelation: requiredText(item.revelation, `revelation timing ${index}`), sectionID }];
   });
   for (const key of ["premise", "genre", "tone", "narrativeApproach", "intendedExperience", "endingDirection"]) {
     requiredText(identity[key], `identity.${key}`);
@@ -323,7 +338,7 @@ export function parseStoryBlueprint(value: unknown): StoryBlueprint {
     schema: INTEGRATED_BLUEPRINT_SCHEMA, version: 1,
     identity: { premise: text(identity.premise), genre: text(identity.genre), tone: text(identity.tone), narrativeApproach: text(identity.narrativeApproach), intendedExperience: text(identity.intendedExperience), endingDirection: text(identity.endingDirection) },
     characters,
-    relationships: assertArray(candidate.relationships ?? [], "relationships").map((raw) => { const r = raw as Record<string, unknown>; return { fromCharacterID: text(r.fromCharacterID), toCharacterID: text(r.toCharacterID), nature: text(r.nature), trajectory: text(r.trajectory) }; }),
+    relationships,
     world: { locations: assertArray(world.locations ?? [], "locations").map(String), institutions: assertArray(world.institutions ?? [], "institutions").map(String), rules: assertArray(world.rules ?? [], "rules").map(String), importantObjects: assertArray(world.importantObjects ?? [], "importantObjects").map(String), constraints: assertArray(world.constraints ?? [], "constraints").map(String) },
     knowledge: { characterKnowledge, relationshipDevelopments, revelationTiming },
     sections,
@@ -366,11 +381,37 @@ export function packageBlueprint(
   arcBeats: Array<{ id: string; label?: string; role?: string }>,
   targetWords?: number,
   existingSections: Array<{ container?: string | null; targetWords?: number | null }> = [],
+  diagnostics: BlueprintPackagingDiagnostics = {},
 ): BlueprintSectionContract[] {
   const beatIDs = new Set(arcBeats.map((beat) => beat.id));
-  const packaged = blueprint.sections.map((section) => {
-    const beatID = section.arcBeatID && beatIDs.has(section.arcBeatID) ? section.arcBeatID : undefined;
-    if (!beatID) throw new Error("cannot package blueprint without Story Arc beats");
+  const normalized = (value: string) => narrativeKey(value);
+  const resolveBeatID = (section: StoryBlueprintSection): string | null => {
+    if (section.arcBeatID && beatIDs.has(section.arcBeatID)) return section.arcBeatID;
+    const requested = normalized(section.arcBeatID);
+    const matches = arcBeats.filter((beat) =>
+      normalized(beat.id) === requested || normalized(beat.label ?? "") === requested || normalized(beat.role ?? "") === requested
+    );
+    if (matches.length === 1) return matches[0].id;
+    if (matches.length === 0 && arcBeats.length === 1) return arcBeats[0].id;
+    if (section.arcBeatID) (diagnostics.unresolvedArcBeatIDs ??= []).push({ sectionID: section.id, arcBeatID: section.arcBeatID });
+    return null;
+  };
+  const exactSignatures = new Map<string, string>();
+  const sourceSections: StoryBlueprintSection[] = [];
+  for (const section of blueprint.sections) {
+    const signature = [section.title, section.summary, section.entryCircumstances, section.dramaticEvent, section.resultingChange, section.closingCircumstances, section.narrativeScale, section.pov, section.dramaticFunction, section.participatingCharacterIDs.join(",")].map(normalized).join("|");
+    const retainedID = exactSignatures.get(signature);
+    if (retainedID) {
+      const retained = sourceSections.find((candidate) => candidate.id === retainedID)!;
+      retained.recipeRequirementIDs = [...new Set([...retained.recipeRequirementIDs, ...section.recipeRequirementIDs])];
+      (diagnostics.consolidatedSections ??= []).push({ duplicateSectionID: section.id, retainedSectionID: retainedID });
+    } else {
+      exactSignatures.set(signature, section.id);
+      sourceSections.push({ ...section, recipeRequirementIDs: [...section.recipeRequirementIDs] });
+    }
+  }
+  const packaged = sourceSections.map((section) => {
+    const beatID = resolveBeatID(section);
     const range = SCALE_RANGES[section.narrativeScale];
     return {
       title: section.title,

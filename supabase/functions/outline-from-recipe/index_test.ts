@@ -30,6 +30,15 @@ Deno.test("integrated completion validation sums explicit allocated targets", ()
   assertEquals(evaluateNovelScale(sections).meetsMinimum, true);
 });
 
+Deno.test("projected word accounting honors existing section targets exactly once", () => {
+  const existing = [
+    { container: "chapter", targetWords: 100_000 },
+    { container: "chapter", plannedWordRange: { targetWords: 10_000 } },
+    { container: "chapter" },
+  ];
+  assertEquals(projectedExpectedWords(existing), 100_000 + 10_000 + NOVEL_CONTAINER_WORD_TARGETS.chapter);
+});
+
 Deno.test("outline suggestion polling contract preserves structured failures and success", async () => {
   const source = await Deno.readTextFile(
     "./supabase/functions/outline-from-recipe/index.ts",

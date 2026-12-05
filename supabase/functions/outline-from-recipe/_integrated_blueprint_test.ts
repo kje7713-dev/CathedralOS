@@ -78,6 +78,49 @@ Deno.test("blueprint parser preserves duplicate material as an internal QA signa
   assertEquals(parseStoryBlueprint(callback).sections.length, 2);
 });
 
+Deno.test("recoverable character and knowledge references are dropped without losing narrative sections", () => {
+  const raw = fixture();
+  raw.sections[0].participatingCharacterIDs = ["mapmaker", "missing-character"];
+  raw.relationships = [{ fromCharacterID: "mapmaker", toCharacterID: "missing-character", nature: "unknown", trajectory: "unknown" }];
+  raw.knowledge.characterKnowledge.push({ characterID: "missing-character", knownFacts: ["noise"], withheldFacts: [] });
+  raw.knowledge.relationshipDevelopments = [{ fromCharacterID: "mapmaker", toCharacterID: "missing-character", development: "noise" }];
+  raw.knowledge.revelationTiming = [{ revelation: "noise", sectionID: "missing-section" }];
+  const parsed = parseStoryBlueprint(raw);
+  assertEquals(parsed.sections[0].participatingCharacterIDs, ["mapmaker"]);
+  assertEquals(parsed.relationships, []);
+  assertEquals(parsed.knowledge.characterKnowledge.length, 2);
+  assertEquals(parsed.knowledge.characterKnowledge.some((item) => item.characterID === "missing-character"), false);
+  assertEquals(parsed.knowledge.relationshipDevelopments, []);
+  assertEquals(parsed.knowledge.revelationTiming, []);
+});
+
+Deno.test("missing generated identifiers are normalized without discarding narrative material", () => {
+  const raw = fixture();
+  delete (raw.characters[0] as { id?: string }).id;
+  delete (raw.sections[0] as { id?: string }).id;
+  raw.sections[0].arcBeatID = "";
+  const parsed = parseStoryBlueprint(raw);
+  assertEquals(parsed.characters[0].id, "character-1");
+  assertEquals(parsed.sections[0].id, "section-1");
+  assertEquals(parsed.sections.length, 2);
+});
+
+Deno.test("exact duplicate packaging consolidates only redundant material and records the mapping", () => {
+  const raw = fixture();
+  raw.sections = [
+    { ...raw.sections[0], id: "same-a", recipeRequirementIDs: ["known"] },
+    { ...raw.sections[0], id: "same-b", recipeRequirementIDs: ["other"] },
+    { ...raw.sections[1], id: "different", dramaticEvent: "A different event", resultingChange: "A different consequence" },
+  ];
+  raw.knowledge.revelationTiming = [{ revelation: "the city is observing", sectionID: "different" }];
+  const blueprint = parseStoryBlueprint(raw);
+  const diagnostics: { consolidatedSections?: Array<{ duplicateSectionID: string; retainedSectionID: string }> } = {};
+  const packaged = packageBlueprint(blueprint, [{ id: "setup" }, { id: "climax" }], undefined, [], diagnostics);
+  assertEquals(packaged.map((section) => section.blueprintSectionID), ["same-a", "different"]);
+  assertEquals(packaged[0].recipeRequirementIDs, ["known", "other"]);
+  assertEquals(diagnostics.consolidatedSections, [{ duplicateSectionID: "same-b", retainedSectionID: "same-a" }]);
+});
+
 Deno.test("authored character coverage requires stable IDs and rejects ambiguous names", () => {
   const blueprint = parseStoryBlueprint(fixture());
   const recipe = {
