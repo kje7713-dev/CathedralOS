@@ -80,6 +80,39 @@ export interface AuthoredCharacterCoverage {
   missing: string[];
 }
 
+function narrativeKey(value: string): string {
+  return value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/\s+/g, " ");
+}
+
+/** Reject only deterministic duplicate signals; recurring motifs and escalating conflicts remain legal. */
+export function assertDistinctBlueprintNarrative(sections: StoryBlueprintSection[]): void {
+  const titles = new Set<string>();
+  const events = new Set<string>();
+  const eventChanges = new Set<string>();
+  const climaxEvents = new Set<string>();
+  for (const section of sections) {
+    const title = narrativeKey(section.title);
+    const event = narrativeKey(section.dramaticEvent);
+    const change = narrativeKey(section.resultingChange);
+    const terminal = narrativeKey(section.closingCircumstances);
+    const eventChange = `${event}|${change}`;
+    const terminalDevelopment = `${change}|${terminal}`;
+    if (titles.has(title)) throw new Error(`story blueprint contains duplicate narrative title: ${section.title}`);
+    if (events.has(event)) throw new Error(`story blueprint contains duplicate dramatic event: ${section.dramaticEvent}`);
+    if (eventChanges.has(eventChange) || eventChanges.has(terminalDevelopment)) {
+      throw new Error(`story blueprint contains duplicate narrative development: ${section.title}`);
+    }
+    if (section.dramaticFunction === "climax" && climaxEvents.has(event)) {
+      throw new Error(`story blueprint contains repeated climactic event: ${section.dramaticEvent}`);
+    }
+    titles.add(title);
+    events.add(event);
+    eventChanges.add(eventChange);
+    eventChanges.add(terminalDevelopment);
+    if (section.dramaticFunction === "climax") climaxEvents.add(event);
+  }
+}
+
 export function assessAuthoredCharacterCoverage(recipe: unknown, blueprint: StoryBlueprint): AuthoredCharacterCoverage {
   const selected = Array.isArray((recipe as Record<string, unknown> | null)?.selectedCharacters)
     ? (recipe as Record<string, unknown>).selectedCharacters as unknown[]
@@ -91,13 +124,26 @@ export function assessAuthoredCharacterCoverage(recipe: unknown, blueprint: Stor
     return { ref: text(record?.name ?? stableID, `selected_character_${index + 1}`), stableID };
   }).filter((item) => Boolean(item.ref));
   const byID = new Set(blueprint.characters.map((character) => character.id.toLowerCase()));
+  const participating = new Set(blueprint.sections.flatMap((section) => section.participatingCharacterIDs));
+  const byIDCharacter = new Map(blueprint.characters.map((character) => [character.id.toLowerCase(), character]));
   const byName = new Map<string, string[]>();
   for (const character of blueprint.characters) {
     const key = character.name.toLowerCase();
     byName.set(key, [...(byName.get(key) ?? []), character.id]);
   }
-  const represented = selectedRefs.filter(({ ref, stableID }) => stableID ? byID.has(stableID.toLowerCase()) : (byName.get(ref.toLowerCase())?.length === 1)).map(({ ref, stableID }) => stableID ?? ref);
-  const missing = selectedRefs.filter(({ ref, stableID }) => !(stableID ? byID.has(stableID.toLowerCase()) : (byName.get(ref.toLowerCase())?.length === 1))).map(({ ref, stableID }) => stableID ?? ref);
+  const resolves = ({ ref, stableID }: { ref: string; stableID: string | null }) => {
+    const id = stableID
+      ? (byID.has(stableID.toLowerCase()) ? stableID : null)
+      : (byName.get(ref.toLowerCase())?.length === 1 ? byName.get(ref.toLowerCase())![0] : null);
+    const character = id ? byIDCharacter.get(id.toLowerCase()) : undefined;
+    return id && character?.provenance === "authored" && participating.has(id) ? id : null;
+  };
+  const represented: string[] = [];
+  const missing: string[] = [];
+  for (const item of selectedRefs) {
+    if (resolves(item)) represented.push(item.stableID ?? item.ref);
+    else missing.push(item.stableID ?? item.ref);
+  }
   return { selected: selectedRefs.map(({ ref, stableID }) => stableID ?? ref), represented, missing };
 }
 
@@ -227,6 +273,7 @@ export function parseStoryBlueprint(value: unknown): StoryBlueprint {
   });
   if (sections.length === 0) throw new Error("story blueprint must contain ordered sections");
   if (new Set(sections.map((section) => section.id)).size !== sections.length) throw new Error("story blueprint contains duplicate section identifiers");
+  assertDistinctBlueprintNarrative(sections);
   for (const section of sections) {
     for (const characterID of section.participatingCharacterIDs) if (!characterIDs.has(characterID)) throw new Error(`section ${section.id} references unknown character ${characterID}`);
     if (!section.dramaticEvent || !section.resultingChange || !section.closingCircumstances) throw new Error(`section ${section.id} is missing a concrete dramatic contract`);
@@ -362,9 +409,9 @@ export function packageBlueprint(
   const ranked = packaged.map((section, index) => ({ section, index, source: sourceByID.get(section.blueprintSectionID)! }))
     .sort((a, b) => sectionComplexity(b.source) - sectionComplexity(a.source) || a.index - b.index);
   for (const item of ranked) {
-    if (projected() >= targetWords) break;
+    if (projected() >= remainingTargetWords) break;
     const range = item.section.plannedWordRange;
-    const additional = Math.min(range.maxWords - range.targetWords, remainingTargetWords - projected());
+    const additional = Math.max(0, Math.min(range.maxWords - range.targetWords, remainingTargetWords - projected()));
     item.section.plannedWordRange = { ...range, targetWords: range.targetWords + additional };
   }
   return packaged;

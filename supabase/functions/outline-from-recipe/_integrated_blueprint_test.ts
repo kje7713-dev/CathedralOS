@@ -53,6 +53,23 @@ Deno.test("blueprint parser rejects malformed or empty creative output", () => {
   assert(parseStoryBlueprint(fixture()).characters.length === 2);
 });
 
+Deno.test("blueprint parser rejects clear duplicate developments without banning callbacks", () => {
+  const duplicate = fixture();
+  duplicate.sections = [
+    { ...duplicate.sections[0], id: "duplicate-a" },
+    { ...duplicate.sections[0], id: "duplicate-b", title: "A different label" },
+  ];
+  assertThrows(() => parseStoryBlueprint(duplicate), Error, "duplicate dramatic event");
+
+  const callback = fixture();
+  callback.sections = [
+    { ...callback.sections[0], id: "callback-a", title: "The First Line", dramaticEvent: "Mara draws a street", resultingChange: "A door appears" },
+    { ...callback.sections[0], id: "callback-b", title: "The Second Line", dramaticEvent: "Mara draws a second street", resultingChange: "A bridge appears", arcBeatID: "climax", dramaticFunction: "climax" },
+  ];
+  callback.knowledge.revelationTiming = [{ revelation: "the city is observing", sectionID: "callback-b" }];
+  assertEquals(parseStoryBlueprint(callback).sections.length, 2);
+});
+
 Deno.test("authored character coverage requires stable IDs and rejects ambiguous names", () => {
   const blueprint = parseStoryBlueprint(fixture());
   const recipe = {
@@ -137,4 +154,11 @@ Deno.test("integrated packaging covers the requested allocation matrix without i
     if (testCase.minimum > 0) assert(projectedBlueprintWords(packaged) >= testCase.minimum, `${testCase.name}: target is reached deterministically`);
     else assert(projectedBlueprintWords(packaged) < testCase.target, `${testCase.name}: impossible target remains bounded`);
   }
+
+  const partiallyCompleted = packageBlueprint(makeBlueprint(2), arc, 15000, [{ container: "chapter", targetWords: 10000 }]);
+  assert(partiallyCompleted.every((section) => section.plannedWordRange.minWords <= section.plannedWordRange.targetWords && section.plannedWordRange.targetWords <= section.plannedWordRange.maxWords));
+  assert(projectedBlueprintWords(partiallyCompleted) <= 15000, "new allocation never exceeds the total target");
+
+  const existingWithoutExplicitTarget = packageBlueprint(makeBlueprint(4), arc, 115000, [{ container: "chapter" }]);
+  assert(existingWithoutExplicitTarget.every((section) => section.plannedWordRange.minWords <= section.plannedWordRange.targetWords && section.plannedWordRange.targetWords <= section.plannedWordRange.maxWords));
 });

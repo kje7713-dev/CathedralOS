@@ -1,4 +1,4 @@
-import { assertStringIncludes } from "https://deno.land/std@0.224.0/assert/mod.ts";
+import { assertRejects, assertStringIncludes, assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import { blueprintContextForSection, parseStoryBlueprint } from "../outline-from-recipe/_integrated_blueprint.ts";
 import { buildPrompt, fetchGeneratedStoryKnowledgeContext } from "./index.ts";
 
@@ -46,4 +46,36 @@ Deno.test("production context resolver follows the persisted section-to-blueprin
   assertStringIncludes(context, "authored premise");
   assertStringIncludes(context, "drawn streets become real");
   assertStringIncludes(context, "Current authoritative development: Mara draws the final line");
+});
+
+Deno.test("production resolver fails closed on lookup errors and missing integrated mappings", async () => {
+  const section = { id: "persisted-section-uuid", outline_id: "outline-uuid", blueprint_section_id: "s35" };
+  const lookupErrorClient = {
+    from() {
+      return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: { message: "temporary database failure" } }) }) }) };
+    },
+  };
+  await assertRejects(
+    () => fetchGeneratedStoryKnowledgeContext(lookupErrorClient, { section }, section.id),
+    Error,
+    "temporary database failure",
+  );
+
+  const missingOutlineClient = {
+    from() {
+      return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) };
+    },
+  };
+  await assertRejects(
+    () => fetchGeneratedStoryKnowledgeContext(missingOutlineClient, { section }, section.id),
+    Error,
+    "outline record could not be resolved",
+  );
+
+  const legacyClient = {
+    from() {
+      return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { planning_path: "legacy_v1" }, error: null }) }) }) };
+    },
+  };
+  assertEquals(await fetchGeneratedStoryKnowledgeContext(legacyClient, { section }, section.id), "");
 });

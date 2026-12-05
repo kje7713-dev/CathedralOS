@@ -6552,6 +6552,9 @@ export async function runSuggestionJob(
       planningState = { ...planningState, phase: "creative_checkpointed", nextAction: "package-blueprint" };
       const authoredCharacterCoverage = assessAuthoredCharacterCoverage(body.recipe, resolvedBlueprint);
       diagnostics = { ...diagnostics, stage: "integrated_creative_checkpointed", blueprintSectionCount: resolvedBlueprint.sections.length, blueprintCharacterCount: resolvedBlueprint.characters.length, authoredCharacterCoverage, creativeCallReused: checkpointedBlueprint !== null, providerCallCount: workerSlice.dispatchCount };
+      if (authoredCharacterCoverage.missing.length > 0) {
+        throw new Error(`integrated blueprint omitted selected authored characters: ${authoredCharacterCoverage.missing.join(", ")}`);
+      }
       if (!checkpointedBlueprint) await updateRun({ story_blueprint: resolvedBlueprint, planning_state: planningState, diagnostics });
       const validRecipeRequirementIDs = new Set(deriveRecipeObligations(body.recipe as any).map((obligation) => obligation.id));
       for (const section of resolvedBlueprint.sections) {
@@ -6566,6 +6569,15 @@ export async function runSuggestionJob(
         dramaticFunction: section.dramaticFunction as DramaticFunction,
         plannedWordRange: section.plannedWordRange,
       }));
+      if (requestedStoryMaterialFormat(body) === "novel") {
+        const scale = evaluateNovelScale(suggestions, body.existingSections ?? []);
+        if (!scale.meetsMinimum) {
+          throw new NovelScalePlanningError(
+            "failed_under_target",
+            `Integrated blueprint projects ${scale.projectedWords.toLocaleString()} words; the novel requires at least ${NOVEL_PREFERRED_MIN_WORDS.toLocaleString()} finished-prose words`,
+          );
+        }
+      }
       planningState = { ...planningState, phase: "packaged", nextAction: "complete" };
       await updateRun({ suggestions, planning_state: planningState, diagnostics: { ...diagnostics, stage: "integrated_packaged", packagedSectionCount: suggestions.length, projectedWords: packaged.reduce((total, section) => total + section.plannedWordRange.targetWords, 0), targetWords: integratedTarget } });
       await completeValidatedOutline(suggestions, []);

@@ -1522,14 +1522,20 @@ async function fetchOutlineSectionContext(
 export async function fetchGeneratedStoryKnowledgeContext(
   adminClient: any,
   outlineSectionCtx: { section: { id: string; outline_id: string; blueprint_section_id?: string | null } | null },
+  requestedSectionID?: string | null,
 ): Promise<string> {
-  if (!outlineSectionCtx.section) return "";
+  if (!outlineSectionCtx.section) {
+    if (requestedSectionID) throw new Error("outline section context could not be resolved; refusing provider dispatch");
+    return "";
+  }
   try {
     const { data, error } = await adminClient.from("outlines")
       .select("story_blueprint,planning_path,source_recipe_json")
       .eq("id", outlineSectionCtx.section.outline_id)
       .maybeSingle();
-    if (error || data?.planning_path !== "integrated_blueprint_v1") return "";
+    if (error) throw new Error(`outline planning-path lookup failed: ${error.message ?? JSON.stringify(error)}`);
+    if (!data) throw new Error("outline record could not be resolved; refusing provider dispatch");
+    if (data.planning_path !== "integrated_blueprint_v1") return "";
     if (!data.story_blueprint || !outlineSectionCtx.section.blueprint_section_id) {
       throw new Error("integrated outline is missing authoritative blueprint section mapping");
     }
@@ -3301,6 +3307,7 @@ async function handler(
   const generatedStoryKnowledgeContext = await fetchGeneratedStoryKnowledgeContext(
     adminClient,
     outlineSectionCtx,
+    body.outline_section_id,
   );
   // Explicit diagnostic log so we can see whether the fetch succeeded
   // (Kevin 19:24 EDT smoke test showed RAG fields missing on Section 2,
