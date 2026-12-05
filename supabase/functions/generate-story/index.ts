@@ -1526,7 +1526,7 @@ export async function fetchGeneratedStoryKnowledgeContext(
   if (!outlineSectionCtx.section) return "";
   try {
     const { data, error } = await adminClient.from("outlines")
-      .select("story_blueprint,planning_path")
+      .select("story_blueprint,planning_path,source_recipe_json")
       .eq("id", outlineSectionCtx.section.outline_id)
       .maybeSingle();
     if (error || data?.planning_path !== "integrated_blueprint_v1") return "";
@@ -1536,6 +1536,7 @@ export async function fetchGeneratedStoryKnowledgeContext(
     const context = blueprintContextForSection(
       parseStoryBlueprint(data.story_blueprint),
       outlineSectionCtx.section.blueprint_section_id,
+      data.source_recipe_json,
     );
     if (!context) throw new Error("integrated blueprint section mapping could not be resolved");
     return context;

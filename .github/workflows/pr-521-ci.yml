@@ -8,6 +8,7 @@ on:
       - 'supabase/functions/embed-section/**'
       - 'supabase/functions/run-outline/**'
       - 'supabase/functions/outline-from-recipe/**'
+      - 'supabase/functions/generate-story/_integrated_blueprint_handoff_test.ts'
       - 'supabase/functions/sync-story-arc/**'
       - 'supabase/functions/outline-suggestion-watchdog/**'
       - 'supabase/functions/export-epub/**'
@@ -52,6 +53,8 @@ on:
       - 'supabase/tests/database/security_definer_privileges.test.sql'
       - 'supabase/migrations/20260923160000_epub_story_arc_parts.sql'
       - 'supabase/tests/database/epub_story_arc_parts_rpc.test.sql'
+      - 'supabase/migrations/20261204190000_integrated_story_blueprint.sql'
+      - 'supabase/tests/database/integrated_story_blueprint_acceptance.test.sql'
       - '.github/workflows/pr-521-ci.yml'
 
 jobs:
@@ -149,6 +152,11 @@ jobs:
           supabase/functions/outline-from-recipe/index_test.ts
           supabase/functions/outline-from-recipe/commercial_arc_templates_test.ts
           supabase/functions/outline-from-recipe/dramatic_engine_prompt_test.ts
+
+      - name: Test integrated blueprint prose handoff
+        run: >-
+          deno test --no-check -A
+          supabase/functions/generate-story/_integrated_blueprint_handoff_test.ts
 
       - name: Type-check and test legacy Story Arc default upgrade
         run: >-
@@ -335,3 +343,7 @@ jobs:
         run: >-
           supabase db test --local
           supabase/tests/database/epub_synopsis_operations.test.sql
+      - name: Run integrated Story Blueprint acceptance pgTAP test
+        run: >-
+          supabase db test --local
+          supabase/tests/database/integrated_story_blueprint_acceptance.test.sql

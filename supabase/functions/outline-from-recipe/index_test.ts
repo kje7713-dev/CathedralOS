@@ -21,6 +21,15 @@ Deno.test("Suggest Sections defaults missing model selection to GPT-6 Luna", () 
   assertEquals(canonicalizeNewPlanningRequest({ modelID: "gpt-6-luna" } as any).modelID, "gpt-6-luna");
 });
 
+Deno.test("integrated completion validation sums explicit allocated targets", () => {
+  const sections = [
+    { container: "scene", plannedWordRange: { targetWords: 70_000 } },
+    { container: "scene", plannedWordRange: { targetWords: 45_000 } },
+  ];
+  assertEquals(projectedExpectedWords(sections), 115_000);
+  assertEquals(evaluateNovelScale(sections).meetsMinimum, true);
+});
+
 Deno.test("outline suggestion polling contract preserves structured failures and success", async () => {
   const source = await Deno.readTextFile(
     "./supabase/functions/outline-from-recipe/index.ts",
@@ -6336,6 +6345,51 @@ function validatedWorkerBilling(
     return { featureResult: typeof content === "string" ? content : JSON.stringify(content), charged: true, actualCharge: 1, remainingCredits: 99 } as any;
   };
 }
+
+Deno.test("integrated worker completes one fixture-backed creative lifecycle without legacy planning calls", async () => {
+  const baseBody = await executableWorkerBody();
+  const body = {
+    ...baseBody,
+    planningPath: "integrated_blueprint_v1",
+    requestedFormat: "shortStory",
+    recipe: {
+      ...baseBody.recipe,
+      selectedCharacters: [{ id: "character-1", name: "Character 1", roles: ["survivor"], goals: ["Reach the route"], fears: ["Lose the route"] }],
+    },
+  } as any;
+  const blueprint = {
+    schema: "cathedralos.story_blueprint", version: 1,
+    identity: { premise: "A route closes", genre: "speculative", tone: "tense", narrativeApproach: "close", intendedExperience: "pressure", endingDirection: "costly survival" },
+    characters: [{ id: "character-1", name: "Character 1", role: "principal", personality: "alert", motivations: "reach safety", contradictions: "needs others", relationships: [], trajectory: "chooses responsibility", provenance: "authored" }],
+    relationships: [],
+    world: { locations: ["the route"], institutions: [], rules: ["the route closes at dusk"], importantObjects: ["the route key"], constraints: [] },
+    knowledge: { characterKnowledge: [{ characterID: "character-1", knownFacts: ["the route closes at dusk"], withheldFacts: ["the key is damaged"] }], relationshipDevelopments: [], revelationTiming: [{ revelation: "the key is damaged", sectionID: "integrated-s2" }] },
+    sections: [
+      { id: "integrated-s1", title: "The closing route", summary: "The route begins to close.", participatingCharacterIDs: ["character-1"], entryCircumstances: "The route is open.", dramaticEvent: "Character 1 races for the route.", resultingChange: "The route starts closing.", closingCircumstances: "The way narrows.", narrativeScale: "scene", pov: "thirdPersonLimited", dramaticFunction: "incitement", arcBeatID: "beat-1", recipeRequirementIDs: [], futureKnowledge: "The key will fail." },
+      { id: "integrated-s2", title: "The damaged key", summary: "The key fails at the threshold.", participatingCharacterIDs: ["character-1"], entryCircumstances: "The route is narrowing.", dramaticEvent: "Character 1 uses the damaged key.", resultingChange: "Character 1 chooses to help another traveler.", closingCircumstances: "The route closes behind them.", narrativeScale: "scene", pov: "thirdPersonLimited", dramaticFunction: "resolution", arcBeatID: "beat-2", recipeRequirementIDs: [], futureKnowledge: null },
+    ],
+    outcomes: { transformations: ["Character 1 chooses responsibility"], revelations: ["the key is damaged"], climax: "Character 1 gives up the key", irreversibleConsequences: ["the route is lost"], finalStates: ["Character 1 survives outside the route"], unresolvedThreads: [] },
+  };
+  const rawResponse = JSON.stringify(blueprint);
+  const db = new ExecutableRunDb(checkpointedWorkerRow(body));
+  const actions: string[] = [];
+  const billable = async (request: any) => {
+    actions.push(request.action);
+    assertEquals(request.action, "integrated-blueprint-creative");
+    await request.beforeSettlement?.(rawResponse, { content: rawResponse, finishReason: "stop" }, { attemptKey: "integrated-fixture-attempt" });
+    return { featureResult: rawResponse, charged: true, actualCharge: 1, remainingCredits: 99 } as any;
+  };
+  await runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", {
+    db, model: { provider_model: "fixture-model" }, provider: {}, creditStore: {}, billableLLM: billable as any,
+  });
+  assertEquals(db.row.status, "completed", db.row.error ?? "no error");
+  assertEquals(actions, ["integrated-blueprint-creative"]);
+  assertEquals(db.row.story_blueprint_raw_response, rawResponse);
+  assertEquals(db.row.story_blueprint.identity.premise, "A route closes");
+  assertEquals(db.row.suggestions.map((item: any) => item.blueprintSectionID), ["integrated-s1", "integrated-s2"]);
+  assertEquals(db.row.planning_path, "integrated_blueprint_v1");
+  assertEquals(db.row.planning_state.phase, "completed");
+});
 
 function outputExhaustedBilling(actions: string[]) {
   return async (request: any) => {

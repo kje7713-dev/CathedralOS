@@ -329,6 +329,13 @@ Deno.test("Accept All snapshot merge serializes the complete canonical Section C
   }
 });
 
+Deno.test("Accept All forwards authoritative integrated word allocations to the RPC", async () => {
+  const source = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
+  assertEquals(source.includes("target_words: s.targetWords"), true);
+  assertEquals(source.includes("target_words_min: s.targetWordsMin"), true);
+  assertEquals(source.includes("target_words_max: s.targetWordsMax"), true);
+});
+
 Deno.test("Accept All snapshot merge canonicalizes parent and beat UUIDs", async () => {
   const source = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
   assertEquals(source.includes("canonicalUUID(String(row.parent_id))"), true);

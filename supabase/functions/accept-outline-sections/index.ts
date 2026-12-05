@@ -589,6 +589,7 @@ async function runJob(runID: string, authHeader: string, userID: string) {
     );
     const sectionsPayload = normalizedSections.map((s) => ({
       id: s.id,
+      position: s.position,
       title: s.title,
       summary: s.summary,
       container: s.container,
@@ -599,6 +600,9 @@ async function runJob(runID: string, authHeader: string, userID: string) {
       resulting_change: s.resultingChange,
       terminal_state: s.terminalState,
       story_arc_beat_id: s.storyArcBeatID,
+      target_words: s.targetWords,
+      target_words_min: s.targetWordsMin,
+      target_words_max: s.targetWordsMax,
       recipe_requirement_ids: s.recipeRequirementIDs ?? [],
       blueprint_section_id: s.blueprintSectionID ?? null,
     }));

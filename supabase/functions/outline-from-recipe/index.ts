@@ -1100,6 +1100,7 @@ interface ExistingSectionBlob {
   terminalBeat?: string;
   storyArcBeatID?: string; // null for manual/free-form sections
   recipeRequirementIDs?: string[]; // server-assigned obligations already covered
+  targetWords?: number | null;
 }
 
 export type StoryMaterialSource = "recipe" | "planner";
@@ -1548,7 +1549,7 @@ interface Suggestion {
   resultingChange?: string;
   terminalState?: string;
   dramaticFunction?: DramaticFunction;
-  plannedWordRange?: { minWords: number; maxWords: number };
+  plannedWordRange?: { minWords: number; maxWords: number; targetWords?: number };
   blueprintSectionID?: string;
   storyArcBeatID: string;
   recipeRequirementIDs?: string[];
@@ -2283,7 +2284,10 @@ export function projectedTokenRange(suggestions: Array<{ container: string }>): 
   }, [0, 0]);
 }
 
-export type PlannedSectionLike = { container?: string | null };
+export type PlannedSectionLike = {
+  container?: string | null;
+  plannedWordRange?: { minWords?: number; maxWords?: number; targetWords?: number | null } | null;
+};
 
 export function projectedExpectedTokens(suggestions: PlannedSectionLike[]): number {
   // Provider and legacy telemetry only. Do not use these token estimates to
@@ -2296,6 +2300,10 @@ export function projectedExpectedTokens(suggestions: PlannedSectionLike[]): numb
 
 export function projectedExpectedWords(suggestions: PlannedSectionLike[]): number {
   return suggestions.reduce((total, suggestion) => {
+    const explicitTarget = suggestion.plannedWordRange?.targetWords;
+    if (typeof explicitTarget === "number" && Number.isFinite(explicitTarget) && explicitTarget > 0) {
+      return total + explicitTarget;
+    }
     const container = suggestion.container ?? "";
     if (Object.hasOwn(NOVEL_CONTAINER_WORD_TARGETS, container)) {
       return total + NOVEL_CONTAINER_WORD_TARGETS[container as typeof NOVEL_LEAF_CONTAINERS[number]];
@@ -6198,6 +6206,9 @@ export async function runSuggestionJob(
     assertDurableUpdateSucceeded(result);
     return result;
   };
+  // Persist the selected planning path before any provider work so recovery
+  // cannot infer integrated versus legacy behavior from later checkpoints.
+  await updateRun({ planning_path: body.planningPath ?? "legacy_v1" });
   let plannedMinimumSections: number | null = null;
   let providerModelForAlert: string | null = null;
   let latestValidSuggestions: Suggestion[] = Array.isArray(claimedRun.suggestions)
@@ -6548,7 +6559,7 @@ export async function runSuggestionJob(
           if (!validRecipeRequirementIDs.has(requirementID)) throw new Error(`story blueprint section ${section.id} references unknown recipe requirement ${requirementID}`);
         }
       }
-      const packaged = packageBlueprint(resolvedBlueprint, body.arcTemplate.beats, integratedTarget);
+      const packaged = packageBlueprint(resolvedBlueprint, body.arcTemplate.beats, integratedTarget, body.existingSections ?? []);
       const suggestions: Suggestion[] = packaged.map((section) => ({
         ...section,
         blueprintSectionID: section.blueprintSectionID,

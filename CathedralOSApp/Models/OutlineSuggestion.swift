@@ -205,6 +205,7 @@ struct ExistingSectionBlob: Codable {
     /// nil for manual/free-form sections (no story arc beat linkage).
     let storyArcBeatID: String?
     let recipeRequirementIDs: [String]?
+    let targetWords: Int? = nil
 }
 
 struct OutlineSuggestionJob: Codable {

@@ -36,6 +36,12 @@ export interface StoryBlueprintSection {
   futureKnowledge?: string;
 }
 
+export interface StoryBlueprintKnowledge {
+  characterKnowledge: Array<{ characterID: string; knownFacts: string[]; withheldFacts: string[] }>;
+  relationshipDevelopments: Array<{ fromCharacterID: string; toCharacterID: string; development: string; sectionID?: string }>;
+  revelationTiming: Array<{ revelation: string; sectionID: string }>;
+}
+
 export interface StoryBlueprint {
   schema: typeof INTEGRATED_BLUEPRINT_SCHEMA;
   version: 1;
@@ -56,6 +62,7 @@ export interface StoryBlueprint {
     importantObjects: string[];
     constraints: string[];
   };
+  knowledge: StoryBlueprintKnowledge;
   sections: StoryBlueprintSection[];
   outcomes: {
     transformations: string[];
@@ -77,14 +84,21 @@ export function assessAuthoredCharacterCoverage(recipe: unknown, blueprint: Stor
   const selected = Array.isArray((recipe as Record<string, unknown> | null)?.selectedCharacters)
     ? (recipe as Record<string, unknown>).selectedCharacters as unknown[]
     : [];
-  const selectedNames = selected.map((item, index) => {
-    if (typeof item === "string") return item.trim();
+  const selectedRefs = selected.map((item, index) => {
+    if (typeof item === "string") return { ref: item.trim(), stableID: null };
     const record = item as Record<string, unknown>;
-    return text(record?.name ?? record?.id, `selected_character_${index + 1}`);
-  }).filter(Boolean);
-  const normalized = new Set(blueprint.characters.flatMap((character) => [character.id.toLowerCase(), character.name.toLowerCase()]));
-  const represented = selectedNames.filter((name) => normalized.has(name.toLowerCase()));
-  return { selected: selectedNames, represented, missing: selectedNames.filter((name) => !normalized.has(name.toLowerCase())) };
+    const stableID = typeof record?.id === "string" && record.id.trim() ? record.id.trim() : null;
+    return { ref: text(record?.name ?? stableID, `selected_character_${index + 1}`), stableID };
+  }).filter((item) => Boolean(item.ref));
+  const byID = new Set(blueprint.characters.map((character) => character.id.toLowerCase()));
+  const byName = new Map<string, string[]>();
+  for (const character of blueprint.characters) {
+    const key = character.name.toLowerCase();
+    byName.set(key, [...(byName.get(key) ?? []), character.id]);
+  }
+  const represented = selectedRefs.filter(({ ref, stableID }) => stableID ? byID.has(stableID.toLowerCase()) : (byName.get(ref.toLowerCase())?.length === 1)).map(({ ref, stableID }) => stableID ?? ref);
+  const missing = selectedRefs.filter(({ ref, stableID }) => !(stableID ? byID.has(stableID.toLowerCase()) : (byName.get(ref.toLowerCase())?.length === 1))).map(({ ref, stableID }) => stableID ?? ref);
+  return { selected: selectedRefs.map(({ ref, stableID }) => stableID ?? ref), represented, missing };
 }
 
 export interface BlueprintSectionContract {
@@ -107,7 +121,7 @@ export interface BlueprintSectionContract {
 export const BLUEPRINT_OUTPUT_CONTRACT = {
   type: "object",
   additionalProperties: false,
-  required: ["schema", "version", "identity", "characters", "relationships", "world", "sections", "outcomes"],
+  required: ["schema", "version", "identity", "characters", "relationships", "world", "knowledge", "sections", "outcomes"],
   properties: {
     schema: { type: "string", enum: [INTEGRATED_BLUEPRINT_SCHEMA] },
     version: { type: "integer", enum: [1] },
@@ -115,6 +129,11 @@ export const BLUEPRINT_OUTPUT_CONTRACT = {
     characters: { type: "array", minItems: 1, items: { type: "object", additionalProperties: false, required: ["id", "name", "role", "personality", "motivations", "contradictions", "relationships", "trajectory", "provenance"], properties: { id: { type: "string", minLength: 1 }, name: { type: "string", minLength: 1 }, role: { type: "string", enum: ["principal", "supporting", "minor", "cameo"] }, personality: { type: "string" }, motivations: { type: "string" }, contradictions: { type: "string" }, relationships: { type: "array", items: { type: "object", additionalProperties: false, required: ["characterID", "nature", "trajectory"], properties: { characterID: { type: "string" }, nature: { type: "string" }, trajectory: { type: "string" } } } }, trajectory: { type: "string" }, provenance: { type: "string", enum: ["authored", "generated"] } } } },
     relationships: { type: "array", items: { type: "object", additionalProperties: false, required: ["fromCharacterID", "toCharacterID", "nature", "trajectory"], properties: { fromCharacterID: { type: "string" }, toCharacterID: { type: "string" }, nature: { type: "string" }, trajectory: { type: "string" } } } },
     world: { type: "object", additionalProperties: false, required: ["locations", "institutions", "rules", "importantObjects", "constraints"], properties: Object.fromEntries(["locations", "institutions", "rules", "importantObjects", "constraints"].map((key) => [key, { type: "array", items: { type: "string" } }])) },
+    knowledge: { type: "object", additionalProperties: false, required: ["characterKnowledge", "relationshipDevelopments", "revelationTiming"], properties: {
+      characterKnowledge: { type: "array", items: { type: "object", additionalProperties: false, required: ["characterID", "knownFacts", "withheldFacts"], properties: { characterID: { type: "string" }, knownFacts: { type: "array", items: { type: "string" } }, withheldFacts: { type: "array", items: { type: "string" } } } } },
+      relationshipDevelopments: { type: "array", items: { type: "object", additionalProperties: false, required: ["fromCharacterID", "toCharacterID", "development"], properties: { fromCharacterID: { type: "string" }, toCharacterID: { type: "string" }, development: { type: "string" }, sectionID: { type: ["string", "null"] } } } },
+      revelationTiming: { type: "array", items: { type: "object", additionalProperties: false, required: ["revelation", "sectionID"], properties: { revelation: { type: "string" }, sectionID: { type: "string" } } } },
+    } },
     sections: { type: "array", minItems: 1, items: { type: "object", additionalProperties: false, required: ["id", "title", "summary", "participatingCharacterIDs", "entryCircumstances", "dramaticEvent", "resultingChange", "closingCircumstances", "narrativeScale", "pov", "dramaticFunction", "arcBeatID", "recipeRequirementIDs", "futureKnowledge"], properties: { id: { type: "string", minLength: 1 }, title: { type: "string", minLength: 1 }, summary: { type: "string", minLength: 1 }, participatingCharacterIDs: { type: "array", items: { type: "string" } }, entryCircumstances: { type: "string", minLength: 1 }, dramaticEvent: { type: "string", minLength: 1 }, resultingChange: { type: "string", minLength: 1 }, closingCircumstances: { type: "string", minLength: 1 }, narrativeScale: { type: "string", enum: ["scene", "developedScene", "setPiece", "sceneSequence", "chapter"] }, pov: { type: "string", enum: ["firstPerson", "secondPerson", "thirdPersonLimited", "thirdPersonOmniscient"] }, dramaticFunction: { type: "string", enum: ["setup", "incitement", "commitment", "escalation", "reversal", "crisis", "climax", "consequence", "resolution", "aftermath", "transformation"] }, arcBeatID: { type: "string", minLength: 1 }, recipeRequirementIDs: { type: "array", items: { type: "string" } }, futureKnowledge: { type: ["string", "null"] } } } },
     outcomes: { type: "object", additionalProperties: false, required: ["transformations", "revelations", "climax", "irreversibleConsequences", "finalStates", "unresolvedThreads"], properties: { transformations: { type: "array", items: { type: "string" } }, revelations: { type: "array", items: { type: "string" } }, climax: { type: "string", minLength: 1 }, irreversibleConsequences: { type: "array", items: { type: "string" } }, finalStates: { type: "array", items: { type: "string" } }, unresolvedThreads: { type: "array", items: { type: "string" } } } },
   },
@@ -168,8 +187,9 @@ export function parseStoryBlueprint(value: unknown): StoryBlueprint {
   }
   const identity = candidate.identity as Record<string, unknown>;
   const world = candidate.world as Record<string, unknown>;
+  const knowledge = candidate.knowledge as Record<string, unknown>;
   const outcomes = candidate.outcomes as Record<string, unknown>;
-  if (!identity || !world || !outcomes) throw new Error("story blueprint missing identity, world, or outcomes");
+  if (!identity || !world || !knowledge || !outcomes) throw new Error("story blueprint missing identity, world, knowledge, or outcomes");
   const characters = assertArray(candidate.characters, "characters").map((raw, index) => {
     const c = raw as Record<string, unknown>;
     const role = c.role;
@@ -217,6 +237,31 @@ export function parseStoryBlueprint(value: unknown): StoryBlueprint {
     const to = requiredText(relation.toCharacterID, "relationship target");
     if (!characterIDs.has(from) || !characterIDs.has(to)) throw new Error(`relationship references unknown character: ${from} -> ${to}`);
   }
+  const knowledgeCharacterIDs = new Set<string>();
+  const characterKnowledge = assertArray(knowledge.characterKnowledge, "knowledge.characterKnowledge").map((raw, index) => {
+    const item = raw as Record<string, unknown>;
+    const characterID = requiredText(item.characterID, `knowledge character ${index}`);
+    if (!characterIDs.has(characterID)) throw new Error(`knowledge references unknown character ${characterID}`);
+    if (knowledgeCharacterIDs.has(characterID)) throw new Error(`duplicate knowledge identity ${characterID}`);
+    knowledgeCharacterIDs.add(characterID);
+    return { characterID, knownFacts: assertArray(item.knownFacts, `knowledge character ${index} knownFacts`).map(String), withheldFacts: assertArray(item.withheldFacts, `knowledge character ${index} withheldFacts`).map(String) };
+  });
+  const sectionIDs = new Set(sections.map((section) => section.id));
+  const relationshipDevelopments = assertArray(knowledge.relationshipDevelopments, "knowledge.relationshipDevelopments").map((raw, index) => {
+    const item = raw as Record<string, unknown>;
+    const fromCharacterID = requiredText(item.fromCharacterID, `relationship development ${index} source`);
+    const toCharacterID = requiredText(item.toCharacterID, `relationship development ${index} target`);
+    if (!characterIDs.has(fromCharacterID) || !characterIDs.has(toCharacterID)) throw new Error(`relationship development references unknown character`);
+    const sectionID = typeof item.sectionID === "string" ? item.sectionID : undefined;
+    if (sectionID && !sectionIDs.has(sectionID)) throw new Error(`relationship development references unknown section ${sectionID}`);
+    return { fromCharacterID, toCharacterID, development: requiredText(item.development, `relationship development ${index}`), ...(sectionID ? { sectionID } : {}) };
+  });
+  const revelationTiming = assertArray(knowledge.revelationTiming, "knowledge.revelationTiming").map((raw, index) => {
+    const item = raw as Record<string, unknown>;
+    const sectionID = requiredText(item.sectionID, `revelation timing ${index} section`);
+    if (!sectionIDs.has(sectionID)) throw new Error(`revelation timing references unknown section ${sectionID}`);
+    return { revelation: requiredText(item.revelation, `revelation timing ${index}`), sectionID };
+  });
   for (const key of ["premise", "genre", "tone", "narrativeApproach", "intendedExperience", "endingDirection"]) {
     requiredText(identity[key], `identity.${key}`);
   }
@@ -227,6 +272,7 @@ export function parseStoryBlueprint(value: unknown): StoryBlueprint {
     characters,
     relationships: assertArray(candidate.relationships ?? [], "relationships").map((raw) => { const r = raw as Record<string, unknown>; return { fromCharacterID: text(r.fromCharacterID), toCharacterID: text(r.toCharacterID), nature: text(r.nature), trajectory: text(r.trajectory) }; }),
     world: { locations: assertArray(world.locations ?? [], "locations").map(String), institutions: assertArray(world.institutions ?? [], "institutions").map(String), rules: assertArray(world.rules ?? [], "rules").map(String), importantObjects: assertArray(world.importantObjects ?? [], "importantObjects").map(String), constraints: assertArray(world.constraints ?? [], "constraints").map(String) },
+    knowledge: { characterKnowledge, relationshipDevelopments, revelationTiming },
     sections,
     outcomes: { transformations: assertArray(outcomes.transformations ?? [], "transformations").map(String), revelations: assertArray(outcomes.revelations ?? [], "revelations").map(String), climax: text(outcomes.climax), irreversibleConsequences: assertArray(outcomes.irreversibleConsequences ?? [], "irreversibleConsequences").map(String), finalStates: assertArray(outcomes.finalStates ?? [], "finalStates").map(String), unresolvedThreads: assertArray(outcomes.unresolvedThreads ?? [], "unresolvedThreads").map(String) },
   };
@@ -266,6 +312,7 @@ export function packageBlueprint(
   blueprint: StoryBlueprint,
   arcBeats: Array<{ id: string; label?: string; role?: string }>,
   targetWords?: number,
+  existingSections: Array<{ container?: string | null; targetWords?: number | null }> = [],
 ): BlueprintSectionContract[] {
   const beatIDs = new Set(arcBeats.map((beat) => beat.id));
   const packaged = blueprint.sections.map((section) => {
@@ -292,8 +339,14 @@ export function packageBlueprint(
   if (targetWords == null || packaged.length === 0) return packaged;
   const sourceByID = new Map(blueprint.sections.map((section) => [section.id, section]));
   const currentScales = new Map(blueprint.sections.map((section) => [section.id, section.narrativeScale]));
+  const existingWords = existingSections.reduce((total, existing) => {
+    if (typeof existing.targetWords === "number" && Number.isFinite(existing.targetWords)) return total + existing.targetWords;
+    const range = SCALE_RANGES[existing.container as StoryBlueprintSection["narrativeScale"]];
+    return total + (range ? Math.round((range[0] + range[1]) / 2) : 0);
+  }, 0);
+  const remainingTargetWords = Math.max(0, targetWords - existingWords);
   const projected = () => projectedBlueprintWords(packaged);
-  while (projected() < targetWords) {
+  while (projected() < remainingTargetWords) {
     const candidate = packaged
       .map((section, index) => ({ section, index, source: sourceByID.get(section.blueprintSectionID)!, scale: currentScales.get(section.blueprintSectionID)! }))
       .filter(({ scale }) => SCALE_UPGRADE[scale] !== null)
@@ -311,34 +364,66 @@ export function packageBlueprint(
   for (const item of ranked) {
     if (projected() >= targetWords) break;
     const range = item.section.plannedWordRange;
-    const additional = Math.min(range.maxWords - range.targetWords, targetWords - projected());
+    const additional = Math.min(range.maxWords - range.targetWords, remainingTargetWords - projected());
     item.section.plannedWordRange = { ...range, targetWords: range.targetWords + additional };
   }
   return packaged;
 }
 
-export function blueprintContextForSection(blueprint: StoryBlueprint, sectionID: string): string {
+export function blueprintContextForSection(blueprint: StoryBlueprint, sectionID: string, authoredRecipe?: unknown): string {
   const index = blueprint.sections.findIndex((section) => section.id === sectionID);
   if (index < 0) return "";
   const section = blueprint.sections[index];
   const characterIDs = new Set(section.participatingCharacterIDs);
+  for (const relationship of blueprint.relationships) {
+    if (characterIDs.has(relationship.fromCharacterID)) characterIDs.add(relationship.toCharacterID);
+    if (characterIDs.has(relationship.toCharacterID)) characterIDs.add(relationship.fromCharacterID);
+  }
   const characters = blueprint.characters.filter((character) => characterIDs.has(character.id));
-  const prior = blueprint.sections.slice(Math.max(0, index - 3), index).map((item) => ({ id: item.id, title: item.title, result: item.resultingChange }));
-  const future = blueprint.sections.slice(index + 1, index + 4).map((item) => ({ id: item.id, title: item.title, development: item.dramaticEvent }));
+  const prior = blueprint.sections.slice(0, index).map((item) => ({ id: item.id, title: item.title, development: item.dramaticEvent, result: item.resultingChange }));
+  const futureCandidates = blueprint.sections.slice(index + 1).map((item) => ({ id: item.id, title: item.title, development: item.dramaticEvent, intendedChange: item.resultingChange, futureKnowledge: item.futureKnowledge ?? null }));
+  const dependencyIDs = new Set<string>([
+    ...blueprint.knowledge.revelationTiming.map((item) => item.sectionID),
+    ...blueprint.knowledge.relationshipDevelopments.flatMap((item) => item.sectionID ? [item.sectionID] : []),
+  ]);
+  const future = futureCandidates.filter((item) => dependencyIDs.has(item.id) || item.futureKnowledge || blueprint.sections.find((candidate) => candidate.id === item.id)?.participatingCharacterIDs.some((id) => characterIDs.has(id)));
+  // Keep all explicitly anchored dependencies, plus the nearest continuity window.
+  // Distant objects/rules remain in the top-level knowledge above, so selecting
+  // future sections here cannot erase a critical world fact.
+  for (const item of futureCandidates.slice(0, 3)) {
+    if (!future.some((candidate) => candidate.id === item.id)) future.push(item);
+  }
+  const characterKnowledge = blueprint.knowledge.characterKnowledge
+    .filter((item) => characterIDs.has(item.characterID))
+    .map((item) => ({ ...item, status: "character-specific knowledge boundary" }));
+  const timedRevelations = blueprint.knowledge.revelationTiming.map((item) => ({ ...item, status: item.sectionID === sectionID || blueprint.sections.findIndex((candidate) => candidate.id === item.sectionID) <= index ? "eligible/established by timing" : "planned future; do not disclose early" }));
   return [
     "## Authoritative Generated Story Knowledge",
+    `Authored source material (independent authority; do not replace with a summary): ${authoredRecipe == null ? "not available" : JSON.stringify(authoredRecipe)}`,
     `Story premise: ${blueprint.identity.premise}`,
+    `Genre and tone: ${blueprint.identity.genre}; ${blueprint.identity.tone}`,
     `Narrative approach: ${blueprint.identity.narrativeApproach}`,
+    `Intended reader experience: ${blueprint.identity.intendedExperience}`,
     `Ending direction: ${blueprint.identity.endingDirection}`,
     `World rules: ${blueprint.world.rules.join("; ") || "none recorded"}`,
     `World constraints: ${blueprint.world.constraints.join("; ") || "none recorded"}`,
     `Institutions: ${blueprint.world.institutions.join("; ") || "none recorded"}`,
     `Important objects: ${blueprint.world.importantObjects.join("; ") || "none recorded"}`,
     `Locations: ${blueprint.world.locations.join("; ") || "none recorded"}`,
-    `Characters in this section: ${characters.map((c) => `${c.name}: personality=${c.personality}; motivations=${c.motivations}; contradictions=${c.contradictions}; trajectory=${c.trajectory}; relationships=${JSON.stringify(c.relationships)}`).join(" | ") || "none recorded"}`,
+    `Relevant characters: ${characters.map((c) => `${c.id} ${c.name}: personality=${c.personality}; motivations=${c.motivations}; contradictions=${c.contradictions}; trajectory=${c.trajectory}; relationships=${JSON.stringify(c.relationships)}`).join(" | ") || "none recorded"}`,
+    `Relationship network: ${JSON.stringify(blueprint.relationships)}`,
+    `Relationship developments: ${JSON.stringify(blueprint.knowledge.relationshipDevelopments)}`,
+    `Character knowledge boundaries: ${JSON.stringify(characterKnowledge)}`,
+    `Story-wide transformations: ${blueprint.outcomes.transformations.join("; ") || "none recorded"}`,
+    `Planned revelations and timing: ${JSON.stringify(timedRevelations)}`,
+    `Irreversible consequences: ${blueprint.outcomes.irreversibleConsequences.join("; ") || "none recorded"}`,
+    `Climax: ${blueprint.outcomes.climax}`,
+    `Final states: ${blueprint.outcomes.finalStates.join("; ") || "none recorded"}`,
+    `Unresolved threads: ${blueprint.outcomes.unresolvedThreads.join("; ") || "none recorded"}`,
     `Section-scoped future knowledge (writer-only continuity; not current character knowledge): ${section.futureKnowledge ?? "none recorded"}`,
-    `Prior planned developments (not necessarily realized prose): ${JSON.stringify(prior)}`,
-    `Future planned developments (not yet realized; do not disclose early): ${JSON.stringify(future)}`,
+    `Prior planned developments (not necessarily realized prose; realized memory must remain authoritative): ${JSON.stringify(prior)}`,
+    `Future planned developments (not yet realized; do not disclose early; selected by stable narrative dependencies): ${JSON.stringify(future)}`,
+    "Knowledge timing: authored facts and realized preceding prose are established; planned developments are not realized unless the current or preceding prose confirms them. Do not reveal character-withheld facts or future revelations prematurely.",
     `Current authoritative development: ${section.dramaticEvent}`,
   ].join("\n");
 }
