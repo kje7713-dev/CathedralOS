@@ -28,6 +28,36 @@ struct OutlineSuggestion: Codable, Identifiable, Equatable {
     /// Client-side stable identity for SwiftUI lists. The edge function does not
     /// emit an id field; titles are unique within a response so they're safe.
     var id: String { title }
+
+    init(
+        title: String,
+        summary: String,
+        container: String,
+        pov: String,
+        terminalBeat: String,
+        entryState: String?,
+        dramaticEvent: String?,
+        resultingChange: String?,
+        terminalState: String?,
+        blueprintSectionID: String? = nil,
+        storyArcBeatID: String,
+        recipeRequirementIDs: [String]?,
+        plannedWordRange: PlannedWordRange? = nil
+    ) {
+        self.title = title
+        self.summary = summary
+        self.container = container
+        self.pov = pov
+        self.terminalBeat = terminalBeat
+        self.entryState = entryState
+        self.dramaticEvent = dramaticEvent
+        self.resultingChange = resultingChange
+        self.terminalState = terminalState
+        self.blueprintSectionID = blueprintSectionID
+        self.storyArcBeatID = storyArcBeatID
+        self.recipeRequirementIDs = recipeRequirementIDs
+        self.plannedWordRange = plannedWordRange
+    }
 }
 
 // MARK: - Request types (mirror of the edge function contract)
@@ -202,6 +232,42 @@ struct OutlineSuggestionJob: Codable {
         case status, suggestions, warnings, error, sourceRecipe, creditCostCharged, remainingCredits
         case errorCode, diagnostics, planningState, attemptCount, updatedAt, leaseExpiresAt
         case storyBlueprint, planningPath
+    }
+
+    init(
+        runID: String,
+        status: String,
+        suggestions: [OutlineSuggestion]?,
+        warnings: [String]?,
+        error: String?,
+        errorCode: String?,
+        sourceRecipe: PromptPackExportPayload?,
+        creditCostCharged: Double?,
+        remainingCredits: Double?,
+        diagnostics: [String: JSONValue]?,
+        planningState: [String: JSONValue]?,
+        attemptCount: Int?,
+        updatedAt: String?,
+        leaseExpiresAt: String?,
+        storyBlueprint: JSONValue? = nil,
+        planningPath: String? = nil
+    ) {
+        self.runID = runID
+        self.status = status
+        self.suggestions = suggestions
+        self.warnings = warnings
+        self.error = error
+        self.errorCode = errorCode
+        self.sourceRecipe = sourceRecipe
+        self.creditCostCharged = creditCostCharged
+        self.remainingCredits = remainingCredits
+        self.diagnostics = diagnostics
+        self.planningState = planningState
+        self.attemptCount = attemptCount
+        self.updatedAt = updatedAt
+        self.leaseExpiresAt = leaseExpiresAt
+        self.storyBlueprint = storyBlueprint
+        self.planningPath = planningPath
     }
 }
 
