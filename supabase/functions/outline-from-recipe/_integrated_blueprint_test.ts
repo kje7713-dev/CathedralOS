@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertStringIncludes, assertThrows } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { assessAuthoredCharacterCoverage, blueprintContextForSection, integratedBlueprintPrompt, packageBlueprint, parseStoryBlueprint, projectedBlueprintWords, type StoryBlueprintSection } from "./_integrated_blueprint.ts";
+import { assertDistinctBlueprintNarrative, assessAuthoredCharacterCoverage, blueprintContextForSection, integratedBlueprintPrompt, packageBlueprint, parseStoryBlueprint, projectedBlueprintWords, type StoryBlueprintSection } from "./_integrated_blueprint.ts";
 
 function fixture() {
   return {
@@ -22,6 +22,8 @@ function fixture() {
 Deno.test("integrated prompt carries canonical recipe and arc in one creative call", () => {
   const prompt = integratedBlueprintPrompt({ recipe: { selectedCharacters: ["Mara"] }, arc: { name: "Three Turns", beats: [{ id: "setup" }] }, requestedFormat: "novel", targetWords: 120000, existingSections: [] });
   assertStringIncludes(prompt.system, "only creative planning call");
+  assertStringIncludes(prompt.system, "creative risks");
+  assertStringIncludes(prompt.system, "120,000");
   assertStringIncludes(prompt.user, "selectedCharacters");
   assertStringIncludes(prompt.user, "targetFinishedProseWords");
   assertStringIncludes(prompt.user, "cathedralos.story_blueprint");
@@ -53,13 +55,19 @@ Deno.test("blueprint parser rejects malformed or empty creative output", () => {
   assert(parseStoryBlueprint(fixture()).characters.length === 2);
 });
 
-Deno.test("blueprint parser rejects clear duplicate developments without banning callbacks", () => {
+Deno.test("blueprint parser preserves duplicate material as an internal QA signal without rejecting the story", () => {
   const duplicate = fixture();
   duplicate.sections = [
     { ...duplicate.sections[0], id: "duplicate-a" },
     { ...duplicate.sections[0], id: "duplicate-b", title: "A different label" },
   ];
-  assertThrows(() => parseStoryBlueprint(duplicate), Error, "duplicate dramatic event");
+  duplicate.knowledge.revelationTiming = [{ revelation: "the city is observing", sectionID: "duplicate-b" }];
+  const parsedDuplicate = parseStoryBlueprint(duplicate);
+  assertEquals(parsedDuplicate.sections.length, 2);
+  assertEquals(assertDistinctBlueprintNarrative(parsedDuplicate.sections), [
+    "duplicate dramatic event: Mara draws a street",
+    "duplicate narrative development: A different label",
+  ]);
 
   const callback = fixture();
   callback.sections = [

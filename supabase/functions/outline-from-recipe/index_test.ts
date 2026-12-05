@@ -6354,7 +6354,10 @@ Deno.test("integrated worker completes one fixture-backed creative lifecycle wit
     requestedFormat: "shortStory",
     recipe: {
       ...baseBody.recipe,
-      selectedCharacters: [{ id: "character-1", name: "Character 1", roles: ["survivor"], goals: ["Reach the route"], fears: ["Lose the route"] }],
+      selectedCharacters: [
+        { id: "character-1", name: "Character 1", roles: ["survivor"], goals: ["Reach the route"], fears: ["Lose the route"] },
+        { id: "character-omitted", name: "An authored character omitted by the model" },
+      ],
     },
   } as any;
   const blueprint = {
@@ -6389,6 +6392,8 @@ Deno.test("integrated worker completes one fixture-backed creative lifecycle wit
   assertEquals(db.row.suggestions.map((item: any) => item.blueprintSectionID), ["integrated-s1", "integrated-s2"]);
   assertEquals(db.row.planning_path, "integrated_blueprint_v1");
   assertEquals(db.row.planning_state.phase, "completed");
+  assertEquals(db.row.diagnostics.authoredCharacterCoverageAssessment, "needs_review");
+  assertEquals(db.row.diagnostics.authoredCharacterCoverageMissing, ["character-omitted"]);
 });
 
 Deno.test("integrated worker interruption matrix replays durable identities without duplicate creative calls", async () => {
@@ -6396,6 +6401,7 @@ Deno.test("integrated worker interruption matrix replays durable identities with
   const body = {
     ...baseBody,
     planningPath: "integrated_blueprint_v1",
+    requestedFormat: "novel",
     recipe: {
       ...baseBody.recipe,
       selectedCharacters: [{ id: "character-1", name: "Character 1", roles: ["survivor"], goals: ["Reach the route"], fears: ["Lose the route"] }],

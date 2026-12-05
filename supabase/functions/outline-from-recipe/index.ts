@@ -51,6 +51,7 @@ import {
   integratedBlueprintPrompt,
   packageBlueprint,
   parseStoryBlueprint,
+  assertDistinctBlueprintNarrative,
   assessAuthoredCharacterCoverage,
   type StoryBlueprint,
 } from "./_integrated_blueprint.ts";
@@ -6551,9 +6552,14 @@ export async function runSuggestionJob(
       // recovery can reuse this exact blueprint without another provider call.
       planningState = { ...planningState, phase: "creative_checkpointed", nextAction: "package-blueprint" };
       const authoredCharacterCoverage = assessAuthoredCharacterCoverage(body.recipe, resolvedBlueprint);
-      diagnostics = { ...diagnostics, stage: "integrated_creative_checkpointed", blueprintSectionCount: resolvedBlueprint.sections.length, blueprintCharacterCount: resolvedBlueprint.characters.length, authoredCharacterCoverage, creativeCallReused: checkpointedBlueprint !== null, providerCallCount: workerSlice.dispatchCount };
+      const duplicateNarrativeSignals = assertDistinctBlueprintNarrative(resolvedBlueprint.sections);
+      diagnostics = { ...diagnostics, stage: "integrated_creative_checkpointed", blueprintSectionCount: resolvedBlueprint.sections.length, blueprintCharacterCount: resolvedBlueprint.characters.length, authoredCharacterCoverage, duplicateNarrativeSignals, creativeCallReused: checkpointedBlueprint !== null, providerCallCount: workerSlice.dispatchCount };
       if (authoredCharacterCoverage.missing.length > 0) {
-        throw new Error(`integrated blueprint omitted selected authored characters: ${authoredCharacterCoverage.missing.join(", ")}`);
+        diagnostics = {
+          ...diagnostics,
+          authoredCharacterCoverageAssessment: "needs_review",
+          authoredCharacterCoverageMissing: authoredCharacterCoverage.missing,
+        };
       }
       if (!checkpointedBlueprint) await updateRun({ story_blueprint: resolvedBlueprint, planning_state: planningState, diagnostics });
       const validRecipeRequirementIDs = new Set(deriveRecipeObligations(body.recipe as any).map((obligation) => obligation.id));
@@ -6572,10 +6578,11 @@ export async function runSuggestionJob(
       if (requestedStoryMaterialFormat(body) === "novel") {
         const scale = evaluateNovelScale(suggestions, body.existingSections ?? []);
         if (!scale.meetsMinimum) {
-          throw new NovelScalePlanningError(
-            "failed_under_target",
-            `Integrated blueprint projects ${scale.projectedWords.toLocaleString()} words; the novel requires at least ${NOVEL_PREFERRED_MIN_WORDS.toLocaleString()} finished-prose words`,
-          );
+          diagnostics = {
+            ...diagnostics,
+            novelScaleAssessment: "preferred_target_shortfall",
+            novelScaleShortfallWords: Math.max(0, NOVEL_PREFERRED_MIN_WORDS - scale.projectedWords),
+          };
         }
       }
       planningState = { ...planningState, phase: "packaged", nextAction: "complete" };

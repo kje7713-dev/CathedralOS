@@ -84,8 +84,13 @@ function narrativeKey(value: string): string {
   return value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/\s+/g, " ");
 }
 
-/** Reject only deterministic duplicate signals; recurring motifs and escalating conflicts remain legal. */
-export function assertDistinctBlueprintNarrative(sections: StoryBlueprintSection[]): void {
+/**
+ * Record deterministic duplicate signals without making creative quality a
+ * persistence gate. The original blueprint remains authoritative: a signal
+ * is internal QA data, not permission to discard or rewrite story material.
+ */
+export function assertDistinctBlueprintNarrative(sections: StoryBlueprintSection[]): string[] {
+  const diagnostics: string[] = [];
   const titles = new Set<string>();
   const events = new Set<string>();
   const eventChanges = new Set<string>();
@@ -97,13 +102,13 @@ export function assertDistinctBlueprintNarrative(sections: StoryBlueprintSection
     const terminal = narrativeKey(section.closingCircumstances);
     const eventChange = `${event}|${change}`;
     const terminalDevelopment = `${change}|${terminal}`;
-    if (titles.has(title)) throw new Error(`story blueprint contains duplicate narrative title: ${section.title}`);
-    if (events.has(event)) throw new Error(`story blueprint contains duplicate dramatic event: ${section.dramaticEvent}`);
+    if (titles.has(title)) diagnostics.push(`duplicate narrative title: ${section.title}`);
+    if (events.has(event)) diagnostics.push(`duplicate dramatic event: ${section.dramaticEvent}`);
     if (eventChanges.has(eventChange) || eventChanges.has(terminalDevelopment)) {
-      throw new Error(`story blueprint contains duplicate narrative development: ${section.title}`);
+      diagnostics.push(`duplicate narrative development: ${section.title}`);
     }
     if (section.dramaticFunction === "climax" && climaxEvents.has(event)) {
-      throw new Error(`story blueprint contains repeated climactic event: ${section.dramaticEvent}`);
+      diagnostics.push(`repeated climactic event: ${section.dramaticEvent}`);
     }
     titles.add(title);
     events.add(event);
@@ -111,6 +116,7 @@ export function assertDistinctBlueprintNarrative(sections: StoryBlueprintSection
     eventChanges.add(terminalDevelopment);
     if (section.dramaticFunction === "climax") climaxEvents.add(event);
   }
+  return diagnostics;
 }
 
 export function assessAuthoredCharacterCoverage(recipe: unknown, blueprint: StoryBlueprint): AuthoredCharacterCoverage {
@@ -195,7 +201,7 @@ export function integratedBlueprintPrompt(input: {
   permittedRecipeRequirementIDs?: string[];
 }): { system: string; user: string } {
   return {
-    system: `You are the creative author for StoryDonkey. Invent the complete story holistically before it is packaged for an application. Preserve the author's premise, selected characters, relationships, world, tone, motifs, themes, non-negotiables, arc experience, format, and intended length. Develop personalities, ambitions, contradictions, causal events, locations, rules, escalation, reversals, revelations, climax, ending, and consequences as one connected story. Every selected character must be meaningfully represented at an appropriate scale; sparse characters are an invitation to invent, not permission to discard them. The Story Arc guides dramatic progression but does not dictate an antagonist, moral direction, conflict type, or resolution method. Do not force interpersonal conflict, equal beat allocation, fixed section quotas, or a conventional ending. Return only a complete JSON Story Blueprint matching the supplied schema. This is the only creative planning call; do not return a plan for another model.`,
+    system: `You are the creative author for StoryDonkey. Invent an exceptional, complete story holistically before it is packaged for an application. Treat the author's premise, selected characters, relationships, world, tone, motifs, themes, non-negotiables, arc experience, format, and intended length as the creative foundation. Take meaningful creative risks: develop distinctive personalities, ambitions, contradictions, causal events, supporting characters, unexpected connections, escalation, reversals, revelations, irreversible consequences, a memorable climax, and an ending proportionate to the intended experience. A novel target of approximately ${input.targetWords.toLocaleString()} finished words requires sufficient narrative breadth, developed relationships, consequential progression, and a substantial climax and aftermath; do not pad it with bureaucracy or repeated developments. Preserve authored facts and relationships while creatively developing sparse material where appropriate. The Story Arc guides dramatic experience but does not dictate an antagonist, moral direction, conflict type, equal beat allocation, fixed section quotas, or conventional resolution. Avoid generic procedural storytelling, artificial interpersonal conflict, forced moral rehabilitation, and unrequested therapeutic trajectories. The technical layer will handle identifiers, containers, and word allocation after your response; focus on story quality rather than application mechanics. Return only a complete JSON Story Blueprint matching the supplied schema. This is the only creative planning call; do not return a plan for another model.`,
     user: JSON.stringify({
       outputContract: BLUEPRINT_OUTPUT_CONTRACT,
       format: input.requestedFormat,
