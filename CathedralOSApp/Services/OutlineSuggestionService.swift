@@ -118,6 +118,11 @@ struct OutlinePlanningEstimate: Codable, Equatable {
 }
 
 struct OutlineSuggestionService {
+    /// The current outline UI uses the integrated one-call blueprint planner.
+    /// Keep this identifier in one place so request construction, recovery,
+    /// and tests cannot silently fall back to legacy_v1.
+    static let integratedPlanningPath = "integrated_blueprint_v1"
+
     private let sessionProvider: any SupabaseSessionProvider
     private let session: URLSession
 

@@ -881,7 +881,8 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             material: material,
             requestGenerationID: currentSuggestionGenerationID(),
             modelID: usePreferredModel ? (modelID ?? OutlineSectionsModelCatalog.defaultID) : modelID,
-            reasoningEffort: reasoningEffort
+            reasoningEffort: reasoningEffort,
+            planningPath: OutlineSuggestionService.integratedPlanningPath
         ).idempotencyKey
     }
 
@@ -938,7 +939,8 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 material: material,
                 requestGenerationID: currentSuggestionGenerationID(),
                 modelID: suggestionRunMetadataForRecovery()?.request.modelID,
-                reasoningEffort: suggestionRunMetadataForRecovery()?.request.reasoningEffort
+                reasoningEffort: suggestionRunMetadataForRecovery()?.request.reasoningEffort,
+                planningPath: OutlineSuggestionService.integratedPlanningPath
             )
             // 3 + 4. recover only a completed run whose idempotency key
             //    matches that exact request. `findRun` is best-effort and
@@ -1049,7 +1051,8 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 material: material,
                 requestGenerationID: currentSuggestionGenerationID(),
                 modelID: modelID,
-                reasoningEffort: reasoningEffort
+                reasoningEffort: reasoningEffort,
+                planningPath: OutlineSuggestionService.integratedPlanningPath
             )
             suggestionsError = nil
             suggestionsNotice = nil
