@@ -1530,7 +1530,7 @@ export async function fetchGeneratedStoryKnowledgeContext(
   }
   try {
     const { data, error } = await adminClient.from("outlines")
-      .select("story_blueprint,planning_path,source_recipe_json")
+      .select("story_blueprint,story_blueprint_mappings,planning_path,source_recipe_json")
       .eq("id", outlineSectionCtx.section.outline_id)
       .maybeSingle();
     if (error) throw new Error(`outline planning-path lookup failed: ${error.message ?? JSON.stringify(error)}`);
@@ -1543,6 +1543,7 @@ export async function fetchGeneratedStoryKnowledgeContext(
       parseStoryBlueprint(data.story_blueprint),
       outlineSectionCtx.section.blueprint_section_id,
       data.source_recipe_json,
+      Array.isArray(data.story_blueprint_mappings) ? data.story_blueprint_mappings : [],
     );
     if (!context) throw new Error("integrated blueprint section mapping could not be resolved");
     return context;

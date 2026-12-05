@@ -54,6 +54,7 @@ import {
   assertDistinctBlueprintNarrative,
   assessAuthoredCharacterCoverage,
   type BlueprintPackagingDiagnostics,
+  authoritativePlannedWords,
   type StoryBlueprint,
 } from "./_integrated_blueprint.ts";
 
@@ -1554,6 +1555,7 @@ interface Suggestion {
   plannedWordRange?: { minWords: number; maxWords: number; targetWords?: number };
   blueprintSectionID?: string;
   storyArcBeatID: string;
+  sourceBlueprintSectionIDs?: string[];
   recipeRequirementIDs?: string[];
   arcObligationEvidence?: Record<string, Array<{ field: "dramaticEvent" | "resultingChange" | "terminalState"; quote: string }>>;
 }
@@ -2309,7 +2311,7 @@ export function projectedExpectedWords(suggestions: PlannedSectionLike[]): numbe
     }
     const container = suggestion.container ?? "";
     if (Object.hasOwn(NOVEL_CONTAINER_WORD_TARGETS, container)) {
-      return total + NOVEL_CONTAINER_WORD_TARGETS[container as typeof NOVEL_LEAF_CONTAINERS[number]];
+      return total + authoritativePlannedWords(suggestion);
     }
     // Existing non-novel/legacy section types retain their historical estimate.
     const [min, max] = CONTAINER_EXPECTED_RANGES[container] ?? [800, 1800];
@@ -6555,7 +6557,7 @@ export async function runSuggestionJob(
       planningState = { ...planningState, phase: "creative_checkpointed", nextAction: "package-blueprint" };
       const authoredCharacterCoverage = assessAuthoredCharacterCoverage(body.recipe, resolvedBlueprint);
       const duplicateNarrativeSignals = assertDistinctBlueprintNarrative(resolvedBlueprint.sections);
-      diagnostics = { ...diagnostics, stage: "integrated_creative_checkpointed", blueprintSectionCount: resolvedBlueprint.sections.length, blueprintCharacterCount: resolvedBlueprint.characters.length, authoredCharacterCoverage, duplicateNarrativeSignals, creativeCallReused: checkpointedBlueprint !== null, providerCallCount: workerSlice.dispatchCount };
+      diagnostics = { ...diagnostics, stage: "integrated_creative_checkpointed", blueprintSectionCount: resolvedBlueprint.sections.length, blueprintCharacterCount: resolvedBlueprint.characters.length, authoredCharacterCoverage, duplicateNarrativeSignals, normalizationDiagnostics: resolvedBlueprint.normalizationDiagnostics ?? [], creativeCallReused: checkpointedBlueprint !== null, providerCallCount: workerSlice.dispatchCount };
       if (authoredCharacterCoverage.missing.length > 0) {
         diagnostics = {
           ...diagnostics,

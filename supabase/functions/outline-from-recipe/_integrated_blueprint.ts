@@ -72,6 +72,7 @@ export interface StoryBlueprint {
     finalStates: string[];
     unresolvedThreads: string[];
   };
+  normalizationDiagnostics?: string[];
 }
 
 export interface AuthoredCharacterCoverage {
@@ -82,6 +83,10 @@ export interface AuthoredCharacterCoverage {
 
 function narrativeKey(value: string): string {
   return value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/\s+/g, " ");
+}
+
+function classificationKey(value: string): string {
+  return value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 }
 
 /**
@@ -168,6 +173,7 @@ export interface BlueprintSectionContract {
   dramaticFunction: StoryBlueprintSection["dramaticFunction"];
   recipeRequirementIDs: string[];
   storyArcBeatID: string | null;
+  sourceBlueprintSectionIDs: string[];
 }
 
 export interface BlueprintPackagingDiagnostics {
@@ -247,6 +253,7 @@ export function parseStoryBlueprint(value: unknown): StoryBlueprint {
   const world = candidate.world as Record<string, unknown>;
   const knowledge = candidate.knowledge as Record<string, unknown>;
   const outcomes = candidate.outcomes as Record<string, unknown>;
+  const normalizationDiagnostics: string[] = [];
   if (!identity || !world || !knowledge || !outcomes) throw new Error("story blueprint missing identity, world, knowledge, or outcomes");
   const usedCharacterIDs = new Set<string>();
   const stableID = (raw: unknown, prefix: string, index: number, used: Set<string>): string => {
@@ -259,8 +266,9 @@ export function parseStoryBlueprint(value: unknown): StoryBlueprint {
   };
   const characters = assertArray(candidate.characters, "characters").map((raw, index) => {
     const c = raw as Record<string, unknown>;
-    const role = c.role;
-    if (!["principal", "supporting", "minor", "cameo"].includes(String(role))) throw new Error(`invalid character role at ${index}`);
+    const rawRole = classificationKey(text(c.role));
+    const role = (["principal", "supporting", "minor", "cameo"] as const).find((candidate) => classificationKey(candidate) === rawRole) ?? "supporting";
+    if (rawRole !== classificationKey(role)) normalizationDiagnostics.push(`character ${index + 1} role normalized to ${role}`);
     return {
       id: stableID(c.id, "character", index, usedCharacterIDs), name: requiredText(c.name, `character ${index} name`), role: role as StoryBlueprintCharacter["role"],
       personality: text(c.personality), motivations: text(c.motivations), contradictions: text(c.contradictions),
@@ -274,12 +282,15 @@ export function parseStoryBlueprint(value: unknown): StoryBlueprint {
   const usedSectionIDs = new Set<string>();
   const sections = assertArray(candidate.sections, "sections").map((raw, index) => {
     const s = raw as Record<string, unknown>;
-    const scale = text(s.narrativeScale);
-    if (!["scene", "developedScene", "setPiece", "sceneSequence", "chapter"].includes(scale)) throw new Error(`invalid narrative scale at ${index}`);
-    const pov = text(s.pov);
-    if (!["firstPerson", "secondPerson", "thirdPersonLimited", "thirdPersonOmniscient"].includes(pov)) throw new Error(`invalid POV at ${index}`);
-    const dramaticFunction = text(s.dramaticFunction);
-    if (!["setup", "incitement", "commitment", "escalation", "reversal", "crisis", "climax", "consequence", "resolution", "aftermath", "transformation"].includes(dramaticFunction)) throw new Error(`invalid dramatic function at ${index}`);
+    const rawScale = classificationKey(text(s.narrativeScale));
+    const scale = (["scene", "developedScene", "setPiece", "sceneSequence", "chapter"] as const).find((candidate) => classificationKey(candidate) === rawScale) ?? "scene";
+    const rawPov = classificationKey(text(s.pov));
+    const pov = (["firstPerson", "secondPerson", "thirdPersonLimited", "thirdPersonOmniscient"] as const).find((candidate) => classificationKey(candidate) === rawPov) ?? "thirdPersonLimited";
+    const rawFunction = classificationKey(text(s.dramaticFunction));
+    const dramaticFunction = (["setup", "incitement", "commitment", "escalation", "reversal", "crisis", "climax", "consequence", "resolution", "aftermath", "transformation"] as const).find((candidate) => classificationKey(candidate) === rawFunction) ?? "escalation";
+    if (rawScale !== classificationKey(scale)) normalizationDiagnostics.push(`section ${index + 1} narrative scale normalized to ${scale}`);
+    if (rawPov !== classificationKey(pov)) normalizationDiagnostics.push(`section ${index + 1} POV normalized to ${pov}`);
+    if (rawFunction !== classificationKey(dramaticFunction)) normalizationDiagnostics.push(`section ${index + 1} dramatic function normalized to ${dramaticFunction}`);
     return {
       id: stableID(s.id, "section", index, usedSectionIDs), title: requiredText(s.title, `section ${index} title`), summary: requiredText(s.summary, `section ${index} summary`),
       participatingCharacterIDs: assertArray(s.participatingCharacterIDs ?? [], `section ${index} characters`).map(String),
@@ -343,6 +354,7 @@ export function parseStoryBlueprint(value: unknown): StoryBlueprint {
     knowledge: { characterKnowledge, relationshipDevelopments, revelationTiming },
     sections,
     outcomes: { transformations: assertArray(outcomes.transformations ?? [], "transformations").map(String), revelations: assertArray(outcomes.revelations ?? [], "revelations").map(String), climax: text(outcomes.climax), irreversibleConsequences: assertArray(outcomes.irreversibleConsequences ?? [], "irreversibleConsequences").map(String), finalStates: assertArray(outcomes.finalStates ?? [], "finalStates").map(String), unresolvedThreads: assertArray(outcomes.unresolvedThreads ?? [], "unresolvedThreads").map(String) },
+    normalizationDiagnostics,
   };
 }
 
@@ -357,6 +369,27 @@ const SCALE_RANGES: Record<StoryBlueprintSection["narrativeScale"], [number, num
   sceneSequence: [2308, 5385],
   chapter: [2308, 6154],
 };
+
+export const INTEGRATED_CONTAINER_WORD_TARGETS: Record<StoryBlueprintSection["narrativeScale"], number> = {
+  scene: 1000,
+  developedScene: 1750,
+  setPiece: 2700,
+  sceneSequence: 3850,
+  chapter: 4200,
+};
+
+export function authoritativePlannedWords(section: {
+  container?: string | null;
+  targetWords?: number | null;
+  plannedWordRange?: { targetWords?: number | null } | null;
+}): number {
+  const explicit = section.targetWords ?? section.plannedWordRange?.targetWords;
+  if (typeof explicit === "number" && Number.isFinite(explicit) && explicit > 0) return explicit;
+  const fallback = section.container && Object.hasOwn(INTEGRATED_CONTAINER_WORD_TARGETS, section.container)
+    ? INTEGRATED_CONTAINER_WORD_TARGETS[section.container as StoryBlueprintSection["narrativeScale"]]
+    : 1300;
+  return fallback;
+}
 
 const SCALE_UPGRADE: Record<StoryBlueprintSection["narrativeScale"], StoryBlueprintSection["narrativeScale"] | null> = {
   scene: "developedScene",
@@ -398,16 +431,23 @@ export function packageBlueprint(
   };
   const exactSignatures = new Map<string, string>();
   const sourceSections: StoryBlueprintSection[] = [];
+  const sourceIDsByRetainedID = new Map<string, string[]>();
+  const knowledgeSignature = (sectionID: string): string => JSON.stringify({
+    revelations: blueprint.knowledge.revelationTiming.filter((item) => item.sectionID === sectionID),
+    relationshipDevelopments: blueprint.knowledge.relationshipDevelopments.filter((item) => item.sectionID === sectionID),
+  });
   for (const section of blueprint.sections) {
-    const signature = [section.title, section.summary, section.entryCircumstances, section.dramaticEvent, section.resultingChange, section.closingCircumstances, section.narrativeScale, section.pov, section.dramaticFunction, section.participatingCharacterIDs.join(",")].map(normalized).join("|");
+    const signature = [section.title, section.summary, section.entryCircumstances, section.dramaticEvent, section.resultingChange, section.closingCircumstances, section.narrativeScale, section.pov, section.dramaticFunction, section.arcBeatID, section.participatingCharacterIDs.join(","), section.futureKnowledge ?? "", knowledgeSignature(section.id)].map(normalized).join("|");
     const retainedID = exactSignatures.get(signature);
     if (retainedID) {
       const retained = sourceSections.find((candidate) => candidate.id === retainedID)!;
       retained.recipeRequirementIDs = [...new Set([...retained.recipeRequirementIDs, ...section.recipeRequirementIDs])];
+      sourceIDsByRetainedID.get(retainedID)!.push(section.id);
       (diagnostics.consolidatedSections ??= []).push({ duplicateSectionID: section.id, retainedSectionID: retainedID });
     } else {
       exactSignatures.set(signature, section.id);
       sourceSections.push({ ...section, recipeRequirementIDs: [...section.recipeRequirementIDs] });
+      sourceIDsByRetainedID.set(section.id, [section.id]);
     }
   }
   const packaged = sourceSections.map((section) => {
@@ -424,9 +464,10 @@ export function packageBlueprint(
       resultingChange: section.resultingChange,
       terminalState: section.closingCircumstances,
       blueprintSectionID: section.id,
-      plannedWordRange: { minWords: range[0], maxWords: range[1], targetWords: Math.round((range[0] + range[1]) / 2) },
+      plannedWordRange: { minWords: range[0], maxWords: range[1], targetWords: INTEGRATED_CONTAINER_WORD_TARGETS[section.narrativeScale] },
       dramaticFunction: section.dramaticFunction,
       storyArcBeatID: beatID,
+      sourceBlueprintSectionIDs: sourceIDsByRetainedID.get(section.id) ?? [section.id],
       recipeRequirementIDs: section.recipeRequirementIDs,
     };
   });
@@ -434,9 +475,7 @@ export function packageBlueprint(
   const sourceByID = new Map(blueprint.sections.map((section) => [section.id, section]));
   const currentScales = new Map(blueprint.sections.map((section) => [section.id, section.narrativeScale]));
   const existingWords = existingSections.reduce((total, existing) => {
-    if (typeof existing.targetWords === "number" && Number.isFinite(existing.targetWords)) return total + existing.targetWords;
-    const range = SCALE_RANGES[existing.container as StoryBlueprintSection["narrativeScale"]];
-    return total + (range ? Math.round((range[0] + range[1]) / 2) : 0);
+    return total + authoritativePlannedWords(existing);
   }, 0);
   const remainingTargetWords = Math.max(0, targetWords - existingWords);
   const projected = () => projectedBlueprintWords(packaged);
@@ -450,7 +489,7 @@ export function packageBlueprint(
     const range = SCALE_RANGES[nextScale];
     currentScales.set(candidate.section.blueprintSectionID, nextScale);
     candidate.section.container = containerFor(nextScale);
-    candidate.section.plannedWordRange = { minWords: range[0], maxWords: range[1], targetWords: Math.round((range[0] + range[1]) / 2) };
+    candidate.section.plannedWordRange = { minWords: range[0], maxWords: range[1], targetWords: INTEGRATED_CONTAINER_WORD_TARGETS[nextScale] };
   }
   // Use remaining legal headroom without flattening all sections to one size.
   const ranked = packaged.map((section, index) => ({ section, index, source: sourceByID.get(section.blueprintSectionID)! }))
@@ -464,23 +503,42 @@ export function packageBlueprint(
   return packaged;
 }
 
-export function blueprintContextForSection(blueprint: StoryBlueprint, sectionID: string, authoredRecipe?: unknown): string {
-  const index = blueprint.sections.findIndex((section) => section.id === sectionID);
-  if (index < 0) return "";
-  const section = blueprint.sections[index];
+export interface BlueprintPackageMapping {
+  packagedSectionID: string;
+  sourceSectionIDs: string[];
+}
+
+export function blueprintContextForSection(blueprint: StoryBlueprint, sectionID: string, authoredRecipe?: unknown, packageMappings: BlueprintPackageMapping[] = []): string {
+  const mappingIndex = packageMappings.findIndex((mapping) => mapping.packagedSectionID === sectionID || mapping.sourceSectionIDs.includes(sectionID));
+  const effectiveIDs = packageMappings.length > 0
+    ? packageMappings.map((mapping) => mapping.sourceSectionIDs[0] ?? mapping.packagedSectionID)
+    : blueprint.sections.map((section) => section.id);
+  const index = mappingIndex >= 0 ? mappingIndex : effectiveIDs.findIndex((id) => id === sectionID);
+  const sourceID = index >= 0 ? effectiveIDs[index] : sectionID;
+  const section = blueprint.sections.find((candidate) => candidate.id === sourceID);
+  if (index < 0 || !section) return "";
   const characterIDs = new Set(section.participatingCharacterIDs);
   for (const relationship of blueprint.relationships) {
     if (characterIDs.has(relationship.fromCharacterID)) characterIDs.add(relationship.toCharacterID);
     if (characterIDs.has(relationship.toCharacterID)) characterIDs.add(relationship.fromCharacterID);
   }
   const characters = blueprint.characters.filter((character) => characterIDs.has(character.id));
-  const prior = blueprint.sections.slice(0, index).map((item) => ({ id: item.id, title: item.title, development: item.dramaticEvent, result: item.resultingChange }));
-  const futureCandidates = blueprint.sections.slice(index + 1).map((item) => ({ id: item.id, title: item.title, development: item.dramaticEvent, intendedChange: item.resultingChange, futureKnowledge: item.futureKnowledge ?? null }));
+  const effectiveSections = effectiveIDs.map((id, effectiveIndex) => {
+    const item = blueprint.sections.find((candidate) => candidate.id === id)!;
+    return { ...item, id: packageMappings[effectiveIndex]?.packagedSectionID ?? item.id };
+  });
+  const prior = effectiveSections.slice(0, index).map((item) => ({ id: item.id, title: item.title, development: item.dramaticEvent, result: item.resultingChange }));
+  const futureCandidates = effectiveSections.slice(index + 1).map((item) => ({ id: item.id, title: item.title, development: item.dramaticEvent, intendedChange: item.resultingChange, futureKnowledge: item.futureKnowledge ?? null, participatingCharacterIDs: item.participatingCharacterIDs }));
+  const sourceToEffectiveID = new Map<string, string>();
+  for (let i = 0; i < effectiveSections.length; i++) {
+    const mapping = packageMappings[i];
+    for (const sourceSectionID of mapping?.sourceSectionIDs ?? [effectiveSections[i].id]) sourceToEffectiveID.set(sourceSectionID, effectiveSections[i].id);
+  }
   const dependencyIDs = new Set<string>([
-    ...blueprint.knowledge.revelationTiming.map((item) => item.sectionID),
-    ...blueprint.knowledge.relationshipDevelopments.flatMap((item) => item.sectionID ? [item.sectionID] : []),
+    ...blueprint.knowledge.revelationTiming.map((item) => sourceToEffectiveID.get(item.sectionID) ?? item.sectionID),
+    ...blueprint.knowledge.relationshipDevelopments.flatMap((item) => item.sectionID ? [sourceToEffectiveID.get(item.sectionID) ?? item.sectionID] : []),
   ]);
-  const future = futureCandidates.filter((item) => dependencyIDs.has(item.id) || item.futureKnowledge || blueprint.sections.find((candidate) => candidate.id === item.id)?.participatingCharacterIDs.some((id) => characterIDs.has(id)));
+  const future = futureCandidates.filter((item) => dependencyIDs.has(item.id) || item.futureKnowledge || item.participatingCharacterIDs.some((id) => characterIDs.has(id)));
   // Keep all explicitly anchored dependencies, plus the nearest continuity window.
   // Distant objects/rules remain in the top-level knowledge above, so selecting
   // future sections here cannot erase a critical world fact.
@@ -490,7 +548,7 @@ export function blueprintContextForSection(blueprint: StoryBlueprint, sectionID:
   const characterKnowledge = blueprint.knowledge.characterKnowledge
     .filter((item) => characterIDs.has(item.characterID))
     .map((item) => ({ ...item, status: "character-specific knowledge boundary" }));
-  const timedRevelations = blueprint.knowledge.revelationTiming.map((item) => ({ ...item, status: item.sectionID === sectionID || blueprint.sections.findIndex((candidate) => candidate.id === item.sectionID) <= index ? "eligible/established by timing" : "planned future; do not disclose early" }));
+  const timedRevelations = blueprint.knowledge.revelationTiming.map((item) => ({ ...item, sectionID: sourceToEffectiveID.get(item.sectionID) ?? item.sectionID, status: (sourceToEffectiveID.get(item.sectionID) ?? item.sectionID) === (packageMappings[index]?.packagedSectionID ?? sectionID) || (sourceToEffectiveID.get(item.sectionID) ? effectiveIDs.indexOf(item.sectionID) : blueprint.sections.findIndex((candidate) => candidate.id === item.sectionID)) <= index ? "eligible/established by timing" : "planned future; do not disclose early" }));
   return [
     "## Authoritative Generated Story Knowledge",
     `Authored source material (independent authority; do not replace with a summary): ${authoredRecipe == null ? "not available" : JSON.stringify(authoredRecipe)}`,

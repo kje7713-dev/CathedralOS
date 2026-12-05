@@ -105,6 +105,21 @@ Deno.test("missing generated identifiers are normalized without discarding narra
   assertEquals(parsed.sections.length, 2);
 });
 
+Deno.test("recoverable technical classifications normalize without changing narrative fields", () => {
+  const raw = fixture();
+  (raw.characters[0] as { role: string }).role = "lead character";
+  (raw.sections[0] as { narrativeScale: string; pov: string; dramaticFunction: string }).narrativeScale = "developed-scene";
+  (raw.sections[0] as { narrativeScale: string; pov: string; dramaticFunction: string }).pov = "third person limited";
+  (raw.sections[0] as { narrativeScale: string; pov: string; dramaticFunction: string }).dramaticFunction = "turning point";
+  const parsed = parseStoryBlueprint(raw);
+  assertEquals(parsed.characters[0].role, "supporting");
+  assertEquals(parsed.sections[0].narrativeScale, "developedScene");
+  assertEquals(parsed.sections[0].pov, "thirdPersonLimited");
+  assertEquals(parsed.sections[0].dramaticFunction, "escalation");
+  assertEquals(parsed.sections[0].dramaticEvent, "Mara draws a street");
+  assert(parsed.normalizationDiagnostics!.length >= 2);
+});
+
 Deno.test("exact duplicate packaging consolidates only redundant material and records the mapping", () => {
   const raw = fixture();
   raw.sections = [
@@ -117,8 +132,26 @@ Deno.test("exact duplicate packaging consolidates only redundant material and re
   const diagnostics: { consolidatedSections?: Array<{ duplicateSectionID: string; retainedSectionID: string }> } = {};
   const packaged = packageBlueprint(blueprint, [{ id: "setup" }, { id: "climax" }], undefined, [], diagnostics);
   assertEquals(packaged.map((section) => section.blueprintSectionID), ["same-a", "different"]);
+  assertEquals(packaged[0].sourceBlueprintSectionIDs, ["same-a", "same-b"]);
   assertEquals(packaged[0].recipeRequirementIDs, ["known", "other"]);
   assertEquals(diagnostics.consolidatedSections, [{ duplicateSectionID: "same-b", retainedSectionID: "same-a" }]);
+});
+
+Deno.test("section context follows the effective packaged sequence after consolidation", () => {
+  const raw = fixture();
+  raw.sections = [
+    { ...raw.sections[0], id: "same-a" },
+    { ...raw.sections[0], id: "same-b" },
+    { ...raw.sections[1], id: "late" },
+  ];
+  raw.knowledge.revelationTiming = [{ revelation: "the city is observing", sectionID: "late" }];
+  const blueprint = parseStoryBlueprint(raw);
+  const context = blueprintContextForSection(blueprint, "same-a", undefined, [
+    { packagedSectionID: "same-a", sourceSectionIDs: ["same-a", "same-b"] },
+    { packagedSectionID: "late", sourceSectionIDs: ["late"] },
+  ]);
+  assertEquals((context.match(/Mara draws a street/g) ?? []).length, 1);
+  assertStringIncludes(context, '"id":"late"');
 });
 
 Deno.test("authored character coverage requires stable IDs and rejects ambiguous names", () => {

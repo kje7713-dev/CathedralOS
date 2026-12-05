@@ -8,7 +8,8 @@ alter table public.outline_suggestion_runs
 
 alter table public.outlines
   add column if not exists planning_path text not null default 'legacy_v1',
-  add column if not exists story_blueprint jsonb;
+  add column if not exists story_blueprint jsonb,
+  add column if not exists story_blueprint_mappings jsonb;
 
 alter table public.outline_sections
   add column if not exists blueprint_section_id text;
@@ -21,6 +22,9 @@ comment on column public.outline_suggestion_runs.story_blueprint is
   'Complete paid integrated StoryDonkey blueprint; retained before technical packaging.';
 comment on column public.outlines.story_blueprint is
   'Accepted authoritative StoryDonkey blueprint, distinct from authored recipe and realized memory.';
+
+comment on column public.outlines.story_blueprint_mappings is
+  'Deterministic source-to-packaged section mappings; separate from the original authoritative blueprint.';
 
 comment on column public.outline_suggestion_runs.story_blueprint_raw_response is
   'Original integrated creative provider response captured before billing settlement.';
@@ -63,7 +67,10 @@ declare
   v_index integer := 0;
   v_expected_count integer;
   v_seen_blueprint_ids text[] := '{}'::text[];
+  v_seen_source_blueprint_ids text[] := '{}'::text[];
   v_seen_section_ids uuid[] := '{}'::uuid[];
+  v_source_blueprint_id text;
+  v_source_blueprint_ids text[];
 begin
   if p_planning_path <> 'integrated_blueprint_v1' then
     raise exception 'Integrated acceptance requires integrated_blueprint_v1';
@@ -130,8 +137,42 @@ begin
     raise exception 'Authoritative integrated package is missing sections';
   end if;
   v_expected_count := jsonb_array_length(v_run.suggestions);
-  if jsonb_array_length(p_story_blueprint->'sections') <> v_expected_count then
-    raise exception 'Authoritative blueprint and packaged suggestion counts differ';
+  -- The creative blueprint and packaged application outline intentionally have
+  -- different cardinality when deterministic consolidation removes an exact
+  -- duplicate. Validate the persisted source mapping instead of requiring
+  -- equal counts: every original source section must map exactly once to a
+  -- packaged suggestion, and every packaged suggestion must name a valid
+  -- retained source section.
+  for v_expected in select value from jsonb_array_elements(v_run.suggestions)
+  loop
+    v_blueprint_id := nullif(v_expected->>'blueprintSectionID', '');
+    if v_blueprint_id is null then
+      raise exception 'Packaged suggestion is missing blueprintSectionID';
+    end if;
+    v_source_blueprint_ids := array(
+      select jsonb_array_elements_text(
+        coalesce(v_expected->'sourceBlueprintSectionIDs', jsonb_build_array(v_blueprint_id))
+      )
+    );
+    if cardinality(v_source_blueprint_ids) = 0 then
+      raise exception 'Packaged suggestion has no source blueprint sections: %', v_blueprint_id;
+    end if;
+    foreach v_source_blueprint_id in array v_source_blueprint_ids
+    loop
+      if not exists (
+        select 1 from jsonb_array_elements(p_story_blueprint->'sections') source_section
+         where source_section->>'id' = v_source_blueprint_id
+      ) then
+        raise exception 'Packaged suggestion references unknown source blueprint section: %', v_source_blueprint_id;
+      end if;
+      if v_source_blueprint_id = any(v_seen_source_blueprint_ids) then
+        raise exception 'Source blueprint section is mapped more than once: %', v_source_blueprint_id;
+      end if;
+      v_seen_source_blueprint_ids := array_append(v_seen_source_blueprint_ids, v_source_blueprint_id);
+    end loop;
+  end loop;
+  if cardinality(v_seen_source_blueprint_ids) <> jsonb_array_length(p_story_blueprint->'sections') then
+    raise exception 'Packaged source mappings do not cover the authoritative blueprint';
   end if;
   if jsonb_typeof(p_sections) <> 'array'
      or jsonb_array_length(p_sections) <> v_expected_count
@@ -203,6 +244,14 @@ begin
 
   update public.outlines
      set story_blueprint = coalesce(v_outline.story_blueprint, p_story_blueprint),
+         story_blueprint_mappings = coalesce(
+           v_outline.story_blueprint_mappings,
+           (select coalesce(jsonb_agg(jsonb_build_object(
+             'packagedSectionID', suggestion->>'blueprintSectionID',
+             'sourceSectionIDs', coalesce(suggestion->'sourceBlueprintSectionIDs', jsonb_build_array(suggestion->>'blueprintSectionID'))
+           ) order by ordinal), '[]'::jsonb)
+              from jsonb_array_elements(v_run.suggestions) with ordinality as items(suggestion, ordinal))
+         ),
          planning_path = p_planning_path,
          updated_at = now()
    where id = p_outline_id;
