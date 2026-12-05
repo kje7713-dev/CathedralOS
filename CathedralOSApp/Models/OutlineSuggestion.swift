@@ -208,7 +208,7 @@ struct OutlineSuggestionResponse: Codable {
 }
 
 struct OutlineSuggestionResult {
-    let runID: String? = nil
+    let runID: String?
     let suggestions: [OutlineSuggestion]
     let warnings: [String]
     let creditCostCharged: Double?
@@ -216,6 +216,26 @@ struct OutlineSuggestionResult {
     /// Exact canonical recipe sent to the planner; carried into Accept All so
     /// the outline can freeze immutable provenance instead of rereading project state.
     let sourceRecipe: PromptPackExportPayload
-    let storyBlueprint: JSONValue? = nil
-    let planningPath: String? = nil
+    let storyBlueprint: JSONValue?
+    let planningPath: String?
+
+    init(
+        runID: String? = nil,
+        suggestions: [OutlineSuggestion],
+        warnings: [String],
+        creditCostCharged: Double?,
+        remainingCredits: Double?,
+        sourceRecipe: PromptPackExportPayload,
+        storyBlueprint: JSONValue? = nil,
+        planningPath: String? = nil
+    ) {
+        self.runID = runID
+        self.suggestions = suggestions
+        self.warnings = warnings
+        self.creditCostCharged = creditCostCharged
+        self.remainingCredits = remainingCredits
+        self.sourceRecipe = sourceRecipe
+        self.storyBlueprint = storyBlueprint
+        self.planningPath = planningPath
+    }
 }
