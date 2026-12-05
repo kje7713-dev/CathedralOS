@@ -41,11 +41,11 @@ provider work and recovered from the request/checkpoint. Omit it (or send
 | F1 | `BLUEPRINT_OUTPUT_CONTRACT`; parser; provider request | Strict schema/parser tests and fixture worker | Required knowledge/arc IDs/nullable future fields and malformed-reference rejection pass; live provider unexecuted | PASS |
 | F2 | Raw/parsed checkpoints; explicit path; worker recovery | Worker suite and integrated lifecycle fixture | 334/334 outline tests pass, including checkpoint/recovery/no-repair behavior; integrated interruption matrix incomplete | BLOCKED |
 | F3 | Worker checkpoint/reclaim machinery | Existing recovery tests | Legacy interruption/reclaim/billing tests pass; all ten new integrated boundary injections are not separately implemented | BLOCKED |
-| G | Swift models/service/request builder | Accept All source tests; hosted iOS workflow | Swift target-word forwarding is implemented; final-head hosted iOS result pending | BLOCKED |
+| G | Swift models/service/request builder | Accept All source tests; hosted iOS workflow 47467206905 | Final head compiled; CathedralOSApp XCTest and StoreKit suites passed | PASS |
 | H | Explicit `planningPath` and integrated worker branch | Fixture invocation and CI discovery | Invocation needs no DB edits and emits one creative action; canonical New Street Boys live experiment lacks authorized recipe/provider access | BLOCKED (external) |
-| I1 | CI workflow additions and repository commands | Local commands below; GitHub runs after push | Local gates pass; final exact-head iOS/Deno/Release Guards evidence pending | BLOCKED |
+| I1 | CI workflow additions and repository commands | GitHub runs 47467206925, 47467206904, 47467206905 | Final head Deno, Release Guards, iOS build, CathedralOSApp XCTest, and StoreKit suites passed | PASS |
 | I2 | This document | Current implementation and actual commands | Matrix records PASS/BLOCKED rather than treating code inspection as runtime proof | PASS |
-| I3 | Final diff/self-review | `git diff --check`, source audit, focused/full tests | Ongoing until final CI and independent review; no merge/deploy authorized | BLOCKED |
+| I3 | Final diff/self-review | `git diff --check`, source audit, focused/full tests; autoreview helper | Local self-review and tests complete; independent autoreview was blocked by reviewer 401 invalid_refresh_token | BLOCKED |
 
 ## Executed validation
 
@@ -54,6 +54,9 @@ provider work and recovered from the request/checkpoint. Omit it (or send
 * `deno test --no-check -A supabase/functions/accept-outline-sections/index_test.ts supabase/functions/outline-from-recipe/_integrated_blueprint_test.ts supabase/functions/generate-story/_integrated_blueprint_handoff_test.ts` — 49/49 PASS.
 * `supabase db test --local supabase/tests/database/integrated_story_blueprint_acceptance.test.sql` — 18/18 PASS against actual disposable migrations/RPC. The repository's existing disposable-reset workaround was used for two pre-existing historical migration-order issues and restored afterward.
 * `git diff --check` — PASS.
+* GitHub exact-head run `47467206925` — PASS (Deno source suite and disposable migration/pgTAP suite).
+* GitHub exact-head run `47467206904` — PASS (Release Guards).
+* GitHub exact-head run `47467206905` — PASS (iOS build, CathedralOSApp XCTest, StoreKit regression suites).
 
 No live model call or credit charge has been performed. No merge, deployment,
 or TestFlight action has been performed. The implementation introduces no
