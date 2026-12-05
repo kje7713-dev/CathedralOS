@@ -3,7 +3,7 @@
 
 \set ON_ERROR_STOP on
 begin;
-select plan(22);
+select plan(21);
 
 select ok(to_regprocedure('public.commit_integrated_outline_accept_run(uuid,uuid,uuid,text,integer,text,text,jsonb,jsonb,uuid,text,jsonb)') is not null,
   'integrated acceptance RPC exists');
