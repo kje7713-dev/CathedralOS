@@ -41,9 +41,9 @@ provider work and recovered from the request/checkpoint. Omit it (or send
 | F1 | `BLUEPRINT_OUTPUT_CONTRACT`; parser; provider request | Strict schema/parser tests and fixture worker | Required knowledge/arc IDs/nullable future fields and malformed-reference rejection pass; live provider unexecuted | PASS |
 | F2 | Raw/parsed checkpoints; explicit path; worker recovery | Worker suite and integrated lifecycle fixture | 346/346 focused outline/integrated tests pass; ten named interruption boundaries replay durable raw/parsed/package identities without duplicate creative calls | PASS |
 | F3 | Worker checkpoint/reclaim machinery | Existing recovery tests plus integrated interruption matrix | Normal completion, lost-claim recovery, durable checkpoint replay, malformed-response failure, and subsequent processing are covered; crash-before-observation remains subject to the provider's normal at-least-once uncertainty | PASS |
-| G | Swift models/service/request builder | Accept All source tests; hosted iOS workflow 47511588865 | Final head compiled; CathedralOSApp XCTest and StoreKit suites passed | PASS |
+| G | Swift models/service/request builder | Accept All source tests; hosted iOS workflow 47523925927 | Final head compiled; CathedralOSApp XCTest and StoreKit suites passed | PASS |
 | H | Explicit `planningPath` and integrated worker branch | Read-only production recipe/arc retrieval; isolated local execution | Canonical New Street Boys recipe/arc retrieved without mutation; PR path executed locally with deterministic provider fixture and no model spend. No authorized non-production OpenAI credential was present, so the live creative call remains unexecuted | PASS (fixture); LIVE EXPERIMENT UNEXECUTED |
-| I1 | CI workflow additions and repository commands | GitHub runs 47511588856, 47511588944, 47511588865 | Final head Deno, Release Guards, iOS build, CathedralOSApp XCTest, and StoreKit suites passed | PASS |
+| I1 | CI workflow additions and repository commands | GitHub runs 47523925894, 47523925909, 47523925927 | Final head Deno, Release Guards, iOS build, CathedralOSApp XCTest, and StoreKit suites passed | PASS |
 | I2 | This document | Current implementation and actual commands | Matrix records PASS/BLOCKED/NOT EXECUTED rather than treating code inspection or fixtures as live proof | PASS |
 | I3 | Final diff/self-review | `git diff --check`, source audit, focused/full tests; autoreview helper | Local self-review and tests complete; independent autoreview was blocked by reviewer 401 invalid_refresh_token | BLOCKED |
 
@@ -68,16 +68,16 @@ provider work and recovered from the request/checkpoint. Omit it (or send
 ## Executed validation
 
 * `deno check supabase/functions/outline-from-recipe/index.ts supabase/functions/outline-from-recipe/_integrated_blueprint.ts supabase/functions/generate-story/index.ts supabase/functions/accept-outline-sections/index.ts` — PASS.
-* `deno test --no-check -A supabase/functions/outline-from-recipe/index_test.ts` — 335/335 PASS.
+* `deno test --no-check -A supabase/functions/outline-from-recipe/index_test.ts` — 346/346 PASS.
 * `deno test --no-check -A supabase/functions/accept-outline-sections/index_test.ts supabase/functions/outline-from-recipe/_integrated_blueprint_test.ts supabase/functions/generate-story/_integrated_blueprint_handoff_test.ts` — 49/49 PASS.
 * `supabase db test --local supabase/tests/database/integrated_story_blueprint_acceptance.test.sql` — 18/18 PASS against actual disposable migrations/RPC. The repository's existing disposable-reset workaround was used for two pre-existing historical migration-order issues and restored afterward.
 * `git diff --check` — PASS.
 * `deno check supabase/functions/outline-from-recipe/index.ts supabase/functions/outline-from-recipe/_integrated_blueprint.ts supabase/functions/generate-story/index.ts supabase/functions/accept-outline-sections/index.ts` — PASS.
 * `deno test --no-check -A supabase/functions/outline-from-recipe/index_test.ts supabase/functions/outline-from-recipe/_integrated_blueprint_test.ts supabase/functions/generate-story/_integrated_blueprint_handoff_test.ts` — 346/346 PASS, including the ten-boundary integrated interruption matrix, expanded allocation matrix, duplicate-development checks, authored-character coverage matrix, and resolver failure boundaries.
 * `supabase projects list`, read-only `project_snapshots` query, and local reset — canonical New Street Boys recipe/arc retrieved from production; integrated migration applied only to the disposable local database.
-* GitHub exact-head run `47511588856` — PASS (Deno source suite and disposable migration/pgTAP suite).
-* GitHub exact-head run `47511588944` — PASS (Release Guards).
-* GitHub exact-head run `47511588865` — PASS (iOS build, CathedralOSApp XCTest, StoreKit regression suites).
+* GitHub exact-head run `47523925894` — PASS (Deno source suite and disposable migration/pgTAP suite).
+* GitHub exact-head run `47523925909` — PASS (Release Guards).
+* GitHub exact-head run `47523925927` — PASS (iOS build, CathedralOSApp XCTest, StoreKit regression suites).
 
 No live model call or credit charge has been performed. Production provider
 secrets were not read or copied; no authorized non-production OpenAI credential
