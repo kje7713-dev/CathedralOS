@@ -12,17 +12,15 @@ declare
   v_outline_arc_id uuid;
   v_planning_path text;
 begin
-  if new.story_arc_beat_id is null then
-    return new;
-  end if;
-
   select o.story_arc_id, o.planning_path
     into v_outline_arc_id, v_planning_path
     from public.outlines o
    where o.id = new.outline_id;
 
   if v_planning_path = 'integrated_blueprint_v1' or new.blueprint_section_id is not null then
-    if v_outline_arc_id is null or not exists (
+    if new.story_arc_beat_id is null
+      or v_outline_arc_id is null
+      or not exists (
       select 1
         from public.story_arc_beats b
        where b.id = new.story_arc_beat_id
@@ -30,6 +28,8 @@ begin
     ) then
       raise exception 'Integrated outline section must reference a beat on the outline Story Arc';
     end if;
+  elsif new.story_arc_beat_id is null then
+    return new;
   end if;
   return new;
 end;

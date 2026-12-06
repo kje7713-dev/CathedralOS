@@ -3,7 +3,7 @@
 
 \set ON_ERROR_STOP on
 begin;
-select plan(21);
+select plan(22);
 
 select ok(to_regprocedure('public.commit_integrated_outline_accept_run(uuid,uuid,uuid,text,integer,text,text,jsonb,jsonb,uuid,text,jsonb)') is not null,
   'integrated acceptance RPC exists');
@@ -17,8 +17,14 @@ select ok(not has_function_privilege('authenticated', 'public.commit_integrated_
 insert into auth.users (id, aud, role, email)
 values ('00000000-0000-4000-8000-000000008901', 'authenticated', 'authenticated', 'integrated-acceptance@example.invalid');
 
-insert into public.outlines (id, user_id, local_project_id, lineage_id, name)
-values ('00000000-0000-4000-8000-000000008902', '00000000-0000-4000-8000-000000008901', 'INTEGRATED-PROJECT-8901', '00000000-0000-4000-8000-000000008903', 'Integrated fixture');
+insert into public.story_arcs(id, user_id, local_project_id, lineage_id)
+values ('00000000-0000-4000-8000-000000008908', '00000000-0000-4000-8000-000000008901', 'INTEGRATED-PROJECT-8901', '00000000-0000-4000-8000-000000008903');
+insert into public.story_arc_beats(id, story_arc_id, position, role, label, details)
+values ('00000000-0000-4000-8000-000000008909', '00000000-0000-4000-8000-000000008908', 0, 'setup', 'Opening', 'Fixture opening'),
+       ('00000000-0000-4000-8000-000000008910', '00000000-0000-4000-8000-000000008908', 1, 'turn', 'Turn', 'Fixture turn');
+
+insert into public.outlines (id, user_id, local_project_id, lineage_id, story_arc_id, name)
+values ('00000000-0000-4000-8000-000000008902', '00000000-0000-4000-8000-000000008901', 'INTEGRATED-PROJECT-8901', '00000000-0000-4000-8000-000000008903', '00000000-0000-4000-8000-000000008908', 'Integrated fixture');
 
 insert into public.outline_accept_runs (id, user_id, outline_id, project_id, idempotency_key, request_json, status)
 values ('00000000-0000-4000-8000-000000008904', '00000000-0000-4000-8000-000000008901', '00000000-0000-4000-8000-000000008902', 'INTEGRATED-PROJECT-8901', 'integrated-acceptance-8901', '{}'::jsonb, 'running');
@@ -34,13 +40,13 @@ values (
     jsonb_build_object('title', 'The Second Turn', 'summary', 'The route exacts a cost', 'container', 'scene', 'pov', 'thirdPersonLimited', 'terminalBeat', 'The map tears', 'entryState', 'The route is binding', 'dramaticEvent', 'Mara tears the map', 'resultingChange', 'The city loses its name', 'terminalState', 'The map is torn', 'storyArcBeatID', null, 'recipeRequirementIDs', jsonb_build_array(), 'blueprintSectionID', 'section-3', 'sourceBlueprintSectionIDs', jsonb_build_array('section-3'), 'plannedWordRange', jsonb_build_object('targetWords', 1200, 'minWords', 1000, 'maxWords', 1400))
   ),
   now(), 'integrated_blueprint_v1',
-  jsonb_build_object('schema', 'cathedralos.story_blueprint', 'version', 1, 'sections', jsonb_build_array(jsonb_build_object('id', 'section-1', 'arcBeatID', 'beat-1'), jsonb_build_object('id', 'section-2', 'arcBeatID', 'beat-1'), jsonb_build_object('id', 'section-3', 'arcBeatID', 'beat-1'))),
+  jsonb_build_object('schema', 'cathedralos.story_blueprint', 'version', 1, 'sections', jsonb_build_array(jsonb_build_object('id', 'section-1', 'arcBeatID', '00000000-0000-4000-8000-000000008909'), jsonb_build_object('id', 'section-2', 'arcBeatID', '00000000-0000-4000-8000-000000008909'), jsonb_build_object('id', 'section-3', 'arcBeatID', '00000000-0000-4000-8000-000000008910'))),
   '{"complete":"fixture"}'
 );
 
 \set recipe '{"schema":"cathedralos.prompt_pack_export","version":1,"project":{"id":"INTEGRATED-PROJECT-8901"},"promptPack":{"id":"recipe-8901","name":"Integrated fixture"}}'
-\set blueprint '{"schema":"cathedralos.story_blueprint","version":1,"sections":[{"id":"section-1","arcBeatID":"beat-1"},{"id":"section-2","arcBeatID":"beat-1"},{"id":"section-3","arcBeatID":"beat-1"}]}'
-\set sections '[{"id":"00000000-0000-4000-8000-000000008906","position":0,"title":"The First Turn","summary":"A choice changes the route","container":"scene","pov":"thirdPersonLimited","terminal_beat":"The door closes","entry_state":"The door is open","dramatic_event":"Mara chooses the route","resulting_change":"The route is binding","terminal_state":"The door closes","story_arc_beat_id":null,"recipe_requirement_ids":[],"blueprint_section_id":"section-1","target_words":1200,"target_words_min":1000,"target_words_max":1400},{"id":"00000000-0000-4000-8000-000000008907","position":1,"title":"The Second Turn","summary":"The route exacts a cost","container":"scene","pov":"thirdPersonLimited","terminal_beat":"The map tears","entry_state":"The route is binding","dramatic_event":"Mara tears the map","resulting_change":"The city loses its name","terminal_state":"The map is torn","story_arc_beat_id":null,"recipe_requirement_ids":[],"blueprint_section_id":"section-3","target_words":1200,"target_words_min":1000,"target_words_max":1400}]'
+\set blueprint '{"schema":"cathedralos.story_blueprint","version":1,"sections":[{"id":"section-1","arcBeatID":"00000000-0000-4000-8000-000000008909"},{"id":"section-2","arcBeatID":"00000000-0000-4000-8000-000000008909"},{"id":"section-3","arcBeatID":"00000000-0000-4000-8000-000000008910"}]}'
+\set sections '[{"id":"00000000-0000-4000-8000-000000008906","position":0,"title":"The First Turn","summary":"A choice changes the route","container":"scene","pov":"thirdPersonLimited","terminal_beat":"The door closes","entry_state":"The door is open","dramatic_event":"Mara chooses the route","resulting_change":"The route is binding","terminal_state":"The door closes","story_arc_beat_id":"00000000-0000-4000-8000-000000008909","recipe_requirement_ids":[],"blueprint_section_id":"section-1","target_words":1200,"target_words_min":1000,"target_words_max":1400},{"id":"00000000-0000-4000-8000-000000008907","position":1,"title":"The Second Turn","summary":"The route exacts a cost","container":"scene","pov":"thirdPersonLimited","terminal_beat":"The map tears","entry_state":"The route is binding","dramatic_event":"Mara tears the map","resulting_change":"The city loses its name","terminal_state":"The map is torn","story_arc_beat_id":"00000000-0000-4000-8000-000000008910","recipe_requirement_ids":[],"blueprint_section_id":"section-3","target_words":1200,"target_words_min":1000,"target_words_max":1400}]'
 
 set local role service_role;
 select is((public.commit_integrated_outline_accept_run(
@@ -57,6 +63,9 @@ select is((select count(*)::integer from public.outline_sections where outline_i
 select is((select story_blueprint_mappings->0->>'sourceSectionIDs' from public.outlines where id = '00000000-0000-4000-8000-000000008902'), '["section-1", "section-2"]', 'consolidation source mapping persists');
 select is((select jsonb_array_length(story_blueprint->'sections') from public.outlines where id = '00000000-0000-4000-8000-000000008902'), 3, 'original creative blueprint remains preserved');
 select is((select planning_path from public.outlines where id = '00000000-0000-4000-8000-000000008902'), 'integrated_blueprint_v1', 'accepted outline preserves planning path');
+select throws_ok($sql$insert into public.outline_sections(id, outline_id, position, title, blueprint_section_id)
+  values ('00000000-0000-4000-8000-000000008911', '00000000-0000-4000-8000-000000008902', 99, 'Invalid integrated section', 'invalid-null-arc')$sql$,
+  'Integrated outline section must reference a beat on the outline Story Arc', 'database guard rejects a null integrated Story Arc beat');
 select is((select status from public.outline_accept_runs where id = '00000000-0000-4000-8000-000000008904'), 'completed', 'acceptance run completes');
 select is((public.commit_integrated_outline_accept_run(
   '00000000-0000-4000-8000-000000008904', '00000000-0000-4000-8000-000000008901', '00000000-0000-4000-8000-000000008902',
