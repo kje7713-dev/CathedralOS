@@ -68,6 +68,20 @@ Deno.test("packaging preserves event identity and order without creative repair"
   assertEquals(packaged.map((s) => s.blueprintSectionID), ["s1", "s2"]);
 });
 
+Deno.test("packaging resolves missing, malformed, and unknown arc references deterministically", () => {
+  const raw = fixture();
+  raw.sections[0].arcBeatID = "   ";
+  raw.sections[1].arcBeatID = "not-a-real-beat";
+  const diagnostics: Record<string, unknown> = {};
+  const packaged = packageBlueprint(parseStoryBlueprint(raw), [
+    { id: "setup", role: "setup" },
+    { id: "climax", role: "climax" },
+  ], undefined, [], diagnostics as any);
+  assertEquals(packaged.map((section) => section.storyArcBeatID), ["setup", "climax"]);
+  assertEquals((diagnostics.resolvedArcBeatIDs as unknown[]).length, 2);
+  assert(packaged.every((section) => section.storyArcBeatID === "setup" || section.storyArcBeatID === "climax"));
+});
+
 Deno.test("section context preserves generated character and world facts while fencing future events", () => {
   const context = blueprintContextForSection(parseStoryBlueprint(fixture()), "s1");
   assertStringIncludes(context, "drawn streets become real");

@@ -7,6 +7,7 @@ import {
   inputTokenLimitDetails,
   estimateTokensFromMessages,
   computeMaxChargeCredits,
+  getEnabledPricedModelByProviderModel,
   snapshotPricing,
   SupabaseGenerationModelStore,
   type GenerationModel,
@@ -1046,23 +1047,24 @@ export function estimateOutlinePlanningCost(
   request: OutlineFromRecipeRequest,
   model: GenerationModel,
   entitlement: UserEntitlement,
+  extractionModel?: GenerationModel,
 ): OutlinePlanningEstimate {
   const inputTokens = Math.max(1_500, estimateTokensFromMessages([
     { content: JSON.stringify(request.recipe) },
     { content: JSON.stringify(request.arcTemplate) },
     { content: JSON.stringify(request.existingSections ?? []) },
   ]));
-  const pricing = snapshotPricing(model);
-  const stage = (input: number, output: number) => computeMaxChargeCredits({
+  const stage = (stageModel: GenerationModel, input: number, output: number) => computeMaxChargeCredits({
     uncachedInputTokens: input,
     cachedInputTokens: 0,
     cacheWriteInputTokens: 0,
     outputTokens: output,
     toolCostUsd: 0,
-  }, pricing);
+  }, snapshotPricing(stageModel));
   const beatCount = Math.max(1, request.arcTemplate.beats.length);
   if (request.planningPath === INTEGRATED_BLUEPRINT_PATH) {
-    const integratedCharge = stage(inputTokens, OUTLINE_OUTPUT_TOKEN_BUDGET);
+    const extraction = extractionModel ?? model;
+    const integratedCharge = stage(model, inputTokens, OUTLINE_OUTPUT_TOKEN_BUDGET) + stage(extraction, inputTokens, OUTLINE_OUTPUT_TOKEN_BUDGET);
     const available = availableCredits(entitlement);
     return {
       estimatedCredits: integratedCharge,
@@ -1071,18 +1073,18 @@ export function estimateOutlinePlanningCost(
       availableCredits: available,
       projectedBalance: available - integratedCharge,
       allowed: available >= integratedCharge,
-      model: model.id,
-      expectedStages: 1,
+      model: `${model.id}+${extraction.id}`,
+      expectedStages: 2,
     };
   }
   const expansionCalls = Math.max(1, Math.ceil(beatCount / 4) * MAX_EXPANSION_ROUNDS);
   const baseStages = [
-    stage(inputTokens, 12_000), // story-material enrichment
-    stage(inputTokens, 2_048), // allocation
-    stage(inputTokens, OUTLINE_OUTPUT_TOKEN_BUDGET), // first-pass suggestions
+    stage(model, inputTokens, 12_000), // story-material enrichment
+    stage(model, inputTokens, 2_048), // allocation
+    stage(model, inputTokens, OUTLINE_OUTPUT_TOKEN_BUDGET), // first-pass suggestions
   ];
   const lowerBoundCredits = baseStages.reduce((sum, value) => sum + value, 0);
-  const upperBoundCredits = lowerBoundCredits + expansionCalls * stage(inputTokens, OUTLINE_OUTPUT_TOKEN_BUDGET);
+  const upperBoundCredits = lowerBoundCredits + expansionCalls * stage(model, inputTokens, OUTLINE_OUTPUT_TOKEN_BUDGET);
   const available = availableCredits(entitlement);
   return {
     estimatedCredits: upperBoundCredits,
@@ -1539,6 +1541,7 @@ type SuggestionLLMCall = (
   responseFormat: unknown,
   action: string,
   validateResponse?: (content: string, finishReason?: string) => unknown | Promise<unknown>,
+  stageModel?: GenerationModel,
 ) => Promise<SuggestionLLMResult>;
 
 interface Suggestion {
@@ -5692,6 +5695,9 @@ export const OUTLINE_PROVIDER_TIMEOUT_MS = 120_000;
 // budgets. Keep this at the verified 16K provider ceiling; planning scale is
 // controlled by the bounded expansion stages rather than an invalid request.
 export const OUTLINE_OUTPUT_TOKEN_BUDGET = 16_000;
+export const INTEGRATED_EXTRACTION_PROVIDER_MODEL = "gpt-6.1-sol";
+export const MAX_INTEGRATED_CREATIVE_ATTEMPTS = 2;
+export const MAX_INTEGRATED_EXTRACTION_ATTEMPTS = 2;
 const SUGGESTION_LEASE_MS = 3 * 60 * 1000;
 export const MAX_SUGGESTION_ATTEMPTS = 5;
 export const MAX_SUGGESTION_NO_PROGRESS_MS = 10 * 60 * 1000;
@@ -6114,6 +6120,7 @@ export async function recoverPendingSuggestionRun(
 export interface SuggestionWorkerDependencies {
   db?: any;
   model?: any;
+  extractionModel?: any;
   provider?: any;
   creditStore?: any;
   billableLLM?: typeof runBillableLLM;
@@ -6237,20 +6244,27 @@ export async function runSuggestionJob(
           : "planning_model_unrecoverable: historical request has no model identity or provider attempt",
       );
     }
+    const extractionModel = body.planningPath === INTEGRATED_BLUEPRINT_PATH
+      ? dependencies.extractionModel ?? await getEnabledPricedModelByProviderModel(
+        db,
+        INTEGRATED_EXTRACTION_PROVIDER_MODEL,
+        "text_generation",
+      )
+      : null;
+    if (body.planningPath === INTEGRATED_BLUEPRINT_PATH && !extractionModel) {
+      throw new Error(`Integrated extraction model is unavailable: ${INTEGRATED_EXTRACTION_PROVIDER_MODEL}`);
+    }
     providerModelForAlert = model.provider_model ?? selectedModelID;
-    // Fast mode is a 2x provider-price tier for GPT-6 Luna. Keep the catalog's
-    // verified standard rates unchanged and apply the multiplier only to this
-    // request, so preflight, settlement, and cost telemetry agree.
-    const serviceTier = model.provider_model === "gpt-6-luna" ? "fast" as const : undefined;
-    const billableModel = serviceTier === "fast"
-      ? { ...model, billing_multiplier: model.billing_multiplier * 2 }
-      : model;
     const creditStore = dependencies.creditStore ?? new SupabaseCreditStore(db);
-    const provider = dependencies.provider ?? new OpenAIProvider(
-      openaiKey,
-      model.provider_model,
-      OUTLINE_PROVIDER_TIMEOUT_MS,
-    );
+    const providerCache = new Map<string, any>();
+    const providerForModel = (stageModel: GenerationModel) => {
+      if (dependencies.provider) return dependencies.provider;
+      const cached = providerCache.get(stageModel.provider_model);
+      if (cached) return cached;
+      const created = new OpenAIProvider(openaiKey, stageModel.provider_model, OUTLINE_PROVIDER_TIMEOUT_MS);
+      providerCache.set(stageModel.provider_model, created);
+      return created;
+    };
     const billableLLM = dependencies.billableLLM ?? runBillableLLM;
     // Reclaimed workers resume from persisted billing/material state. The
     // usage-event idempotency key is the final no-double-charge guard, while
@@ -6268,6 +6282,7 @@ export async function runSuggestionJob(
       responseFormat,
       action,
       validateResponse,
+      stageModel = model,
     ) => {
       workerSlice.beginDispatch();
       const messages: LLMMessage[] = [
@@ -6333,20 +6348,24 @@ export async function runSuggestionJob(
       let result: any;
       const providerStartedAt = Date.now();
       try {
+        const stageServiceTier = stageModel.provider_model === "gpt-6-luna" ? "fast" as const : undefined;
+        const stageBillableModel = stageServiceTier === "fast"
+          ? { ...stageModel, billing_multiplier: stageModel.billing_multiplier * 2 }
+          : stageModel;
         result = await billableLLM({
         userID: userId,
         purpose: "outline-suggestion",
         action,
-        model: billableModel,
+        model: stageBillableModel,
         messages,
         maxOutputTokens,
         providerOptions: {
           responseFormat,
-          ...(supportsCustomTemperature(model) ? { temperature: 0.7 } : {}),
+          ...(supportsCustomTemperature(stageModel) ? { temperature: 0.7 } : {}),
           reasoningEffort: body.reasoningEffort,
-          serviceTier,
-          cacheMode: model.cacheMode,
-          promptCacheKey: model.cacheMode === "none" ? undefined : promptCacheKey,
+          serviceTier: stageServiceTier,
+          cacheMode: stageModel.cacheMode,
+          promptCacheKey: stageModel.cacheMode === "none" ? undefined : promptCacheKey,
         },
         providerAttemptMetadata,
         captureProviderResponse: action === "outline-semantic-verification",
@@ -6369,18 +6388,37 @@ export async function runSuggestionJob(
         beforeSettlement: action === "outline-semantic-repair-batch" || action === "integrated-blueprint-creative" || action === "integrated-blueprint-extraction"
           ? async (content, providerResult, context) => {
             if (action === "integrated-blueprint-creative") {
+              if (!content.trim()) {
+                const invalidDiagnostics = {
+                  ...diagnostics,
+                  stage: "integrated_creative_response_invalid",
+                  integratedCreativeResponse: {
+                    state: "provider_response_received_but_unusable",
+                    finishReason: providerResult.finishReason ?? null,
+                    attemptKey: context.attemptKey,
+                    responseBytes: new TextEncoder().encode(content).byteLength,
+                    invalidatedAt: new Date().toISOString(),
+                  },
+                };
+                diagnostics = invalidDiagnostics;
+                planningState = { ...planningState, phase: "creative_response_invalid", nextAction: "integrated-creative-retry" };
+                await updateRun({ planning_state: planningState, diagnostics: invalidDiagnostics, story_blueprint_raw_response: null });
+                throw new Error("integrated creative outline was empty or whitespace-only");
+              }
               const checkpointDiagnostics = {
                 ...diagnostics,
-                stage: "integrated_creative_raw_checkpointed",
+                stage: "integrated_creative_response_received",
                 integratedCreativeProviderCheckpoint: {
                   action,
+                  state: "valid_creative_artifact_checkpointed",
                   finishReason: providerResult.finishReason ?? null,
                   attemptKey: context.attemptKey,
                   checkpointedAt: new Date().toISOString(),
                 },
               };
               diagnostics = checkpointDiagnostics;
-              await updateRun({ story_blueprint_raw_response: content, diagnostics: checkpointDiagnostics });
+              planningState = { ...planningState, phase: "creative_response_received", nextAction: "integrated-blueprint-extraction" };
+              await updateRun({ story_blueprint_raw_response: content, planning_state: planningState, diagnostics: checkpointDiagnostics });
               return;
             }
             if (action === "integrated-blueprint-extraction") {
@@ -6396,7 +6434,8 @@ export async function runSuggestionJob(
                 },
               };
               diagnostics = checkpointDiagnostics;
-              await updateRun({ story_blueprint: extractedBlueprint, diagnostics: checkpointDiagnostics });
+              planningState = { ...planningState, phase: "extraction_completed", nextAction: "package-blueprint" };
+              await updateRun({ story_blueprint: extractedBlueprint, planning_state: planningState, diagnostics: checkpointDiagnostics });
               return;
             }
             // The checkpoint must be parseable before settlement. Replacement
@@ -6425,7 +6464,7 @@ export async function runSuggestionJob(
             await updateRun({ diagnostics: checkpointDiagnostics });
           }
           : undefined,
-        }, { adminClient: db, provider, creditStore });
+        }, { adminClient: db, provider: providerForModel(stageModel), creditStore });
       } finally {
         clearInterval(leaseHeartbeat);
       }
@@ -6437,7 +6476,7 @@ export async function runSuggestionJob(
           ...((diagnostics.providerStageMetrics as unknown[] | undefined) ?? []),
           {
             action,
-            model: model.provider_model,
+            model: stageModel.provider_model,
             inputTokens: providerResult.inputTokens ?? null,
             outputTokens: providerResult.outputTokens ?? null,
             cachedInputTokens: providerResult.cachedInputTokens ?? null,
@@ -6565,7 +6604,15 @@ export async function runSuggestionJob(
         permittedRecipeRequirementIDs: deriveRecipeObligations(body.recipe as any).map((obligation) => obligation.id),
       });
       planningState = { ...planningState, path: INTEGRATED_BLUEPRINT_PATH, phase: "creative_pending", nextAction: "integrated-creative" };
-      diagnostics = { ...diagnostics, stage: "integrated_creative_pending", planningPath: INTEGRATED_BLUEPRINT_PATH };
+      diagnostics = {
+        ...diagnostics,
+        stage: "integrated_creative_pending",
+        planningPath: INTEGRATED_BLUEPRINT_PATH,
+        integratedStageModels: {
+          creative: model.provider_model,
+          extraction: extractionModel!.provider_model,
+        },
+      };
       const checkpointedBlueprint = claimedRun.story_blueprint
         ? parseStoryBlueprint(claimedRun.story_blueprint)
         : null;
@@ -6577,7 +6624,27 @@ export async function runSuggestionJob(
           ? claimedRun.story_blueprint_raw_response
           : null;
         let creativeContent = rawContent;
-        if (!creativeContent) {
+        const creativeAttemptCount = Number(planningState.creativeAttemptCount ?? 0);
+        if (creativeContent === null || !creativeContent.trim()) {
+          if (creativeAttemptCount >= MAX_INTEGRATED_CREATIVE_ATTEMPTS) {
+            throw new Error("integrated creative outline remained unusable after bounded retries");
+          }
+          planningState = {
+            ...planningState,
+            phase: "creative_in_progress",
+            nextAction: "integrated-creative",
+            creativeAttemptCount: creativeAttemptCount + 1,
+          };
+          diagnostics = {
+            ...diagnostics,
+            stage: "integrated_creative_in_progress",
+            integratedCreativeResponse: {
+              state: "creative_generation_dispatched",
+              attempt: creativeAttemptCount + 1,
+              maxAttempts: MAX_INTEGRATED_CREATIVE_ATTEMPTS,
+            },
+          };
+          await updateRun({ planning_state: planningState, diagnostics });
           const raw = await billableCall(
             integrated.system,
             integrated.user,
@@ -6590,8 +6657,8 @@ export async function runSuggestionJob(
           // raw creative artifact is already durable from beforeSettlement;
           // extraction resumes from that checkpoint without another creative
           // call.
-          planningState = { ...planningState, phase: "creative_checkpointed", nextAction: "integrated-blueprint-extraction" };
-          diagnostics = { ...diagnostics, stage: "integrated_creative_raw_checkpointed" };
+          planningState = { ...planningState, phase: "creative_response_received", nextAction: "integrated-blueprint-extraction" };
+          diagnostics = { ...diagnostics, stage: "integrated_creative_response_received" };
           await updateRun({ planning_state: planningState, diagnostics });
           throw new SuggestionWorkerYield();
         }
@@ -6603,6 +6670,19 @@ export async function runSuggestionJob(
           requestedFormat: requestedStoryMaterialFormat(body),
           targetWords: integratedTarget,
         });
+        const extractionAttemptCount = Number(planningState.extractionAttemptCount ?? 0);
+        planningState = {
+          ...planningState,
+          phase: "extraction_in_progress",
+          nextAction: "integrated-blueprint-extraction",
+          extractionAttemptCount: extractionAttemptCount + 1,
+        };
+        diagnostics = {
+          ...diagnostics,
+          stage: "integrated_extraction_in_progress",
+          extractionModel: extractionModel!.provider_model,
+        };
+        await updateRun({ planning_state: planningState, diagnostics });
         const extracted = await billableCall(
           extraction.system,
           extraction.user,
@@ -6610,6 +6690,7 @@ export async function runSuggestionJob(
           { type: "json_schema", json_schema: { name: "story_blueprint", strict: true, schema: BLUEPRINT_OUTPUT_CONTRACT } },
           "integrated-blueprint-extraction",
           (content, finishReason) => parseStoryBlueprint(parseOutlineJSON(content, finishReason)),
+          extractionModel!,
         );
         resolvedBlueprint = parseStoryBlueprint(parseOutlineJSON(extracted.content, extracted.finishReason));
       }
@@ -7269,6 +7350,26 @@ export async function runSuggestionJob(
       );
       return;
     }
+    const integratedRetryStage = body.planningPath === INTEGRATED_BLUEPRINT_PATH &&
+      (planningState.phase === "creative_response_invalid" || planningState.phase === "extraction_in_progress");
+    const retryCount = planningState.phase === "creative_response_invalid"
+      ? Number(planningState.creativeAttemptCount ?? 0)
+      : Number(planningState.extractionAttemptCount ?? 0);
+    const retryLimit = planningState.phase === "creative_response_invalid"
+      ? MAX_INTEGRATED_CREATIVE_ATTEMPTS
+      : MAX_INTEGRATED_EXTRACTION_ATTEMPTS;
+    if (integratedRetryStage && retryCount < retryLimit) {
+      diagnostics = {
+        ...diagnostics,
+        stage: planningState.phase === "creative_response_invalid"
+          ? "integrated_creative_retry_pending"
+          : "integrated_extraction_retry_pending",
+        retryAttempt: retryCount + 1,
+        retryLimit,
+      };
+      await returnSuggestionRunToPending(updateRun, scheduleContinuation, continuationBody, authHeader, diagnostics);
+      return;
+    }
     const providerBillingUnavailable = isProviderBillingUnavailable(err);
     const providerErrorCode = err && typeof err === "object" && "errorCode" in err
       ? String((err as { errorCode?: unknown }).errorCode)
@@ -7636,7 +7737,13 @@ Deno.serve(async (req: Request) => {
     }
     try {
       const entitlement = await new SupabaseCreditStore(db).loadOrDefault(user.id);
-      const estimate = estimateOutlinePlanningCost(body, selectedModel, entitlement);
+      const extractionModel = body.planningPath === INTEGRATED_BLUEPRINT_PATH
+        ? await getEnabledPricedModelByProviderModel(db, INTEGRATED_EXTRACTION_PROVIDER_MODEL, "text_generation")
+        : undefined;
+      if (body.planningPath === INTEGRATED_BLUEPRINT_PATH && !extractionModel) {
+        return errorResponse("model_unavailable", `Integrated extraction model is unavailable: ${INTEGRATED_EXTRACTION_PROVIDER_MODEL}`, 422);
+      }
+      const estimate = estimateOutlinePlanningCost(body, selectedModel, entitlement, extractionModel ?? undefined);
       return corsResponse(JSON.stringify({
         estimated_credits: estimate.estimatedCredits,
         lower_bound_credits: estimate.lowerBoundCredits,

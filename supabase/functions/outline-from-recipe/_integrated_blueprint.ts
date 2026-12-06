@@ -179,6 +179,7 @@ export interface BlueprintSectionContract {
 export interface BlueprintPackagingDiagnostics {
   droppedRecipeRequirementIDs?: Array<{ sectionID: string; requirementIDs: string[] }>;
   unresolvedArcBeatIDs?: Array<{ sectionID: string; arcBeatID: string }>;
+  resolvedArcBeatIDs?: Array<{ sectionID: string; requestedArcBeatID: string; resolvedArcBeatID: string; reason: string }>;
   consolidatedSections?: Array<{ duplicateSectionID: string; retainedSectionID: string }>;
 }
 
@@ -433,18 +434,30 @@ export function packageBlueprint(
   existingSections: Array<{ container?: string | null; targetWords?: number | null }> = [],
   diagnostics: BlueprintPackagingDiagnostics = {},
 ): BlueprintSectionContract[] {
+  if (arcBeats.length === 0) throw new Error("integrated blueprint requires at least one selected Story Arc beat");
   const beatIDs = new Set(arcBeats.map((beat) => beat.id));
   const normalized = (value: string) => narrativeKey(value);
-  const resolveBeatID = (section: StoryBlueprintSection): string | null => {
+  const resolveBeatID = (section: StoryBlueprintSection, sectionIndex: number, sectionCount: number): string => {
     if (section.arcBeatID && beatIDs.has(section.arcBeatID)) return section.arcBeatID;
     const requested = normalized(section.arcBeatID);
     const matches = arcBeats.filter((beat) =>
       normalized(beat.id) === requested || normalized(beat.label ?? "") === requested || normalized(beat.role ?? "") === requested
     );
-    if (matches.length === 1) return matches[0].id;
-    if (matches.length === 0 && arcBeats.length === 1) return arcBeats[0].id;
-    if (section.arcBeatID) (diagnostics.unresolvedArcBeatIDs ??= []).push({ sectionID: section.id, arcBeatID: section.arcBeatID });
-    return null;
+    if (matches.length === 1) {
+      if (matches[0].id !== section.arcBeatID) {
+        (diagnostics.resolvedArcBeatIDs ??= []).push({ sectionID: section.id, requestedArcBeatID: section.arcBeatID, resolvedArcBeatID: matches[0].id, reason: "normalized_id_label_or_role" });
+      }
+      return matches[0].id;
+    }
+    const functionMatches = arcBeats.filter((beat) => normalized(beat.role ?? "") === normalized(section.dramaticFunction));
+    if (functionMatches.length === 1) {
+      (diagnostics.resolvedArcBeatIDs ??= []).push({ sectionID: section.id, requestedArcBeatID: section.arcBeatID, resolvedArcBeatID: functionMatches[0].id, reason: "dramatic_function" });
+      return functionMatches[0].id;
+    }
+    const progressionIndex = Math.min(arcBeats.length - 1, Math.floor((sectionIndex * arcBeats.length) / Math.max(1, sectionCount)));
+    const resolved = arcBeats[progressionIndex].id;
+    (diagnostics.resolvedArcBeatIDs ??= []).push({ sectionID: section.id, requestedArcBeatID: section.arcBeatID, resolvedArcBeatID: resolved, reason: "narrative_progression" });
+    return resolved;
   };
   const exactSignatures = new Map<string, string>();
   const sourceSections: StoryBlueprintSection[] = [];
@@ -467,8 +480,8 @@ export function packageBlueprint(
       sourceIDsByRetainedID.set(section.id, [section.id]);
     }
   }
-  const packaged = sourceSections.map((section) => {
-    const beatID = resolveBeatID(section);
+  const packaged = sourceSections.map((section, sectionIndex) => {
+    const beatID = resolveBeatID(section, sectionIndex, sourceSections.length);
     const range = SCALE_RANGES[section.narrativeScale];
     return {
       title: section.title,
