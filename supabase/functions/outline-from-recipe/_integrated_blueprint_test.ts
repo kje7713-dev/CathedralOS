@@ -1,7 +1,7 @@
 import { assert, assertEquals, assertStringIncludes, assertThrows } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { assertDistinctBlueprintNarrative, assessAuthoredCharacterCoverage, blueprintContextForSection, integratedBlueprintExtractionPrompt, integratedBlueprintPrompt, packageBlueprint, parseStoryBlueprint, projectedBlueprintWords, BLUEPRINT_OUTPUT_CONTRACT, type StoryBlueprintSection } from "./_integrated_blueprint.ts";
+import { assertDistinctBlueprintNarrative, assessAuthoredCharacterCoverage, blueprintContextForSection, integratedBlueprintContinuationPrompt, integratedBlueprintExtractionPrompt, integratedBlueprintPrompt, packageBlueprint, parseStoryBlueprint, projectedBlueprintWords, BLUEPRINT_OUTPUT_CONTRACT, type StoryBlueprintSection } from "./_integrated_blueprint.ts";
 
-function fixture() {
+function fixture(): any {
   return {
     schema: "cathedralos.story_blueprint", version: 1,
     identity: { premise: "A cartographer changes the city by drawing it", genre: "speculative", tone: "strange", narrativeApproach: "close", intendedExperience: "wonder", endingDirection: "irreversible transformation" },
@@ -46,6 +46,20 @@ Deno.test("technical extraction carries the narrative artifact into the correcte
   assertEquals(prompt.system.includes("creative pass"), false);
 });
 
+Deno.test("creative continuation carries the saved artifact and forbids rewriting it", () => {
+  const prompt = integratedBlueprintContinuationPrompt({
+    creativeOutline: "Mara opens the archive and chooses Ivo's side.",
+    recipe: { selectedCharacters: ["Mara", "Ivo"] },
+    arc: { name: "Three Turns", beats: [{ id: "setup" }] },
+    requestedFormat: "novel",
+    targetWords: 120000,
+  });
+  assertStringIncludes(prompt.system, "Append only the missing continuation");
+  assertStringIncludes(prompt.system, "do not repeat, rewrite");
+  assertStringIncludes(prompt.user, "existingCreativeOutline");
+  assertStringIncludes(prompt.user, "Mara opens the archive");
+});
+
 Deno.test("integrated extraction schema uses only the provider strict subset", () => {
   const unsupported = new Set(["minLength", "maxLength", "pattern", "minimum", "maximum", "minItems", "maxItems", "uniqueItems", "format"]);
   const visit = (value: unknown): void => {
@@ -74,12 +88,12 @@ Deno.test("packaging resolves missing, malformed, and unknown arc references det
   raw.sections[1].arcBeatID = "not-a-real-beat";
   const diagnostics: Record<string, unknown> = {};
   const packaged = packageBlueprint(parseStoryBlueprint(raw), [
-    { id: "setup", role: "setup" },
-    { id: "climax", role: "climax" },
+    { id: "setup", role: "opening" },
+    { id: "climax", role: "ending" },
   ], undefined, [], diagnostics as any);
-  assertEquals(packaged.map((section) => section.storyArcBeatID), ["setup", "climax"]);
-  assertEquals((diagnostics.resolvedArcBeatIDs as unknown[]).length, 2);
-  assert(packaged.every((section) => section.storyArcBeatID === "setup" || section.storyArcBeatID === "climax"));
+  assertEquals(packaged.map((section) => section.storyArcBeatID), ["setup", null]);
+  assertEquals((diagnostics.resolvedArcBeatIDs as unknown[]).length, 1);
+  assertEquals(diagnostics.unresolvedArcBeatIDs, [{ sectionID: "s2", arcBeatID: "not-a-real-beat" }]);
 });
 
 Deno.test("section context preserves generated character and world facts while fencing future events", () => {
@@ -121,7 +135,7 @@ Deno.test("blueprint parser preserves duplicate material as an internal QA signa
   assertEquals(parseStoryBlueprint(callback).sections.length, 2);
 });
 
-Deno.test("recoverable character and knowledge references are dropped without losing narrative sections", () => {
+Deno.test("unresolved character and knowledge references are dropped from effective FKs and retained in diagnostics", () => {
   const raw = fixture();
   raw.sections[0].participatingCharacterIDs = ["mapmaker", "missing-character"];
   raw.relationships = [{ fromCharacterID: "mapmaker", toCharacterID: "missing-character", nature: "unknown", trajectory: "unknown" }];
@@ -135,6 +149,7 @@ Deno.test("recoverable character and knowledge references are dropped without lo
   assertEquals(parsed.knowledge.characterKnowledge.some((item) => item.characterID === "missing-character"), false);
   assertEquals(parsed.knowledge.relationshipDevelopments, []);
   assertEquals(parsed.knowledge.revelationTiming, []);
+  assert(parsed.normalizationDiagnostics!.some((entry) => entry.includes("missing-character")));
 });
 
 Deno.test("missing generated identifiers are normalized without discarding narrative material", () => {
@@ -236,7 +251,7 @@ Deno.test("novel packaging deterministically reconciles heterogeneous sections t
   raw.knowledge.revelationTiming = [{ revelation: "the city is observing", sectionID: "section_2" }];
   const blueprint = parseStoryBlueprint(raw);
   const packaged = packageBlueprint(blueprint, [{ id: "setup" }, { id: "climax" }], 115000);
-  assertEquals(packaged.map((section) => section.blueprintSectionID), raw.sections.map((section) => section.id));
+  assertEquals(packaged.map((section) => section.blueprintSectionID), raw.sections.map((section: any) => section.id));
   assert(projectedBlueprintWords(packaged) >= 115000);
   assert(packaged.some((section) => section.container !== "scene"));
   const residual = packageBlueprint(parseStoryBlueprint(fixture()), [{ id: "setup" }, { id: "climax" }], 115000, [{ container: "chapter", targetWords: 114000 }]);

@@ -15,6 +15,7 @@ import {
 import {
   type LLMMessage,
   getProviderBillingUnavailableUpstream,
+  isCompleteProviderResponse,
   isProviderBillingUnavailable,
   OpenAIProvider,
   ProviderError,
@@ -52,6 +53,7 @@ import {
   BLUEPRINT_OUTPUT_CONTRACT,
   integratedBlueprintPrompt,
   integratedBlueprintExtractionPrompt,
+  integratedBlueprintContinuationPrompt,
   packageBlueprint,
   parseStoryBlueprint,
   assertDistinctBlueprintNarrative,
@@ -6276,6 +6278,10 @@ export async function runSuggestionJob(
       await updateRun({ lease_expires_at: leaseExpiry() });
     };
     const workerSlice = new SuggestionWorkerSlice();
+    // Set only while a bounded continuation is appending to a previously
+    // checkpointed partial creative artifact. The provider callback below is
+    // the durable-before-settlement boundary for both the prefix and suffix.
+    let creativeCheckpointPrefix: string | null = null;
     const billableCall: SuggestionLLMCall = async (
       system,
       user,
@@ -6411,20 +6417,29 @@ export async function runSuggestionJob(
                 await updateRun({ planning_state: planningState, diagnostics: invalidDiagnostics, story_blueprint_raw_response: null });
                 throw new Error("integrated creative outline was empty or whitespace-only");
               }
+              const persistedContent = creativeCheckpointPrefix
+                ? `${creativeCheckpointPrefix}\n\n${content.trim()}`
+                : content;
+              const complete = isCompleteProviderResponse(providerResult.finishReason);
               const checkpointDiagnostics = {
                 ...diagnostics,
-                stage: "integrated_creative_response_received",
+                stage: complete ? "integrated_creative_response_received" : "integrated_creative_response_incomplete",
                 integratedCreativeProviderCheckpoint: {
                   action,
-                  state: "valid_creative_artifact_checkpointed",
+                  state: complete ? "valid_creative_artifact_checkpointed" : "incomplete_creative_artifact_checkpointed",
                   finishReason: providerResult.finishReason ?? null,
                   attemptKey: context.attemptKey,
+                  responseBytes: new TextEncoder().encode(persistedContent).byteLength,
                   checkpointedAt: new Date().toISOString(),
                 },
               };
               diagnostics = checkpointDiagnostics;
-              planningState = { ...planningState, phase: "creative_response_received", nextAction: "integrated-blueprint-extraction" };
-              await updateRun({ story_blueprint_raw_response: content, planning_state: planningState, diagnostics: checkpointDiagnostics });
+              planningState = {
+                ...planningState,
+                phase: complete ? "creative_response_received" : "creative_response_incomplete",
+                nextAction: complete ? "integrated-blueprint-extraction" : "integrated-creative-continuation",
+              };
+              await updateRun({ story_blueprint_raw_response: persistedContent, planning_state: planningState, diagnostics: checkpointDiagnostics });
               return;
             }
             if (action === "integrated-blueprint-extraction") {
@@ -6631,6 +6646,53 @@ export async function runSuggestionJob(
           : null;
         let creativeContent = rawContent;
         const creativeAttemptCount = Number(planningState.creativeAttemptCount ?? 0);
+        const creativeNeedsContinuation = planningState.phase === "creative_response_incomplete" &&
+          Boolean(creativeContent?.trim());
+        if (creativeNeedsContinuation) {
+          if (creativeAttemptCount >= MAX_INTEGRATED_CREATIVE_ATTEMPTS) {
+            throw new Error("integrated creative outline remained incomplete after bounded continuation");
+          }
+          const continuation = integratedBlueprintContinuationPrompt({
+            creativeOutline: creativeContent!,
+            recipe: body.recipe,
+            arc: body.arcTemplate,
+            requestedFormat: requestedStoryMaterialFormat(body),
+            targetWords: integratedTarget,
+          });
+          planningState = {
+            ...planningState,
+            phase: "creative_in_progress",
+            nextAction: "integrated-creative-continuation",
+            creativeAttemptCount: creativeAttemptCount + 1,
+          };
+          diagnostics = {
+            ...diagnostics,
+            stage: "integrated_creative_continuation_in_progress",
+            integratedCreativeResponse: {
+              state: "creative_continuation_dispatched",
+              attempt: creativeAttemptCount + 1,
+              maxAttempts: MAX_INTEGRATED_CREATIVE_ATTEMPTS,
+            },
+          };
+          await updateRun({ planning_state: planningState, diagnostics });
+          creativeCheckpointPrefix = creativeContent!;
+          const continuationResult = await billableCall(
+            continuation.system,
+            continuation.user,
+            OUTLINE_OUTPUT_TOKEN_BUDGET,
+            undefined,
+            "integrated-blueprint-creative",
+          );
+          creativeCheckpointPrefix = null;
+          creativeContent = `${creativeContent}\n\n${continuationResult.content.trim()}`;
+          if (!isCompleteProviderResponse(continuationResult.finishReason)) {
+            throw new SuggestionWorkerYield();
+          }
+          planningState = { ...planningState, phase: "creative_response_received", nextAction: "integrated-blueprint-extraction" };
+          diagnostics = { ...diagnostics, stage: "integrated_creative_response_received" };
+          await updateRun({ story_blueprint_raw_response: creativeContent, planning_state: planningState, diagnostics });
+          throw new SuggestionWorkerYield();
+        }
         if (creativeContent === null || !creativeContent.trim()) {
           if (creativeAttemptCount >= MAX_INTEGRATED_CREATIVE_ATTEMPTS) {
             throw new Error("integrated creative outline remained unusable after bounded retries");
@@ -6663,9 +6725,11 @@ export async function runSuggestionJob(
           // raw creative artifact is already durable from beforeSettlement;
           // extraction resumes from that checkpoint without another creative
           // call.
-          planningState = { ...planningState, phase: "creative_response_received", nextAction: "integrated-blueprint-extraction" };
-          diagnostics = { ...diagnostics, stage: "integrated_creative_response_received" };
-          await updateRun({ planning_state: planningState, diagnostics });
+          if (isCompleteProviderResponse(raw.finishReason)) {
+            planningState = { ...planningState, phase: "creative_response_received", nextAction: "integrated-blueprint-extraction" };
+            diagnostics = { ...diagnostics, stage: "integrated_creative_response_received" };
+            await updateRun({ planning_state: planningState, diagnostics });
+          }
           throw new SuggestionWorkerYield();
         }
         if (!creativeContent.trim()) throw new Error("integrated creative outline was empty");

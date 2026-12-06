@@ -38,7 +38,7 @@ export interface StoryBlueprintSection {
 
 export interface StoryBlueprintKnowledge {
   characterKnowledge: Array<{ characterID: string; knownFacts: string[]; withheldFacts: string[] }>;
-  relationshipDevelopments: Array<{ fromCharacterID: string; toCharacterID: string; development: string; sectionID?: string }>;
+  relationshipDevelopments: Array<{ fromCharacterID: string; toCharacterID: string; development: string; sectionID: string | null }>;
   revelationTiming: Array<{ revelation: string; sectionID: string }>;
 }
 
@@ -246,6 +246,25 @@ export function integratedBlueprintExtractionPrompt(input: {
   };
 }
 
+export function integratedBlueprintContinuationPrompt(input: {
+  creativeOutline: string;
+  recipe: unknown;
+  arc: { name: string; description?: string; beats: unknown[] };
+  requestedFormat: string;
+  targetWords: number;
+}): { system: string; user: string } {
+  return {
+    system: `Continue the already-started human-readable story outline. Append only the missing continuation; do not repeat, rewrite, summarize, sanitize, or contradict any completed material. Preserve the existing narrative order, character relationships, revelations, consequences, climax, ending direction, and author instructions. Finish the remaining outline in ordinary readable prose. Do not emit JSON, identifiers, database fields, application metadata, technical enumerations, or a Story Blueprint. If the supplied outline already contains an ending, return only a concise completion marker rather than inventing another ending.`,
+    user: JSON.stringify({
+      existingCreativeOutline: input.creativeOutline,
+      canonicalRecipe: input.recipe,
+      selectedArc: input.arc,
+      format: input.requestedFormat,
+      targetFinishedProseWords: input.targetWords,
+    }, null, 2),
+  };
+}
+
 function text(value: unknown, fallback = ""): string {
   return typeof value === "string" && value.trim() ? value.trim() : fallback;
 }
@@ -325,6 +344,10 @@ export function parseStoryBlueprint(value: unknown): StoryBlueprint {
   if (new Set(sections.map((section) => section.id)).size !== sections.length) throw new Error("story blueprint contains duplicate section identifiers");
   assertDistinctBlueprintNarrative(sections);
   for (const section of sections) {
+    const unresolvedCharacters = section.participatingCharacterIDs.filter((characterID) => !characterIDs.has(characterID));
+    if (unresolvedCharacters.length > 0) {
+      normalizationDiagnostics.push(`section ${section.id} unresolved participating character IDs: ${unresolvedCharacters.join(", ")}`);
+    }
     section.participatingCharacterIDs = section.participatingCharacterIDs.filter((characterID) => characterIDs.has(characterID));
     if (!section.dramaticEvent || !section.resultingChange || !section.closingCircumstances) throw new Error(`section ${section.id} is missing a concrete dramatic contract`);
   }
@@ -332,14 +355,24 @@ export function parseStoryBlueprint(value: unknown): StoryBlueprint {
     const relation = relationship as Record<string, unknown>;
     const from = requiredText(relation.fromCharacterID, "relationship source");
     const to = requiredText(relation.toCharacterID, "relationship target");
-    if (!characterIDs.has(from) || !characterIDs.has(to)) return [];
+    if (!characterIDs.has(from) || !characterIDs.has(to)) {
+      normalizationDiagnostics.push(`unresolved relationship reference preserved in diagnostics: ${JSON.stringify(relation)}`);
+      return [];
+    }
     return [{ fromCharacterID: from, toCharacterID: to, nature: text(relation.nature), trajectory: text(relation.trajectory) }];
   });
   const knowledgeCharacterIDs = new Set<string>();
   const characterKnowledge = assertArray(knowledge.characterKnowledge, "knowledge.characterKnowledge").flatMap((raw, index) => {
     const item = raw as Record<string, unknown>;
     const characterID = requiredText(item.characterID, `knowledge character ${index}`);
-    if (!characterIDs.has(characterID) || knowledgeCharacterIDs.has(characterID)) return [];
+    if (!characterIDs.has(characterID)) {
+      normalizationDiagnostics.push(`unresolved character knowledge reference preserved in diagnostics: ${JSON.stringify(item)}`);
+      return [];
+    }
+    if (knowledgeCharacterIDs.has(characterID)) {
+      normalizationDiagnostics.push(`duplicate character knowledge reference consolidated: ${characterID}`);
+      return [];
+    }
     knowledgeCharacterIDs.add(characterID);
     return [{ characterID, knownFacts: assertArray(item.knownFacts, `knowledge character ${index} knownFacts`).map(String), withheldFacts: assertArray(item.withheldFacts, `knowledge character ${index} withheldFacts`).map(String) }];
   });
@@ -348,15 +381,20 @@ export function parseStoryBlueprint(value: unknown): StoryBlueprint {
     const item = raw as Record<string, unknown>;
     const fromCharacterID = requiredText(item.fromCharacterID, `relationship development ${index} source`);
     const toCharacterID = requiredText(item.toCharacterID, `relationship development ${index} target`);
-    if (!characterIDs.has(fromCharacterID) || !characterIDs.has(toCharacterID)) return [];
-    const sectionID = typeof item.sectionID === "string" ? item.sectionID : undefined;
-    if (sectionID && !sectionIDs.has(sectionID)) return [];
-    return [{ fromCharacterID, toCharacterID, development: requiredText(item.development, `relationship development ${index}`), ...(sectionID ? { sectionID } : {}) }];
+    const sectionID = typeof item.sectionID === "string" && item.sectionID.trim() ? item.sectionID.trim() : null;
+    if (!characterIDs.has(fromCharacterID) || !characterIDs.has(toCharacterID) || (sectionID !== null && !sectionIDs.has(sectionID))) {
+      normalizationDiagnostics.push(`unresolved relationship development preserved in diagnostics: ${JSON.stringify(item)}`);
+      return [];
+    }
+    return [{ fromCharacterID, toCharacterID, development: requiredText(item.development, `relationship development ${index}`), sectionID }];
   });
   const revelationTiming = assertArray(knowledge.revelationTiming, "knowledge.revelationTiming").flatMap((raw, index) => {
     const item = raw as Record<string, unknown>;
     const sectionID = requiredText(item.sectionID, `revelation timing ${index} section`);
-    if (!sectionIDs.has(sectionID)) return [];
+    if (!sectionIDs.has(sectionID)) {
+      normalizationDiagnostics.push(`unresolved revelation timing preserved in diagnostics: ${JSON.stringify(item)}`);
+      return [];
+    }
     return [{ revelation: requiredText(item.revelation, `revelation timing ${index}`), sectionID }];
   });
   for (const key of ["premise", "genre", "tone", "narrativeApproach", "intendedExperience", "endingDirection"]) {
@@ -437,7 +475,7 @@ export function packageBlueprint(
   if (arcBeats.length === 0) throw new Error("integrated blueprint requires at least one selected Story Arc beat");
   const beatIDs = new Set(arcBeats.map((beat) => beat.id));
   const normalized = (value: string) => narrativeKey(value);
-  const resolveBeatID = (section: StoryBlueprintSection, sectionIndex: number, sectionCount: number): string => {
+  const resolveBeatID = (section: StoryBlueprintSection, sectionIndex: number, sectionCount: number): string | null => {
     if (section.arcBeatID && beatIDs.has(section.arcBeatID)) return section.arcBeatID;
     const requested = normalized(section.arcBeatID);
     const matches = arcBeats.filter((beat) =>
@@ -454,10 +492,14 @@ export function packageBlueprint(
       (diagnostics.resolvedArcBeatIDs ??= []).push({ sectionID: section.id, requestedArcBeatID: section.arcBeatID, resolvedArcBeatID: functionMatches[0].id, reason: "dramatic_function" });
       return functionMatches[0].id;
     }
-    const progressionIndex = Math.min(arcBeats.length - 1, Math.floor((sectionIndex * arcBeats.length) / Math.max(1, sectionCount)));
-    const resolved = arcBeats[progressionIndex].id;
-    (diagnostics.resolvedArcBeatIDs ??= []).push({ sectionID: section.id, requestedArcBeatID: section.arcBeatID, resolvedArcBeatID: resolved, reason: "narrative_progression" });
-    return resolved;
+    if (!section.arcBeatID.trim()) {
+      const progressionIndex = Math.min(arcBeats.length - 1, Math.floor((sectionIndex * arcBeats.length) / Math.max(1, sectionCount)));
+      const resolved = arcBeats[progressionIndex].id;
+      (diagnostics.resolvedArcBeatIDs ??= []).push({ sectionID: section.id, requestedArcBeatID: section.arcBeatID, resolvedArcBeatID: resolved, reason: "narrative_progression" });
+      return resolved;
+    }
+    (diagnostics.unresolvedArcBeatIDs ??= []).push({ sectionID: section.id, arcBeatID: section.arcBeatID });
+    return null;
   };
   const exactSignatures = new Map<string, string>();
   const sourceSections: StoryBlueprintSection[] = [];

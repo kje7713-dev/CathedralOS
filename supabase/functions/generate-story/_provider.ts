@@ -333,6 +333,17 @@ function isTokenLimitIncompleteReason(reason: string): boolean {
       (normalized.includes("max") || normalized.includes("limit")));
 }
 
+/** A provider response without an explicit finish reason is the normal
+ * Responses API completed shape. Known interruption/limit reasons are not
+ * authoritative creative artifacts and must be resumed or explicitly
+ * bounded before extraction. */
+export function isCompleteProviderResponse(finishReason?: string): boolean {
+  if (!finishReason) return true;
+  const normalized = finishReason.trim().toLowerCase();
+  return !isTokenLimitIncompleteReason(normalized) &&
+    !["length", "incomplete", "cancelled", "canceled", "timeout", "error", "content_filter"].includes(normalized);
+}
+
 export function extractResponsesFinishReason(
   json: Record<string, unknown>,
 ): string | undefined {
