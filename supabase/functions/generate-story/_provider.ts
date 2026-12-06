@@ -28,6 +28,9 @@ export type ProviderErrorCode =
   | "provider_overloaded"
   | "provider_rejected"
   | "invalid_request"
+  | "provider_request_invalid"
+  | "provider_authentication_failed"
+  | "model_unavailable"
   | "provider_billing_unavailable"
   | "unknown";
 
@@ -51,6 +54,9 @@ export class ProviderError extends Error {
       code?: string;
       message?: string;
       status?: number;
+      param?: string;
+      requestID?: string;
+      endpoint?: string;
     },
   ) {
     super(message);
@@ -70,7 +76,7 @@ export class ProviderError extends Error {
  */
 export class ProviderBillingUnavailableError extends ProviderError {
   constructor(
-    upstream: { code?: string; message?: string; status?: number },
+    upstream: { code?: string; message?: string; status?: number; param?: string; requestID?: string; endpoint?: string },
     message?: string,
   ) {
     const upstreamCode = upstream?.code ? String(upstream.code) : undefined;
@@ -120,12 +126,18 @@ export function isProviderBillingUnavailable(error: unknown): boolean {
  */
 export function getProviderBillingUnavailableUpstream(
   error: unknown,
-): { code?: string; message?: string; status?: number } | undefined {
-  if (error instanceof ProviderBillingUnavailableError) return error.upstream;
+): { code?: string; message?: string; status?: number; param?: string; requestID?: string; endpoint?: string } | undefined {
+  const clean = (upstream: ProviderError["upstream"] | undefined) => {
+    if (!upstream) return undefined;
+    return Object.fromEntries(
+      Object.entries(upstream).filter(([, value]) => value !== undefined),
+    ) as NonNullable<ProviderError["upstream"]>;
+  };
+  if (error instanceof ProviderBillingUnavailableError) return clean(error.upstream);
   if (
     error instanceof ProviderError &&
     error.errorCode === "provider_billing_unavailable"
-  ) return error.upstream;
+  ) return clean(error.upstream);
   if (typeof error === "object" && error !== null) {
     const value = error as {
       code?: unknown;
@@ -140,13 +152,16 @@ export function getProviderBillingUnavailableUpstream(
       return undefined;
     }
     const upstream = value.upstream as Record<string, unknown>;
-    return {
+    return clean({
       code: typeof upstream.code === "string" ? upstream.code : undefined,
       message: typeof upstream.message === "string"
         ? upstream.message
         : undefined,
       status: typeof upstream.status === "number" ? upstream.status : undefined,
-    };
+      param: typeof upstream.param === "string" ? upstream.param : undefined,
+      requestID: typeof upstream.requestID === "string" ? upstream.requestID : undefined,
+      endpoint: typeof upstream.endpoint === "string" ? upstream.endpoint : undefined,
+    });
   }
   return undefined;
 }
@@ -188,11 +203,15 @@ interface OpenAIErrorDetails {
   code?: string;
   message: string;
   param?: string;
+  requestID?: string;
+  endpoint?: string;
 }
 
 export function extractOpenAIErrorDetails(
   status: number,
   responseText: string,
+  headers?: Headers,
+  endpoint?: string,
 ): OpenAIErrorDetails {
   let code: string | undefined;
   let message = responseText.trim() || "Unknown OpenAI error";
@@ -227,7 +246,14 @@ export function extractOpenAIErrorDetails(
     // Non-JSON responses keep the raw text fallback.
   }
 
-  return { status, code, message, param };
+  return {
+    status,
+    code,
+    message,
+    param,
+    requestID: headers?.get("x-request-id") ?? undefined,
+    endpoint,
+  };
 }
 
 export function formatOpenAIError(details: OpenAIErrorDetails): string {
@@ -240,6 +266,42 @@ export function formatOpenAIError(details: OpenAIErrorDetails): string {
     parts.push(`param=${details.param}`);
   }
   return `OpenAI error (${parts.join(", ")})`;
+}
+
+/** OpenAI accepts at most 64 characters for prompt_cache_key. Normalize at
+ * the provider boundary so every caller, including older features, sends a
+ * valid deterministic key. */
+export async function normalizePromptCacheKey(
+  key: string | undefined,
+): Promise<string | undefined> {
+  const trimmed = key?.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length <= 64) return trimmed;
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(trimmed),
+  );
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+export async function normalizeProviderOptions(
+  options?: LLMProviderOptions,
+): Promise<LLMProviderOptions | undefined> {
+  if (!options) return undefined;
+  if (options.cacheMode !== "none" && !options.promptCacheKey) return options;
+  const cacheDisabled = options.cacheMode === "none";
+  const normalized: LLMProviderOptions = {
+    ...options,
+    ...(cacheDisabled ? { cacheMode: "none" as const } : {}),
+  };
+  const promptCacheKey = cacheDisabled
+    ? undefined
+    : await normalizePromptCacheKey(options.promptCacheKey);
+  if (promptCacheKey) normalized.promptCacheKey = promptCacheKey;
+  else delete normalized.promptCacheKey;
+  return normalized;
 }
 
 export function extractResponseText(json: Record<string, unknown>): string {
@@ -429,6 +491,38 @@ export function reasoningEffortForModel(
   return requested ?? "low";
 }
 
+export interface ProviderRequestCapabilities {
+  endpoint: "responses" | "chat_completions";
+  structuredOutput: boolean;
+  serviceTier?: "default" | "fast";
+  reasoningEffort?: ReasoningEffort;
+  temperature?: number;
+  sendsCompletionLimit: boolean;
+}
+
+/** One authoritative, inspectable description of the outbound request shape. */
+export function resolveProviderRequestCapabilities(
+  model: string,
+  maxTokens: number,
+  options?: LLMProviderOptions,
+): ProviderRequestCapabilities {
+  const endpoint = options?.responseFormat && options.responseFormatTarget !== "responses"
+    ? "chat_completions"
+    : "responses";
+  return {
+    endpoint,
+    structuredOutput: Boolean(options?.responseFormat),
+    serviceTier: options?.serviceTier,
+    reasoningEffort: reasoningEffortForModel(model, options?.reasoningEffort),
+    temperature: endpoint === "chat_completions" &&
+        typeof options?.temperature === "number" &&
+        supportsCustomTemperature(model)
+      ? options.temperature
+      : undefined,
+    sendsCompletionLimit: options?.serviceTier !== "fast" && maxTokens > 0,
+  };
+}
+
 export interface LLMProvider {
   complete(
     messages: LLMMessage[],
@@ -464,24 +558,24 @@ export class OpenAIProvider implements LLMProvider {
     options?: LLMProviderOptions,
   ): Promise<LLMResponse> {
     const resolvedModel = providerModel ?? this.model;
+    const effectiveOptions = await normalizeProviderOptions(options);
     // Coherence-check retains its Chat Completions contract. Generate-story
     // explicitly targets Responses so structured output does not disable the
     // stable/volatile prompt cache boundary.
-    if (
-      options?.responseFormat && options.responseFormatTarget !== "responses"
-    ) {
+    const capabilities = resolveProviderRequestCapabilities(resolvedModel, maxTokens, effectiveOptions);
+    if (capabilities.endpoint === "chat_completions") {
       return await this.callChatCompletions(
         messages,
         maxTokens,
         resolvedModel,
-        options,
+        effectiveOptions!,
       );
     }
     return await this.callResponses(
       messages,
       maxTokens,
       resolvedModel,
-      options,
+      effectiveOptions,
     );
   }
 
@@ -598,12 +692,15 @@ export class OpenAIProvider implements LLMProvider {
     try {
       if (!resp.ok) {
         const text = await resp.text();
-        const details = extractOpenAIErrorDetails(resp.status, text);
+        const details = extractOpenAIErrorDetails(resp.status, text, resp.headers, "responses");
         const code = classifyOpenAIStatus(resp.status, details.code);
       const upstream = {
         code: details.code,
         message: details.message,
         status: resp.status,
+        param: details.param,
+        requestID: details.requestID,
+        endpoint: details.endpoint,
       };
       // provider_billing_unavailable is NON-RETRYABLE. Construct the
       // dedicated subclass directly so the upstream catch chain can
@@ -748,12 +845,15 @@ export class OpenAIProvider implements LLMProvider {
     try {
       if (!resp.ok) {
         const text = await resp.text();
-        const details = extractOpenAIErrorDetails(resp.status, text);
+        const details = extractOpenAIErrorDetails(resp.status, text, resp.headers, "chat_completions");
         const code = classifyOpenAIStatus(resp.status, details.code);
       const upstream = {
         code: details.code,
         message: details.message,
         status: resp.status,
+        param: details.param,
+        requestID: details.requestID,
+        endpoint: details.endpoint,
       };
       // provider_billing_unavailable is NON-RETRYABLE. Dedicated subclass
       // above; generic ProviderError only carries retryable=true for

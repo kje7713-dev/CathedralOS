@@ -17,6 +17,7 @@ import {
   getProviderBillingUnavailableUpstream,
   isProviderBillingUnavailable,
   OpenAIProvider,
+  ProviderError,
   supportsCustomTemperature,
 } from "../generate-story/_provider.ts";
 import {
@@ -6317,7 +6318,7 @@ export async function runSuggestionJob(
       // generation request into a preflight 400.
       const promptCacheIdentity = `cath:outline:${projectIdentity}:${provenance.sourceRecipeHash}:${stageFamily}:pcv2:promptv4`;
       const promptCacheKey = await sha256Hex(promptCacheIdentity);
-      const promptCacheKeyHash = await sha256Hex(promptCacheIdentity);
+      const promptCacheKeyHash = promptCacheKey;
       await touchLease();
       const semanticRepairCheckpoint = action === "outline-semantic-repair-batch" &&
         diagnostics.semanticRepairProviderCheckpoint &&
@@ -7379,8 +7380,17 @@ export async function runSuggestionJob(
     const providerErrorCode = err && typeof err === "object" && "errorCode" in err
       ? String((err as { errorCode?: unknown }).errorCode)
       : null;
-    const configurationFailure = providerErrorCode === "invalid_request" ||
-      providerErrorCode === "provider_rejected";
+    const upstream = err instanceof ProviderError ? err.upstream : undefined;
+    const upstreamCode = upstream?.code?.toLowerCase();
+    const upstreamParam = upstream?.param?.toLowerCase();
+    const requestParameterFailure = providerErrorCode === "invalid_request" &&
+      Boolean(upstreamParam || upstreamCode);
+    const authenticationFailure = providerErrorCode === "provider_rejected" &&
+      (upstream?.status === 401 || upstream?.status === 403);
+    const modelUnavailable = upstreamCode === "model_not_found" ||
+      upstreamCode === "model_not_found_error";
+    const explicitUnsupportedCapability = upstreamCode === "unsupported_parameter" ||
+      upstreamCode === "unsupported_value";
     const outputExhausted = err instanceof OutlineOutputExhaustedError ||
       providerErrorCode === "provider_output_exhausted";
     const providerRateLimited = providerErrorCode === "provider_rate_limited";
@@ -7390,7 +7400,13 @@ export async function runSuggestionJob(
       ? "provider_billing_unavailable"
       : outputExhausted
       ? "provider_output_exhausted"
-      : configurationFailure
+      : requestParameterFailure
+      ? "provider_request_invalid"
+      : authenticationFailure
+      ? "provider_authentication_failed"
+      : modelUnavailable
+      ? "model_unavailable"
+      : explicitUnsupportedCapability
       ? "unsupported_model_configuration"
       : providerRateLimited
       ? "provider_rate_limited"
@@ -7417,8 +7433,14 @@ export async function runSuggestionJob(
       ? "Temporarily unavailable — try again later."
       : outputExhausted
       ? "The outline provider exhausted its completion limit before returning complete JSON; this run was billed for the provider attempt and requires a separate retry or output-budget change."
-      : configurationFailure
-      ? "This selected model does not support the outline planner configuration."
+      : requestParameterFailure
+      ? "StoryDonkey encountered an internal generation request error."
+      : authenticationFailure
+      ? "The AI provider rejected the generation request authentication."
+      : modelUnavailable
+      ? "The selected AI model is currently unavailable."
+      : explicitUnsupportedCapability
+      ? "This selected model does not support the requested outline configuration."
       : providerRateLimited
       ? "The AI provider is rate-limiting outline planning. Wait a moment before trying again."
       : providerOutage
@@ -7449,7 +7471,17 @@ export async function runSuggestionJob(
       errorCode,
       ...(providerErrorCode ? { providerErrorCode } : {}),
       plannedMinimumSections,
-      ...(providerBillingUnavailable || configurationFailure ? {} : { error: message.slice(0, 500) }),
+      ...(providerBillingUnavailable ? {} : { error: message.slice(0, 500) }),
+      ...(upstream && !providerBillingUnavailable ? {
+        upstream: {
+          status: upstream.status,
+          code: upstream.code,
+          param: upstream.param,
+          requestID: upstream.requestID,
+          endpoint: upstream.endpoint,
+          message: upstream.message?.slice(0, 500),
+        },
+      } : {}),
       ...(requestedStoryMaterialFormat(body) === "novel"
         ? { novelScale: evaluateNovelScale(latestValidSuggestions, body.existingSections ?? []) }
         : {}),

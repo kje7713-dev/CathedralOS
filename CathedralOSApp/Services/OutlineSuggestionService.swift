@@ -14,6 +14,9 @@ import CryptoKit
 enum OutlineSuggestionError: Error, LocalizedError {
     enum TerminalFailureKind: String, Equatable {
         case providerBillingUnavailable = "provider_billing_unavailable"
+        case providerRequestInvalid = "provider_request_invalid"
+        case providerAuthenticationFailed = "provider_authentication_failed"
+        case modelUnavailable = "model_unavailable"
         case unsupportedModelConfiguration = "unsupported_model_configuration"
         case providerRateLimited = "provider_rate_limited"
         case providerOutage = "provider_outage"
@@ -28,6 +31,9 @@ enum OutlineSuggestionError: Error, LocalizedError {
     case notAuthenticated
     case rateLimited
     case providerBillingUnavailable
+    case providerRequestInvalid
+    case providerAuthenticationFailed
+    case modelUnavailable
     case unsupportedModelConfiguration
     case providerRateLimited
     case providerOutage
@@ -67,7 +73,10 @@ enum OutlineSuggestionError: Error, LocalizedError {
         case .notAuthenticated:      return "Sign in to suggest sections."
         case .rateLimited:           return "Too many suggestion requests. Try again in a minute."
         case .providerBillingUnavailable: return "The AI provider's billing service is unavailable. Billing status is unavailable; try again later."
-        case .unsupportedModelConfiguration: return "This model is not configured for outline planning. Choose another model. Billing status is unavailable."
+        case .providerRequestInvalid: return "StoryDonkey encountered an internal generation request error."
+        case .providerAuthenticationFailed: return "The AI provider rejected the generation request authentication."
+        case .modelUnavailable: return "The selected AI model is currently unavailable."
+        case .unsupportedModelConfiguration: return "This model does not support the requested outline configuration."
         case .providerRateLimited: return "The AI provider is rate-limiting outline planning. Wait a moment before trying again."
         case .providerOutage: return "The AI provider is temporarily unavailable. Billing status is unavailable; try again later."
         case .providerError:         return "The AI suggestion failed. Try again."
@@ -317,7 +326,9 @@ struct OutlineSuggestionService {
             return .recipeProvenanceConflict(frozenRecipeHash: "", currentRecipeHash: "", sectionCount: existingSectionCount)
         case "insufficient_credits": return .insufficientCredits(needed: object?["requiredCredits"] as? Double, available: object?["availableCredits"] as? Double, message: "Insufficient credits for this outline estimate.")
         case "provider_billing_unavailable": return .providerBillingUnavailable
-        case "invalid_request", "model_unavailable": return .unsupportedModelConfiguration
+        case "provider_request_invalid", "invalid_request": return .providerRequestInvalid
+        case "provider_authentication_failed": return .providerAuthenticationFailed
+        case "model_unavailable": return .modelUnavailable
         case "rate_limited": return .rateLimited
         case "provider_overloaded", "provider_timeout", "provider_outage": return .providerOutage
         case "provider_error": return .providerError
@@ -376,7 +387,7 @@ struct OutlineSuggestionService {
         // PR 9: recipe_provenance_conflict is not auto-retryable — the
         // outline has persisted sections from a previous recipe hash, so the
         // user must edit the recipe or start a fresh outline.
-        case .notConfigured, .providerBillingUnavailable, .unsupportedModelConfiguration, .providerRateLimited, .providerOutage, .providerError, .insufficientCredits, .invalidResponse, .recipeIntegrityMissing, .recipeProvenanceConflict:
+        case .notConfigured, .providerBillingUnavailable, .providerRequestInvalid, .providerAuthenticationFailed, .modelUnavailable, .unsupportedModelConfiguration, .providerRateLimited, .providerOutage, .providerError, .insufficientCredits, .invalidResponse, .recipeIntegrityMissing, .recipeProvenanceConflict:
             return false
         case .terminalFailure(_, _):
             return false
@@ -397,7 +408,16 @@ struct OutlineSuggestionService {
             return .insufficientCredits(needed: nil, available: nil, message: serverMessage)
         }
         if errorCode == "provider_billing_unavailable" { return .terminalFailure(kind: .providerBillingUnavailable, message: serverMessage) }
-        if errorCode == "invalid_request" || errorCode == "unsupported_model_configuration" || errorCode == "model_unavailable" || lowercasedMessage.contains("unsupported") {
+        if errorCode == "provider_request_invalid" || errorCode == "invalid_request" {
+            return .terminalFailure(kind: .providerRequestInvalid, message: serverMessage)
+        }
+        if errorCode == "provider_authentication_failed" {
+            return .terminalFailure(kind: .providerAuthenticationFailed, message: serverMessage)
+        }
+        if errorCode == "model_unavailable" {
+            return .terminalFailure(kind: .modelUnavailable, message: serverMessage)
+        }
+        if errorCode == "unsupported_model_configuration" {
             return .terminalFailure(kind: .unsupportedModelConfiguration, message: serverMessage)
         }
         if errorCode == "rate_limited" || errorCode == "provider_rate_limited" { return .terminalFailure(kind: .providerRateLimited, message: serverMessage) }
