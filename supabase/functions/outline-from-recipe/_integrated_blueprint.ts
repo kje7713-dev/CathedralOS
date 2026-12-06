@@ -75,6 +75,56 @@ export interface StoryBlueprint {
   normalizationDiagnostics?: string[];
 }
 
+export interface CreativeSourceSegment {
+  id: string;
+  ordinal: number;
+  startOffset: number;
+  endOffset: number;
+  text: string;
+}
+
+/** Deterministically segment a saved creative artifact without dropping or
+ * reordering source text. This is the source accounting primitive used by
+ * bounded technical extraction; it never changes the authoritative artifact. */
+export function segmentCreativeOutline(
+  source: string,
+  maxCharacters = 24_000,
+): CreativeSourceSegment[] {
+  if (!source) return [];
+  if (!Number.isFinite(maxCharacters) || maxCharacters < 1_000) {
+    throw new Error("creative outline segment size must be at least 1,000 characters");
+  }
+  const segments: CreativeSourceSegment[] = [];
+  let startOffset = 0;
+  while (startOffset < source.length) {
+    let endOffset = Math.min(source.length, startOffset + Math.floor(maxCharacters));
+    if (endOffset < source.length) {
+      const boundaryCandidates = [
+        source.lastIndexOf("\n\n", endOffset),
+        source.lastIndexOf(". ", endOffset),
+        source.lastIndexOf(" ", endOffset),
+      ].filter((candidate) => candidate > startOffset + Math.floor(maxCharacters * 0.5));
+      const boundary = Math.max(...boundaryCandidates, startOffset);
+      if (boundary > startOffset) {
+        endOffset = source[boundary] === " " ? boundary + 1 : boundary + 2;
+        endOffset = Math.min(source.length, endOffset);
+      }
+    }
+    const text = source.slice(startOffset, endOffset);
+    if (!text) throw new Error("creative outline segmentation made no progress");
+    const ordinal = segments.length;
+    segments.push({
+      id: `creative-source-${ordinal + 1}-${startOffset}-${endOffset}`,
+      ordinal,
+      startOffset,
+      endOffset,
+      text,
+    });
+    startOffset = endOffset;
+  }
+  return segments;
+}
+
 export interface AuthoredCharacterCoverage {
   selected: string[];
   represented: string[];

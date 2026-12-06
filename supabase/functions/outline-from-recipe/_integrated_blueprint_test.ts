@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertStringIncludes, assertThrows } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { assertDistinctBlueprintNarrative, assessAuthoredCharacterCoverage, blueprintContextForSection, integratedBlueprintContinuationPrompt, integratedBlueprintExtractionPrompt, integratedBlueprintPrompt, packageBlueprint, parseStoryBlueprint, projectedBlueprintWords, BLUEPRINT_OUTPUT_CONTRACT, type StoryBlueprintSection } from "./_integrated_blueprint.ts";
+import { assertDistinctBlueprintNarrative, assessAuthoredCharacterCoverage, blueprintContextForSection, integratedBlueprintContinuationPrompt, integratedBlueprintExtractionPrompt, integratedBlueprintPrompt, packageBlueprint, parseStoryBlueprint, projectedBlueprintWords, segmentCreativeOutline, BLUEPRINT_OUTPUT_CONTRACT, type StoryBlueprintSection } from "./_integrated_blueprint.ts";
 
 function fixture(): any {
   return {
@@ -58,6 +58,16 @@ Deno.test("creative continuation carries the saved artifact and forbids rewritin
   assertStringIncludes(prompt.system, "do not repeat, rewrite");
   assertStringIncludes(prompt.user, "existingCreativeOutline");
   assertStringIncludes(prompt.user, "Mara opens the archive");
+});
+
+Deno.test("creative source segmentation preserves every byte, order, and stable span identity", () => {
+  const source = Array.from({ length: 500 }, (_, index) => `Heading ${index}\nA development with consequence ${index}.\n\n`).join("");
+  const segments = segmentCreativeOutline(source, 1_000);
+  assertEquals(segments.map((segment) => segment.text).join(""), source);
+  assertEquals(segments.map((segment) => segment.ordinal), segments.map((_, index) => index));
+  assertEquals(segments[0].startOffset, 0);
+  assertEquals(segments.at(-1)!.endOffset, source.length);
+  assertEquals(segmentCreativeOutline(source, 1_000).map((segment) => segment.id), segments.map((segment) => segment.id));
 });
 
 Deno.test("integrated extraction schema uses only the provider strict subset", () => {
