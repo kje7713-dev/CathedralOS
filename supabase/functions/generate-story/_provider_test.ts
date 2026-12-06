@@ -558,6 +558,27 @@ Deno.test("OpenAIProvider: serialized Responses request never sends a cache key 
   }
 });
 
+Deno.test("OpenAIProvider: serialized cache-key boundary is enforced for both supported endpoints", async () => {
+  for (const responseFormat of [undefined, { type: "json_schema", json_schema: { name: "fixture", strict: true, schema: { type: "object", additionalProperties: false, required: [], properties: {} } } }]) {
+    for (const key of ["x".repeat(63), "x".repeat(64), "x".repeat(65), "x".repeat(158), "κ".repeat(80)]) {
+      installFetchStub(responsesApiResponse("ok"));
+      try {
+        const provider = new OpenAIProvider("test-key", "gpt-6-luna", PROVIDER_TIMEOUT_MS);
+        await provider.complete([{ role: "user", content: "outline" }], 100, "gpt-6-luna", {
+          cacheMode: "implicit", promptCacheKey: key, responseFormat,
+        });
+        assertExists(lastRequest);
+        const transmitted = lastRequest.body.prompt_cache_key as string;
+        assertEquals(transmitted.length <= 64, true);
+        if (key.length <= 64) assertEquals(transmitted, key);
+        else assertEquals(/^[0-9a-f]{64}$/.test(transmitted), true);
+      } finally {
+        uninstallFetchStub();
+      }
+    }
+  }
+});
+
 Deno.test("extractOpenAIErrorDetails: preserves parameter, request ID and endpoint", () => {
   const details = extractOpenAIErrorDetails(
     400,
