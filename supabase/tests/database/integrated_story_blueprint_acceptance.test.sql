@@ -67,7 +67,7 @@ select throws_ok($sql$insert into public.outline_sections(id, outline_id, positi
   values ('00000000-0000-4000-8000-000000008911', '00000000-0000-4000-8000-000000008902', 99, 'Invalid integrated section', 'invalid-null-arc')$sql$,
   'Integrated outline section must reference a beat on the outline Story Arc', 'database guard rejects a null integrated Story Arc beat');
 insert into public.outlines(id, user_id, local_project_id, lineage_id, name)
-values ('00000000-0000-4000-8000-000000008912', '00000000-0000-4000-8000-000000008901', 'INTEGRATED-PROJECT-8901', '00000000-0000-4000-8000-000000008903', 'Legacy fixture');
+values ('00000000-0000-4000-8000-000000008912', '00000000-0000-4000-8000-000000008901', 'INTEGRATED-PROJECT-8901', '00000000-0000-4000-8000-000000008914', 'Legacy fixture');
 insert into public.outline_sections(id, outline_id, position, title)
 values ('00000000-0000-4000-8000-000000008913', '00000000-0000-4000-8000-000000008912', 0, 'Legacy section');
 select throws_ok($sql$update public.outlines set planning_path = 'integrated_blueprint_v1' where id = '00000000-0000-4000-8000-000000008912'$sql$,
