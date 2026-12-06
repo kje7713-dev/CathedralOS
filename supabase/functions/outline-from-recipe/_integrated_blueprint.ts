@@ -626,6 +626,7 @@ export function mergeBoundedExtractionParts(
   const orderedParts = [...sectionParts].sort((a, b) => a.segment.ordinal - b.segment.ordinal);
   const sections: Record<string, unknown>[] = [];
   const sectionIDs = new Set<string>();
+  const sectionIDCandidates = new Map<string, string[]>();
   const characterNames = new Map<string, string>();
   const usedCharacterIDs = new Set<string>(characters.flatMap((character) =>
     typeof character.id === "string" ? [character.id] : []));
@@ -678,6 +679,7 @@ export function mergeBoundedExtractionParts(
       while (sectionIDs.has(id)) id = `${id}-next`;
       sectionIDs.add(id);
       sectionIDMap.set(requestedID, id);
+      sectionIDCandidates.set(requestedID, [...(sectionIDCandidates.get(requestedID) ?? []), id]);
       const normalizedSection: Record<string, unknown> = { ...section, id };
       if (Array.isArray(normalizedSection.participatingCharacterIDs)) {
         normalizedSection.participatingCharacterIDs = (normalizedSection.participatingCharacterIDs as unknown[])
@@ -712,8 +714,25 @@ export function mergeBoundedExtractionParts(
     }
   }
   const arrayFrom = (value: unknown): Record<string, unknown>[] => Array.isArray(value) ? value as Record<string, unknown>[] : [];
+  const remapCanonicalSectionID = (value: unknown): unknown => {
+    if (typeof value !== "string") return value;
+    const candidates = sectionIDCandidates.get(value);
+    return candidates?.length === 1 ? candidates[0] : value;
+  };
+  const remapGlobalKnowledge = (value: unknown): unknown => {
+    if (!Array.isArray(value)) return value;
+    return (value as Record<string, unknown>[]).map((record) => ({
+      ...record,
+      sectionID: remapCanonicalSectionID(record.sectionID),
+    }));
+  };
+  const globalKnowledge: Record<string, unknown> = {
+    characterKnowledge: remapGlobalKnowledge(knowledge.characterKnowledge),
+    relationshipDevelopments: remapGlobalKnowledge(knowledge.relationshipDevelopments),
+    revelationTiming: remapGlobalKnowledge(knowledge.revelationTiming),
+  };
   const partKnowledge = orderedParts.map((part) => part.value.knowledge).filter((value) => value && typeof value === "object") as Record<string, unknown>[];
-  const knowledgeArrays = (key: string): unknown[] => [knowledge[key], ...partKnowledge.map((item) => item[key])].flatMap((value) => Array.isArray(value) ? value : []);
+  const knowledgeArrays = (key: string): unknown[] => [globalKnowledge[key], ...partKnowledge.map((item) => item[key])].flatMap((value) => Array.isArray(value) ? value : []);
   const worldArrays = (key: string): string[] => [world[key], ...orderedParts.map((part) => (part.value.world as Record<string, unknown> | undefined)?.[key])].flatMap((value) => Array.isArray(value) ? value.map(String) : []);
   const outcomeArrays = (key: string): string[] => [outcomes[key], ...orderedParts.map((part) => (part.value.outcomes as Record<string, unknown> | undefined)?.[key])].flatMap((value) => Array.isArray(value) ? value.map(String) : []);
   return {

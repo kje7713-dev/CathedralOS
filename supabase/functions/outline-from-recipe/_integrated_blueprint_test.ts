@@ -196,6 +196,20 @@ Deno.test("bounded extraction merge never fabricates an outcome", () => {
   assertEquals(JSON.stringify(result).includes("Extracted climax"), false);
 });
 
+Deno.test("bounded extraction remaps global section references through canonical order", () => {
+  const result = mergeBoundedExtractionParts({
+    knowledge: {
+      characterKnowledge: [],
+      relationshipDevelopments: [],
+      revelationTiming: [{ revelation: "the gate opens", sectionID: "local-1" }],
+    },
+  }, [{
+    segment: { id: "source-a", ordinal: 0, startOffset: 0, endOffset: 10, text: "source" },
+    value: { sections: [{ id: "local-1", title: "First" }] },
+  }]);
+  assertEquals((result.knowledge as any).revelationTiming[0].sectionID, "local-1");
+});
+
 Deno.test("integrated extraction schema uses only the provider strict subset", () => {
   const unsupported = new Set(["minLength", "maxLength", "pattern", "minimum", "maximum", "minItems", "maxItems", "uniqueItems", "format"]);
   const visit = (value: unknown): void => {
