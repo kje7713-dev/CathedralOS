@@ -6387,15 +6387,23 @@ Deno.test("integrated worker completes one fixture-backed creative lifecycle wit
   const actions: string[] = [];
   const billable = async (request: any) => {
     actions.push(request.action);
-    assertEquals(request.action, "integrated-blueprint-creative");
-    await request.beforeSettlement?.(rawResponse, { content: rawResponse, finishReason: "stop" }, { attemptKey: "integrated-fixture-attempt" });
+    if (request.action === "integrated-blueprint-creative") {
+      assertEquals(request.providerOptions?.responseFormat, undefined);
+      await request.beforeSettlement?.(rawResponse, { content: rawResponse, finishReason: "stop" }, { attemptKey: "integrated-fixture-creative" });
+    } else {
+      assertEquals(request.action, "integrated-blueprint-extraction");
+      assertEquals(request.providerOptions?.responseFormat?.type, "json_schema");
+    }
     return { featureResult: rawResponse, charged: true, actualCharge: 1, remainingCredits: 99 } as any;
   };
   await runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", {
     db, model: { provider_model: "fixture-model" }, provider: {}, creditStore: {}, billableLLM: billable as any,
   });
+  if (db.row.status === "pending") await runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", {
+    db, model: { provider_model: "fixture-model" }, provider: {}, creditStore: {}, billableLLM: billable as any,
+  });
   assertEquals(db.row.status, "completed", db.row.error ?? "no error");
-  assertEquals(actions, ["integrated-blueprint-creative"]);
+  assertEquals(actions, ["integrated-blueprint-creative", "integrated-blueprint-extraction"]);
   assertEquals(db.row.story_blueprint_raw_response, rawResponse);
   assertEquals(db.row.story_blueprint.identity.premise, "A route closes");
   assertEquals(db.row.suggestions.map((item: any) => item.blueprintSectionID), ["integrated-s1", "integrated-s2"]);
@@ -6439,7 +6447,8 @@ Deno.test("integrated worker interruption matrix replays durable identities with
       creditStore: {},
       billableLLM: async (request: any) => {
         actions.push(request.action);
-        if (request.action !== "integrated-blueprint-creative") throw new Error(`unexpected provider action: ${request.action}`);
+        if (!["integrated-blueprint-creative", "integrated-blueprint-extraction"].includes(request.action)) throw new Error(`unexpected provider action: ${request.action}`);
+        if (request.action === "integrated-blueprint-creative") await request.beforeSettlement?.(response, { content: response, finishReason: "stop" }, { attemptKey: "integrated-fixture-creative" });
         return { featureResult: response, charged: true, actualCharge: 1, remainingCredits: 99 } as any;
       },
     });
@@ -6448,8 +6457,9 @@ Deno.test("integrated worker interruption matrix replays durable identities with
   const completed = new ExecutableRunDb(checkpointedWorkerRow(body));
   const normalActions: string[] = [];
   await run(completed, normalActions);
+  if (completed.row.status === "pending") await run(completed, normalActions);
   assertEquals(completed.row.status, "completed");
-  assertEquals(normalActions, ["integrated-blueprint-creative"]);
+  assertEquals(normalActions, ["integrated-blueprint-creative", "integrated-blueprint-extraction"]);
   const persistedSections = structuredClone(completed.row.suggestions);
 
   const cases = [
@@ -6481,17 +6491,20 @@ Deno.test("integrated worker interruption matrix replays durable identities with
       await run(db, actions);
       assertEquals(actions, [], testCase.name);
       db.claims = 0;
+      db.singleClaimOnly = false;
       await run(db, actions);
-      assertEquals(actions, ["integrated-blueprint-creative"], testCase.name);
+      if (db.row.status === "pending") await run(db, actions);
+      assertEquals(actions, ["integrated-blueprint-creative", "integrated-blueprint-extraction"], testCase.name);
     } else {
       await run(db, actions, testCase.name === "during blueprint parsing" ? row.story_blueprint_raw_response : rawResponse);
     }
     if (testCase.name === "during blueprint parsing") {
       assertEquals(db.row.status, "failed", testCase.name);
-      assertEquals(actions, [], testCase.name);
+      assertEquals(actions, ["integrated-blueprint-extraction"], testCase.name);
     } else if (testCase.name !== "before provider dispatch") {
       assertEquals(db.row.status, "completed", testCase.name);
-      assertEquals(actions, [], testCase.name);
+      const extractionExpected = ["immediately after provider response", "after raw response checkpoint", "before billing settlement", "after billing settlement"].includes(testCase.name);
+      assertEquals(actions, extractionExpected ? ["integrated-blueprint-extraction"] : [], testCase.name);
       assertEquals(db.row.story_blueprint.identity.premise, "A route closes", testCase.name);
       assertEquals(db.row.suggestions.map((item: any) => item.blueprintSectionID), ["integrated-s1", "integrated-s2"], testCase.name);
     }

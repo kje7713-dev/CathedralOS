@@ -49,6 +49,7 @@ import {
   INTEGRATED_BLUEPRINT_PATH,
   BLUEPRINT_OUTPUT_CONTRACT,
   integratedBlueprintPrompt,
+  integratedBlueprintExtractionPrompt,
   packageBlueprint,
   parseStoryBlueprint,
   assertDistinctBlueprintNarrative,
@@ -6330,6 +6331,7 @@ export async function runSuggestionJob(
         }
         : undefined;
       let result: any;
+      const providerStartedAt = Date.now();
       try {
         result = await billableLLM({
         userID: userId,
@@ -6412,6 +6414,24 @@ export async function runSuggestionJob(
         clearInterval(leaseHeartbeat);
       }
       await persistBilling();
+      const providerResult = result.providerResult ?? {};
+      diagnostics = {
+        ...diagnostics,
+        providerStageMetrics: [
+          ...((diagnostics.providerStageMetrics as unknown[] | undefined) ?? []),
+          {
+            action,
+            model: model.provider_model,
+            inputTokens: providerResult.inputTokens ?? null,
+            outputTokens: providerResult.outputTokens ?? null,
+            cachedInputTokens: providerResult.cachedInputTokens ?? null,
+            providerCogsCents: result.providerCogsCents ?? null,
+            customerChargeCredits: result.actualCharge ?? 0,
+            elapsedMs: Date.now() - providerStartedAt,
+          },
+        ],
+      };
+      await updateRun({ diagnostics });
       return {
         content: result.featureResult,
         creditCostCharged: result.charged ? result.actualCharge : 0,
@@ -6510,10 +6530,11 @@ export async function runSuggestionJob(
       });
     };
 
-    // Experimental integrated path: one paid creative response becomes the
-    // authoritative blueprint, is checkpointed, and is then deterministically
-    // packaged into the existing section contract. No legacy enrichment,
-    // causal-architecture, allocation, repair, or expansion call is allowed.
+    // Integrated path: first persist one paid human-readable creative response
+    // as the authoritative narrative artifact, then extract it into the
+    // technical blueprint and deterministically package that result. No
+    // legacy enrichment, causal-architecture, allocation, repair, or
+    // expansion call is allowed.
     if (body.planningPath === INTEGRATED_BLUEPRINT_PATH) {
       const integratedTarget = requestedStoryMaterialFormat(body) === "novel"
         ? NOVEL_PREFERRED_MIN_WORDS
@@ -6539,18 +6560,42 @@ export async function runSuggestionJob(
         const rawContent = typeof claimedRun.story_blueprint_raw_response === "string"
           ? claimedRun.story_blueprint_raw_response
           : null;
-        if (rawContent) {
-          resolvedBlueprint = parseStoryBlueprint(parseOutlineJSON(rawContent));
-        } else {
+        let creativeContent = rawContent;
+        if (!creativeContent) {
           const raw = await billableCall(
             integrated.system,
             integrated.user,
             OUTLINE_OUTPUT_TOKEN_BUDGET,
-            { type: "json_schema", json_schema: { name: "story_blueprint", strict: true, schema: BLUEPRINT_OUTPUT_CONTRACT } },
+            undefined,
             "integrated-blueprint-creative",
           );
-          resolvedBlueprint = parseStoryBlueprint(parseOutlineJSON(raw.content, raw.finishReason));
+          creativeContent = raw.content;
+          // Keep the one-provider-dispatch-per-worker-slice invariant. The
+          // raw creative artifact is already durable from beforeSettlement;
+          // extraction resumes from that checkpoint without another creative
+          // call.
+          planningState = { ...planningState, phase: "creative_checkpointed", nextAction: "integrated-blueprint-extraction" };
+          diagnostics = { ...diagnostics, stage: "integrated_creative_raw_checkpointed" };
+          await updateRun({ planning_state: planningState, diagnostics });
+          throw new SuggestionWorkerYield();
         }
+        if (!creativeContent.trim()) throw new Error("integrated creative outline was empty");
+        const extraction = integratedBlueprintExtractionPrompt({
+          creativeOutline: creativeContent,
+          recipe: body.recipe,
+          arc: body.arcTemplate,
+          requestedFormat: requestedStoryMaterialFormat(body),
+          targetWords: integratedTarget,
+        });
+        const extracted = await billableCall(
+          extraction.system,
+          extraction.user,
+          OUTLINE_OUTPUT_TOKEN_BUDGET,
+          { type: "json_schema", json_schema: { name: "story_blueprint", strict: true, schema: BLUEPRINT_OUTPUT_CONTRACT } },
+          "integrated-blueprint-extraction",
+          (content, finishReason) => parseStoryBlueprint(parseOutlineJSON(content, finishReason)),
+        );
+        resolvedBlueprint = parseStoryBlueprint(parseOutlineJSON(extracted.content, extracted.finishReason));
       }
       // This is the paid-stage checkpoint. If packaging or completion fails,
       // recovery can reuse this exact blueprint without another provider call.

@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertStringIncludes, assertThrows } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { assertDistinctBlueprintNarrative, assessAuthoredCharacterCoverage, blueprintContextForSection, integratedBlueprintPrompt, packageBlueprint, parseStoryBlueprint, projectedBlueprintWords, type StoryBlueprintSection } from "./_integrated_blueprint.ts";
+import { assertDistinctBlueprintNarrative, assessAuthoredCharacterCoverage, blueprintContextForSection, integratedBlueprintExtractionPrompt, integratedBlueprintPrompt, packageBlueprint, parseStoryBlueprint, projectedBlueprintWords, BLUEPRINT_OUTPUT_CONTRACT, type StoryBlueprintSection } from "./_integrated_blueprint.ts";
 
 function fixture() {
   return {
@@ -21,12 +21,29 @@ function fixture() {
 
 Deno.test("integrated prompt carries canonical recipe and arc in one creative call", () => {
   const prompt = integratedBlueprintPrompt({ recipe: { selectedCharacters: ["Mara"] }, arc: { name: "Three Turns", beats: [{ id: "setup" }] }, requestedFormat: "novel", targetWords: 120000, existingSections: [] });
-  assertStringIncludes(prompt.system, "only creative planning call");
+  assertStringIncludes(prompt.system, "human-readable story outline");
+  assertStringIncludes(prompt.system, "one creative pass");
   assertStringIncludes(prompt.system, "creative risks");
   assertStringIncludes(prompt.system, "120,000");
   assertStringIncludes(prompt.user, "selectedCharacters");
   assertStringIncludes(prompt.user, "targetFinishedProseWords");
-  assertStringIncludes(prompt.user, "cathedralos.story_blueprint");
+  assertEquals(prompt.user.includes("outputContract"), false);
+  assertEquals(prompt.system.includes("JSON Schema"), false);
+});
+
+Deno.test("technical extraction carries the narrative artifact into the corrected strict schema", () => {
+  const prompt = integratedBlueprintExtractionPrompt({
+    creativeOutline: "Mara breaks the seal, betrays Ivo, and burns the city map.",
+    recipe: { selectedCharacters: ["Mara", "Ivo"] },
+    arc: { name: "Three Turns", beats: [{ id: "setup" }] },
+    requestedFormat: "novel",
+    targetWords: 120000,
+  });
+  assertStringIncludes(prompt.system, "without changing the story");
+  assertStringIncludes(prompt.user, "sourceCreativeOutline");
+  const relationshipSchema = (BLUEPRINT_OUTPUT_CONTRACT.properties.knowledge.properties.relationshipDevelopments as any).items;
+  assert(relationshipSchema.required.includes("sectionID"));
+  assertEquals(prompt.system.includes("creative pass"), false);
 });
 
 Deno.test("packaging preserves event identity and order without creative repair", () => {
