@@ -1097,8 +1097,16 @@ export function estimateOutlinePlanningCost(
     const creativeOutput = Math.min(creative.outputLimit, OUTLINE_OUTPUT_TOKEN_BUDGET);
     const extractionInput = inputTokens + creativeOutput;
     const extractionOutput = Math.min(extraction.outputLimit, OUTLINE_OUTPUT_TOKEN_BUDGET);
-    const lowerBoundCredits = stage(creative.billingModel, inputTokens, 0) + stage(extraction.billingModel, extractionInput, 0);
-    const upperBoundCredits = stage(creative.billingModel, inputTokens, creativeOutput) + stage(extraction.billingModel, extractionInput, extractionOutput);
+    // Before the artifact exists this is an estimate, not a promise. Use the
+    // measured prompt scale to reserve a conservative bounded-extraction
+    // plan: creative + global context (when oversized) + source batches.
+    const estimatedCreativeCharacters = creativeOutput * 4;
+    const expectedExtractionBatches = estimatedCreativeCharacters > 48_000
+      ? Math.max(1, Math.ceil(estimatedCreativeCharacters / 24_000))
+      : 1;
+    const extractionStages = expectedExtractionBatches > 1 ? expectedExtractionBatches + 1 : 1;
+    const lowerBoundCredits = stage(creative.billingModel, inputTokens, 0) + stage(extraction.billingModel, extractionInput, 0) * extractionStages;
+    const upperBoundCredits = stage(creative.billingModel, inputTokens, creativeOutput) + stage(extraction.billingModel, extractionInput, extractionOutput) * extractionStages;
     const available = availableCredits(entitlement);
     return {
       estimatedCredits: upperBoundCredits,
@@ -1108,7 +1116,7 @@ export function estimateOutlinePlanningCost(
       projectedBalance: available - upperBoundCredits,
       allowed: available >= upperBoundCredits,
       model: `${creative.model.id}+${extraction.model.id}`,
-      expectedStages: 2,
+      expectedStages: 1 + extractionStages,
     };
   }
   const expansionCalls = Math.max(1, Math.ceil(beatCount / 4) * MAX_EXPANSION_ROUNDS);
