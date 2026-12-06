@@ -145,6 +145,8 @@ export interface BillableLLMRequest<T> {
 export interface BillableLLMResult<T> {
   featureResult: T;
   providerResult: BillableProviderResult;
+  /** Stable provider-attempt identity for durable feature checkpoints. */
+  attemptKey: string;
   /** Credits charged. For outline-suggestion, provider-complete feature
    * validation failures are billed because provider usage incurred COGS;
    * generate/coherence retain their established failure semantics. */
@@ -832,6 +834,7 @@ export async function runBillableLLM<T>(
     return {
       featureResult,
       providerResult,
+      attemptKey,
       actualCharge,
       // Idempotent replay: no new charge, no new usage row.
       charged: false,
@@ -851,6 +854,7 @@ export async function runBillableLLM<T>(
   return {
     featureResult,
     providerResult,
+    attemptKey,
     actualCharge: req.purpose === "outline-suggestion" ? (row.settled_charge_credits ?? actualCharge) : actualCharge,
     charged: true,
     usageEventInserted: true,

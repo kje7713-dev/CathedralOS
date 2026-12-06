@@ -57,8 +57,10 @@ import {
   integratedBlueprintBoundedExtractionPrompt,
   mergeBoundedExtractionParts,
   segmentCreativeOutline,
+  validateBoundedExtractionCheckpoint,
   appendCreativeContinuation,
   type BoundedExtractionCheckpoint,
+  type CreativeArtifactCheckpoint,
   integratedBlueprintContinuationPrompt,
   packageBlueprint,
   parseStoryBlueprint,
@@ -1094,15 +1096,15 @@ export function estimateOutlinePlanningCost(
   if (request.planningPath === INTEGRATED_BLUEPRINT_PATH) {
     const creative = integratedStageExecutionConfig(model);
     const extraction = integratedStageExecutionConfig(extractionModel ?? model);
-    const creativeOutput = Math.min(creative.outputLimit, OUTLINE_OUTPUT_TOKEN_BUDGET);
+    const creativeOutput = creative.outputLimit;
     const extractionInput = inputTokens + creativeOutput;
-    const extractionOutput = Math.min(extraction.outputLimit, OUTLINE_OUTPUT_TOKEN_BUDGET);
+    const extractionOutput = extraction.outputLimit;
     // Before the artifact exists this is an estimate, not a promise. Use the
     // measured prompt scale to reserve a conservative bounded-extraction
     // plan: creative + global context (when oversized) + source batches.
     const estimatedCreativeCharacters = creativeOutput * 4;
     const expectedExtractionBatches = estimatedCreativeCharacters > 48_000
-      ? Math.max(1, Math.ceil(estimatedCreativeCharacters / 24_000))
+      ? Math.max(1, Math.ceil(estimatedCreativeCharacters / 12_000))
       : 1;
     const extractionStages = expectedExtractionBatches > 1 ? expectedExtractionBatches + 1 : 1;
     const lowerBoundCredits = stage(creative.billingModel, inputTokens, 0) + stage(extraction.billingModel, extractionInput, 0) * extractionStages;
@@ -1573,6 +1575,7 @@ interface SuggestionLLMResult {
   creditCostCharged: number;
   remainingCredits: number;
   finishReason?: string;
+  attemptKey?: string;
   recordProviderAttemptMetadata?: (metadata: Record<string, unknown>) => Promise<void>;
 }
 
@@ -6496,6 +6499,12 @@ export async function runSuggestionJob(
                 ...planningState,
                 phase: complete ? "creative_response_received" : "creative_response_incomplete",
                 nextAction: complete ? "integrated-blueprint-extraction" : "integrated-creative-continuation",
+                creativeArtifact: {
+                  state: complete ? "complete" : "incomplete",
+                  artifactHash: await sha256Hex(persistedContent),
+                  continuationOrdinal: Number((planningState.creativeArtifact as CreativeArtifactCheckpoint | undefined)?.continuationOrdinal ?? 0),
+                  providerAttemptKey: context.attemptKey,
+                } satisfies CreativeArtifactCheckpoint,
               };
               await updateRun({ story_blueprint_raw_response: persistedContent, planning_state: planningState, diagnostics: checkpointDiagnostics });
               return;
@@ -6616,6 +6625,7 @@ export async function runSuggestionJob(
         creditCostCharged: result.charged ? result.actualCharge : 0,
         remainingCredits: result.remainingCredits,
         finishReason: result.providerResult?.finishReason,
+        attemptKey: result.attemptKey,
         recordProviderAttemptMetadata: result.recordProviderAttemptMetadata,
       };
     };
@@ -6757,7 +6767,26 @@ export async function runSuggestionJob(
           : null;
         let creativeContent = rawContent;
         const creativeAttemptCount = Number(planningState.creativeAttemptCount ?? 0);
-        const creativeNeedsContinuation = planningState.phase === "creative_response_incomplete" &&
+        const persistedArtifact = planningState.creativeArtifact as CreativeArtifactCheckpoint | undefined;
+        // The artifact checkpoint, not text presence or the transient worker
+        // phase, is authoritative. Older rows with only raw text are treated
+        // as unfinished and must pass through continuation recovery before
+        // technical extraction.
+        const artifactState: CreativeArtifactCheckpoint = persistedArtifact ?? {
+          state: creativeContent?.trim() ? "incomplete" : "none",
+          artifactHash: null,
+          continuationOrdinal: 0,
+          providerAttemptKey: null,
+        };
+        if (artifactState.state === "complete") {
+          const hashMatches = Boolean(creativeContent?.trim()) &&
+            Boolean(artifactState.artifactHash) &&
+            await sha256Hex(creativeContent!) === artifactState.artifactHash;
+          if (!hashMatches) {
+            throw new Error("creative artifact completion checkpoint is invalid; refusing technical extraction");
+          }
+        }
+        const creativeNeedsContinuation = artifactState.state === "incomplete" &&
           Boolean(creativeContent?.trim());
         if (creativeNeedsContinuation) {
           if (creativeAttemptCount >= MAX_INTEGRATED_CREATIVE_ATTEMPTS) {
@@ -6775,6 +6804,7 @@ export async function runSuggestionJob(
             phase: "creative_in_progress",
             nextAction: "integrated-creative-continuation",
             creativeAttemptCount: creativeAttemptCount + 1,
+            creativeArtifact: { ...artifactState, state: "incomplete", continuationOrdinal: artifactState.continuationOrdinal + 1 },
           };
           diagnostics = {
             ...diagnostics,
@@ -6800,9 +6830,31 @@ export async function runSuggestionJob(
           creativeCheckpointPrefix = null;
           creativeContent = appendCreativeContinuation(creativeContent, continuationResult.content);
           if (!isCompleteProviderResponse(continuationResult.finishReason)) {
+            planningState = {
+              ...planningState,
+              phase: "creative_response_incomplete",
+              nextAction: "integrated-creative-continuation",
+              creativeArtifact: {
+                ...artifactState,
+                state: "incomplete",
+                artifactHash: await sha256Hex(creativeContent),
+                providerAttemptKey: continuationResult.attemptKey ?? null,
+              },
+            };
+            await updateRun({ planning_state: planningState });
             throw new SuggestionWorkerYield();
           }
-          planningState = { ...planningState, phase: "creative_response_received", nextAction: "integrated-blueprint-extraction" };
+          planningState = {
+            ...planningState,
+            phase: "creative_response_received",
+            nextAction: "integrated-blueprint-extraction",
+            creativeArtifact: {
+              ...artifactState,
+              state: "complete",
+              artifactHash: await sha256Hex(creativeContent),
+              providerAttemptKey: continuationResult.attemptKey ?? null,
+            },
+          };
           diagnostics = { ...diagnostics, stage: "integrated_creative_response_received" };
           await updateRun({ story_blueprint_raw_response: creativeContent, planning_state: planningState, diagnostics });
           throw new SuggestionWorkerYield();
@@ -6858,8 +6910,19 @@ export async function runSuggestionJob(
         if (creativeContent.length > boundedExtractionLimit) {
           const sourceHash = await sha256Hex(creativeContent);
           let bounded = planningState.boundedExtraction as BoundedExtractionCheckpoint | undefined;
+          if (bounded && !(await validateBoundedExtractionCheckpoint(bounded, creativeContent))) {
+            // Rebuild only technical extraction. The authoritative creative
+            // artifact and its completion checkpoint are never discarded.
+            bounded = undefined;
+            planningState = { ...planningState, boundedExtraction: undefined, phase: "extraction_pending", nextAction: "integrated-blueprint-extraction-global" };
+            await updateRun({ planning_state: planningState, diagnostics: { ...diagnostics, stage: "integrated_extraction_checkpoint_invalid_rebuilt" } });
+          }
           if (!bounded || bounded.sourceHash !== sourceHash) {
-            const sourceSegments = segmentCreativeOutline(creativeContent, 24_000).map((segment) => ({ ...segment, sourceHash }));
+            const sourceSegments = await Promise.all(segmentCreativeOutline(creativeContent, 12_000).map(async (segment) => ({
+              ...segment,
+              sourceHash,
+              segmentHash: await sha256Hex(segment.text),
+            })));
             bounded = {
               sourceHash,
               schemaVersion: "integrated-bounded-extraction-v1",
@@ -7681,7 +7744,18 @@ export async function runSuggestionJob(
     const retryLimit = planningState.phase === "creative_response_invalid"
       ? MAX_INTEGRATED_CREATIVE_ATTEMPTS
       : MAX_INTEGRATED_EXTRACTION_ATTEMPTS;
-    if (integratedRetryStage && retryCount < retryLimit) {
+    // Classify provider failures before scheduling another worker. Permanent
+    // request/model/auth/billing failures must never enter the recovery queue.
+    const retryProviderErrorCode = err && typeof err === "object" && "errorCode" in err
+      ? String((err as { errorCode?: unknown }).errorCode)
+      : null;
+    const retryUpstream = err instanceof ProviderError ? err.upstream : undefined;
+    const retryUpstreamCode = retryUpstream?.code?.toLowerCase();
+    const retryPermanentProviderFailure = isProviderBillingUnavailable(err) ||
+      ["invalid_request", "provider_request_invalid", "provider_authentication_failed", "provider_insufficient_quota", "model_unavailable"].includes(retryProviderErrorCode ?? "") ||
+      ["unsupported_parameter", "unsupported_value", "model_not_found", "model_not_found_error"].includes(retryUpstreamCode ?? "") ||
+      (err instanceof ProviderError && !err.retryable);
+    if (integratedRetryStage && retryCount < retryLimit && !retryPermanentProviderFailure) {
       diagnostics = {
         ...diagnostics,
         stage: planningState.phase === "creative_response_invalid"

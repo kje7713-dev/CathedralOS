@@ -333,12 +333,12 @@ function isTokenLimitIncompleteReason(reason: string): boolean {
       (normalized.includes("max") || normalized.includes("limit")));
 }
 
-/** Normalize only authoritative successful provider completion states. The
- * Responses API completed shape has no finish reason at this boundary, so an
- * absent reason remains accepted only for that documented response shape;
- * every explicit unknown/non-final state fails closed. */
+/** Normalize only authoritative successful provider completion states.
+ * Missing completion metadata is malformed/ambiguous and fails closed. The
+ * Responses parser converts its documented `status: completed` shape to the
+ * explicit `completed` marker before this predicate is called. */
 export function isCompleteProviderResponse(finishReason?: string): boolean {
-  if (!finishReason) return true;
+  if (!finishReason) return false;
   const normalized = finishReason.trim().toLowerCase();
   if (["completed", "complete", "stop"].includes(normalized)) return true;
   if (isTokenLimitIncompleteReason(normalized)) return false;
@@ -348,6 +348,10 @@ export function isCompleteProviderResponse(finishReason?: string): boolean {
 export function extractResponsesFinishReason(
   json: Record<string, unknown>,
 ): string | undefined {
+  const status = typeof json?.status === "string"
+    ? json.status.trim().toLowerCase()
+    : undefined;
+  if (status === "completed") return "completed";
   if (json?.status === "incomplete") {
     const incomplete = json.incomplete_details as
       | Record<string, unknown>
@@ -361,8 +365,8 @@ export function extractResponsesFinishReason(
     }
   }
 
-  return typeof json?.status === "string" && json.status.length > 0
-    ? json.status
+  return status && status.length > 0
+    ? status
     : undefined;
 }
 

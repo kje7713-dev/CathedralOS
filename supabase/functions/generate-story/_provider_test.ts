@@ -17,12 +17,13 @@ import {
   OpenAIProvider,
   PROVIDER_TIMEOUT_MS,
   isCompleteProviderResponse,
+  extractResponsesFinishReason,
   reasoningEffortForModel,
   supportsCustomTemperature,
 } from "./_provider.ts";
 
 Deno.test("isCompleteProviderResponse: token-limited and interrupted responses are not complete artifacts", () => {
-  assertEquals(isCompleteProviderResponse(undefined), true);
+  assertEquals(isCompleteProviderResponse(undefined), false);
   assertEquals(isCompleteProviderResponse("stop"), true);
   assertEquals(isCompleteProviderResponse("completed"), true);
   for (const status of ["failed", "queued", "in_progress", "cancelled", "canceled", "content_filter", "unknown_status"]) {
@@ -31,6 +32,17 @@ Deno.test("isCompleteProviderResponse: token-limited and interrupted responses a
   assertEquals(isCompleteProviderResponse("length"), false);
   assertEquals(isCompleteProviderResponse("max_output_tokens"), false);
   assertEquals(isCompleteProviderResponse("incomplete"), false);
+});
+
+Deno.test("Responses completion classification is explicit and fails closed", () => {
+  assertEquals(extractResponsesFinishReason({ status: "completed" }), "completed");
+  assertEquals(extractResponsesFinishReason({ status: "queued" }), "queued");
+  assertEquals(extractResponsesFinishReason({ status: "in_progress" }), "in_progress");
+  assertEquals(extractResponsesFinishReason({ status: "cancelled" }), "cancelled");
+  assertEquals(extractResponsesFinishReason({ status: "failed" }), "failed");
+  assertEquals(extractResponsesFinishReason({}), undefined);
+  assertEquals(isCompleteProviderResponse("queued"), false);
+  assertEquals(isCompleteProviderResponse("content_filter"), false);
 });
 
 // ---------------------------------------------------------------------------

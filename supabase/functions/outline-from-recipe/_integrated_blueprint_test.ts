@@ -151,6 +151,51 @@ Deno.test("bounded extraction merge remaps cross-batch character and section ref
   assertEquals((result.knowledge as any).revelationTiming[0].sectionID, "source-b-1-s1");
 });
 
+Deno.test("bounded extraction merge preserves batch-local identity and aggregates knowledge", () => {
+  const result = mergeBoundedExtractionParts(undefined, [
+    {
+      segment: { id: "source-a", ordinal: 0, startOffset: 0, endOffset: 10, text: "first" },
+      value: {
+        characters: [{ id: "shared", name: "Mara" }],
+        relationships: [{ fromCharacterID: "shared", toCharacterID: "ivo-a", nature: "trust", trajectory: "forms" }],
+        knowledge: { characterKnowledge: [{ characterID: "shared", knownFacts: ["the map moves"], withheldFacts: ["the cost"] }], relationshipDevelopments: [], revelationTiming: [] },
+      },
+    },
+    {
+      segment: { id: "source-b", ordinal: 1, startOffset: 10, endOffset: 20, text: "second" },
+      value: {
+        characters: [{ id: "shared", name: "Ivo" }],
+        relationships: [
+          { fromCharacterID: "shared", toCharacterID: "mara-a", nature: "trust", trajectory: "breaks" },
+          { fromCharacterID: "shared", toCharacterID: "mara-a", nature: "trust", trajectory: "returns" },
+        ],
+        knowledge: { characterKnowledge: [{ characterID: "shared", knownFacts: ["the cost"], withheldFacts: ["the origin"] }], relationshipDevelopments: [], revelationTiming: [] },
+      },
+    },
+    {
+      segment: { id: "source-c", ordinal: 2, startOffset: 20, endOffset: 30, text: "third" },
+      value: {
+        characters: [{ id: "other", name: "Mara" }],
+        knowledge: { characterKnowledge: [{ characterID: "other", knownFacts: ["the cost"], withheldFacts: ["the origin"] }], relationshipDevelopments: [], revelationTiming: [] },
+      },
+    },
+  ]);
+  assertEquals((result.characters as any[]).map((character) => character.id), ["shared", "source-b-shared"]);
+  const knowledge = (result.knowledge as any).characterKnowledge;
+  assertEquals(knowledge[0].knownFacts, ["the map moves", "the cost"]);
+  assertEquals(knowledge[0].withheldFacts, ["the cost", "the origin"]);
+  assertEquals((result.relationships as any[]).map((relationship) => relationship.trajectory), ["forms", "breaks", "returns"]);
+});
+
+Deno.test("bounded extraction merge never fabricates an outcome", () => {
+  const result = mergeBoundedExtractionParts(undefined, [{
+    segment: { id: "source-a", ordinal: 0, startOffset: 0, endOffset: 10, text: "source" },
+    value: { outcomes: { transformations: [], revelations: [], irreversibleConsequences: [], finalStates: [], unresolvedThreads: [] } },
+  }]);
+  assertEquals((result.outcomes as any).climax, "");
+  assertEquals(JSON.stringify(result).includes("Extracted climax"), false);
+});
+
 Deno.test("integrated extraction schema uses only the provider strict subset", () => {
   const unsupported = new Set(["minLength", "maxLength", "pattern", "minimum", "maximum", "minItems", "maxItems", "uniqueItems", "format"]);
   const visit = (value: unknown): void => {

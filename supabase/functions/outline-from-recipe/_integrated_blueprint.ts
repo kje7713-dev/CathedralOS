@@ -83,6 +83,13 @@ export interface CreativeSourceSegment {
   text: string;
 }
 
+export interface CreativeArtifactCheckpoint {
+  state: "none" | "incomplete" | "complete";
+  artifactHash: string | null;
+  continuationOrdinal: number;
+  providerAttemptKey: string | null;
+}
+
 /** Deterministically segment a saved creative artifact without dropping or
  * reordering source text. This is the source accounting primitive used by
  * bounded technical extraction; it never changes the authoritative artifact. */
@@ -127,6 +134,7 @@ export function segmentCreativeOutline(
 
 export interface BoundedExtractionSegmentInput extends CreativeSourceSegment {
   sourceHash: string;
+  segmentHash?: string;
 }
 
 export interface BoundedExtractionCheckpoint {
@@ -147,6 +155,39 @@ export interface BoundedExtractionCheckpoint {
     attemptKey?: string;
     attemptCount?: number;
   }>;
+}
+
+async function extractionHash(value: string): Promise<string> {
+  const bytes = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** Validate technical checkpoints against the immutable creative artifact. A
+ * completed flag is insufficient: damaged technical work is rebuilt while
+ * the creative artifact remains untouched. */
+export async function validateBoundedExtractionCheckpoint(
+  checkpoint: BoundedExtractionCheckpoint,
+  source: string,
+): Promise<boolean> {
+  if (!checkpoint.sourceHash || await extractionHash(source) !== checkpoint.sourceHash) return false;
+  const segments = [...checkpoint.segments].sort((a, b) => a.ordinal - b.ordinal);
+  if (!segments.length || segments[0].startOffset !== 0 || segments.at(-1)?.endOffset !== source.length) return false;
+  for (let index = 0; index < segments.length; index++) {
+    const segment = segments[index];
+    if (segment.ordinal !== index || segment.endOffset <= segment.startOffset ||
+      segment.text !== source.slice(segment.startOffset, segment.endOffset) ||
+      segment.sourceHash !== checkpoint.sourceHash) return false;
+    if (segment.segmentHash && await extractionHash(segment.text) !== segment.segmentHash) return false;
+  }
+  const batchIDs = new Set<string>();
+  for (const batch of checkpoint.batches) {
+    if (batchIDs.has(batch.id) || !batch.segmentIDs.length || batch.segmentIDs.some((id) => !segments.some((segment) => segment.id === id))) return false;
+    batchIDs.add(batch.id);
+    if (batch.status === "completed" && (!batch.output || !batch.outputHash || await extractionHash(JSON.stringify(batch.output)) !== batch.outputHash)) return false;
+  }
+  if (checkpoint.global && (!checkpoint.globalOutputHash || await extractionHash(JSON.stringify(checkpoint.global)) !== checkpoint.globalOutputHash)) return false;
+  return true;
 }
 
 /** Append a continuation at a natural boundary without imposing a new
@@ -579,6 +620,8 @@ export function mergeBoundedExtractionParts(
   const sections: Record<string, unknown>[] = [];
   const sectionIDs = new Set<string>();
   const characterNames = new Map<string, string>();
+  const usedCharacterIDs = new Set<string>(characters.flatMap((character) =>
+    typeof character.id === "string" ? [character.id] : []));
   for (const character of characters) {
     if (typeof character.name === "string" && typeof character.id === "string") characterNames.set(narrativeKey(character.name), character.id);
   }
@@ -590,9 +633,13 @@ export function mergeBoundedExtractionParts(
       const nameKey = narrativeKey(String(character.name ?? ""));
       const existingID = nameKey ? characterNames.get(nameKey) : undefined;
       const sourceID = typeof character.id === "string" ? character.id.trim() : "";
-      const id = existingID ?? (typeof character.id === "string" && character.id.trim()
-        ? character.id.trim()
-        : `${part.segment.id}-character-${characters.length + 1}`);
+      const requestedID = sourceID || `${part.segment.id}-character-${characters.length + 1}`;
+      // Provider identifiers are batch-local. Reuse them only when they are
+      // not already owned by a different canonical character; otherwise give
+      // the new identity a deterministic source-qualified ID.
+      const id = existingID ?? (!usedCharacterIDs.has(requestedID)
+        ? requestedID
+        : `${part.segment.id}-${requestedID}`);
       if (sourceID) characterIDMap.set(sourceID, id);
       if (existingID) continue;
       const normalized: Record<string, unknown> = { ...character, id };
@@ -603,6 +650,7 @@ export function mergeBoundedExtractionParts(
         }));
       }
       characters.push(normalized);
+      usedCharacterIDs.add(id);
       if (nameKey) characterNames.set(nameKey, id);
     }
     for (const character of characters) {
@@ -666,20 +714,45 @@ export function mergeBoundedExtractionParts(
     version: 1,
     identity,
     characters: mergeUniqueRecords(characters, (record) => String(record.id ?? record.name ?? "")),
-    relationships: mergeUniqueRecords(relationships, (record) => `${record.fromCharacterID ?? ""}|${record.toCharacterID ?? ""}|${record.nature ?? ""}`),
+    relationships: mergeUniqueRecords(relationships, (record) => `${record.fromCharacterID ?? ""}|${record.toCharacterID ?? ""}|${record.nature ?? ""}|${record.trajectory ?? ""}`),
     world: {
       locations: [...new Set(worldArrays("locations"))], institutions: [...new Set(worldArrays("institutions"))],
       rules: [...new Set(worldArrays("rules"))], importantObjects: [...new Set(worldArrays("importantObjects"))], constraints: [...new Set(worldArrays("constraints"))],
     },
     knowledge: {
-      characterKnowledge: mergeUniqueRecords(knowledgeArrays("characterKnowledge") as Record<string, unknown>[], (record) => String(record.characterID ?? "")),
+      characterKnowledge: (() => {
+        const aggregated = new Map<string, Record<string, unknown>>();
+        for (const record of knowledgeArrays("characterKnowledge") as Record<string, unknown>[]) {
+          const characterID = String(record.characterID ?? "");
+          const prior = aggregated.get(characterID);
+          if (!prior) {
+            aggregated.set(characterID, {
+              ...record,
+              knownFacts: [...new Set(Array.isArray(record.knownFacts) ? record.knownFacts.map(String) : [])],
+              withheldFacts: [...new Set(Array.isArray(record.withheldFacts) ? record.withheldFacts.map(String) : [])],
+            });
+            continue;
+          }
+          prior.knownFacts = [...new Set([
+            ...(Array.isArray(prior.knownFacts) ? prior.knownFacts.map(String) : []),
+            ...(Array.isArray(record.knownFacts) ? record.knownFacts.map(String) : []),
+          ])];
+          prior.withheldFacts = [...new Set([
+            ...(Array.isArray(prior.withheldFacts) ? prior.withheldFacts.map(String) : []),
+            ...(Array.isArray(record.withheldFacts) ? record.withheldFacts.map(String) : []),
+          ])];
+        }
+        return [...aggregated.values()];
+      })(),
       relationshipDevelopments: mergeUniqueRecords(knowledgeArrays("relationshipDevelopments") as Record<string, unknown>[], (record) => `${record.fromCharacterID ?? ""}|${record.toCharacterID ?? ""}|${record.sectionID ?? ""}|${record.development ?? ""}`),
       revelationTiming: mergeUniqueRecords(knowledgeArrays("revelationTiming") as Record<string, unknown>[], (record) => `${record.sectionID ?? ""}|${record.revelation ?? ""}`),
     },
     sections,
     outcomes: {
       transformations: [...new Set(outcomeArrays("transformations"))], revelations: [...new Set(outcomeArrays("revelations"))],
-      climax: String(outcomes.climax ?? orderedParts.map((part) => (part.value.outcomes as Record<string, unknown> | undefined)?.climax).find(Boolean) ?? "Extracted climax"),
+      // Missing narrative outcomes stay missing. A generic placeholder would
+      // become indistinguishable from authored creative material downstream.
+      climax: String(outcomes.climax ?? orderedParts.map((part) => (part.value.outcomes as Record<string, unknown> | undefined)?.climax).find(Boolean) ?? ""),
       irreversibleConsequences: [...new Set(outcomeArrays("irreversibleConsequences"))], finalStates: [...new Set(outcomeArrays("finalStates"))], unresolvedThreads: [...new Set(outcomeArrays("unresolvedThreads"))],
     },
   };
