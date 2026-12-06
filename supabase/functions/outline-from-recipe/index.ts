@@ -51,8 +51,13 @@ import {
 import {
   INTEGRATED_BLUEPRINT_PATH,
   BLUEPRINT_OUTPUT_CONTRACT,
+  BOUNDED_EXTRACTION_OUTPUT_CONTRACT,
   integratedBlueprintPrompt,
   integratedBlueprintExtractionPrompt,
+  integratedBlueprintBoundedExtractionPrompt,
+  mergeBoundedExtractionParts,
+  segmentCreativeOutline,
+  type BoundedExtractionCheckpoint,
   integratedBlueprintContinuationPrompt,
   packageBlueprint,
   parseStoryBlueprint,
@@ -6307,6 +6312,7 @@ export async function runSuggestionJob(
     // checkpointed partial creative artifact. The provider callback below is
     // the durable-before-settlement boundary for both the prefix and suffix.
     let creativeCheckpointPrefix: string | null = null;
+    let activeBoundedExtraction: { mode: "global" | "sections"; batchID?: string } | null = null;
     const billableCall: SuggestionLLMCall = async (
       system,
       user,
@@ -6421,7 +6427,7 @@ export async function runSuggestionJob(
           if (validateResponse) await validateResponse(providerResult.content, providerResult.finishReason);
           return providerResult.content;
         },
-        beforeSettlement: action === "outline-semantic-repair-batch" || action === "integrated-blueprint-creative" || action === "integrated-blueprint-extraction"
+        beforeSettlement: action === "outline-semantic-repair-batch" || action === "integrated-blueprint-creative" || action.startsWith("integrated-blueprint-extraction")
           ? async (content, providerResult, context) => {
             if (action === "integrated-blueprint-creative") {
               if (!content.trim()) {
@@ -6464,6 +6470,48 @@ export async function runSuggestionJob(
                 nextAction: complete ? "integrated-blueprint-extraction" : "integrated-creative-continuation",
               };
               await updateRun({ story_blueprint_raw_response: persistedContent, planning_state: planningState, diagnostics: checkpointDiagnostics });
+              return;
+            }
+            if (action.startsWith("integrated-blueprint-extraction") && activeBoundedExtraction) {
+              const partial = parseOutlineJSON<Record<string, unknown>>(content, providerResult.finishReason);
+              const checkpoint = (planningState.boundedExtraction as BoundedExtractionCheckpoint | undefined);
+              if (!checkpoint) throw new Error("bounded extraction checkpoint was not initialized");
+              if (activeBoundedExtraction.mode === "global") {
+                const outputHash = await sha256Hex(content);
+                planningState = {
+                  ...planningState,
+                  phase: "extraction_global_checkpointed",
+                  nextAction: "integrated-blueprint-extraction-batch",
+                  boundedExtraction: { ...checkpoint, global: partial, globalOutputHash: outputHash, globalAttemptKey: context.attemptKey },
+                };
+              } else {
+                const outputHash = await sha256Hex(content);
+                const batches = checkpoint.batches.map((batch) => batch.id === activeBoundedExtraction!.batchID
+                  ? { ...batch, status: "completed" as const, output: partial, outputHash, attemptKey: context.attemptKey }
+                  : batch);
+                planningState = {
+                  ...planningState,
+                  phase: "extraction_batch_checkpointed",
+                  nextAction: batches.some((batch) => batch.status !== "completed")
+                    ? "integrated-blueprint-extraction-batch"
+                    : "package-blueprint",
+                  boundedExtraction: { ...checkpoint, batches },
+                };
+              }
+              const checkpointDiagnostics = {
+                ...diagnostics,
+                stage: "integrated_extraction_checkpointed",
+                integratedExtractionProviderCheckpoint: {
+                  action,
+                  mode: activeBoundedExtraction.mode,
+                  batchID: activeBoundedExtraction.batchID ?? null,
+                  finishReason: providerResult.finishReason ?? null,
+                  attemptKey: context.attemptKey,
+                  checkpointedAt: new Date().toISOString(),
+                },
+              };
+              diagnostics = checkpointDiagnostics;
+              await updateRun({ planning_state: planningState, diagnostics: checkpointDiagnostics });
               return;
             }
             if (action === "integrated-blueprint-extraction") {
@@ -6757,6 +6805,114 @@ export async function runSuggestionJob(
           throw new SuggestionWorkerYield();
         }
         if (!creativeContent.trim()) throw new Error("integrated creative outline was empty");
+        // Large creative artifacts use durable, bounded technical extraction.
+        // Each worker slice performs at most one extraction dispatch; global
+        // context and source-range batches checkpoint independently so a
+        // failed batch never regenerates the creative artifact.
+        const boundedExtractionLimit = 48_000;
+        if (creativeContent.length > boundedExtractionLimit) {
+          const sourceHash = await sha256Hex(creativeContent);
+          let bounded = planningState.boundedExtraction as BoundedExtractionCheckpoint | undefined;
+          if (!bounded || bounded.sourceHash !== sourceHash) {
+            const sourceSegments = segmentCreativeOutline(creativeContent, 24_000).map((segment) => ({ ...segment, sourceHash }));
+            bounded = {
+              sourceHash,
+              schemaVersion: "integrated-bounded-extraction-v1",
+              segments: sourceSegments,
+              batches: sourceSegments.map((segment) => ({
+                id: `${runId}:${sourceHash}:${segment.id}`,
+                segmentIDs: [segment.id],
+                ordinal: segment.ordinal,
+                status: "pending" as const,
+              })),
+            };
+            planningState = { ...planningState, phase: "extraction_pending", nextAction: "integrated-blueprint-extraction-global", boundedExtraction: bounded };
+            diagnostics = {
+              ...diagnostics,
+              stage: "integrated_extraction_pending",
+              extractionStrategy: "bounded_source_batches",
+              extractionSourceHash: sourceHash,
+              extractionSourceSegmentCount: sourceSegments.length,
+              extractionBatchCount: bounded.batches.length,
+            };
+            await updateRun({ planning_state: planningState, diagnostics });
+          }
+          const segmentByID = new Map(bounded.segments.map((segment) => [segment.id, segment]));
+          if (!bounded.global) {
+            // Global extraction receives deterministic excerpts from every
+            // source range so its request stays bounded even for a
+            // novel-length artifact. Section batches still receive the full
+            // source text and preserve every byte for section extraction.
+            const globalText = bounded.segments.map((segment) => {
+              const excerptLimit = 2_000;
+              const excerpt = segment.text.length <= excerptLimit
+                ? segment.text
+                : `${segment.text.slice(0, excerptLimit / 2)}\n[…source range excerpt…]\n${segment.text.slice(-excerptLimit / 2)}`;
+              return `[${segment.id}]\n${excerpt}`;
+            }).join("\n\n");
+            const globalPrompt = integratedBlueprintBoundedExtractionPrompt({
+              mode: "global",
+              sourceText: globalText,
+              sourceSegments: bounded.segments.map(({ id, ordinal, startOffset, endOffset }) => ({ id, ordinal, startOffset, endOffset })),
+              recipe: body.recipe,
+              arc: body.arcTemplate,
+              requestedFormat: requestedStoryMaterialFormat(body),
+              targetWords: integratedTarget,
+            });
+            activeBoundedExtraction = { mode: "global" };
+            planningState = { ...planningState, phase: "extraction_global_in_progress", nextAction: "integrated-blueprint-extraction-global" };
+            await updateRun({ planning_state: planningState, diagnostics: { ...diagnostics, stage: "integrated_extraction_global_in_progress" } });
+            await billableCall(
+              globalPrompt.system,
+              globalPrompt.user,
+              OUTLINE_OUTPUT_TOKEN_BUDGET,
+              { type: "json_schema", json_schema: { name: "story_blueprint_global", strict: true, schema: BOUNDED_EXTRACTION_OUTPUT_CONTRACT } },
+              "integrated-blueprint-extraction-global",
+              (content, finishReason) => { parseOutlineJSON(content, finishReason); },
+              extractionModel!,
+            );
+            activeBoundedExtraction = null;
+            throw new SuggestionWorkerYield();
+          }
+          const pendingBatch = bounded.batches.find((batch) => batch.status !== "completed");
+          if (pendingBatch) {
+            const batchSegments = pendingBatch.segmentIDs.map((id) => segmentByID.get(id)).filter(Boolean) as BoundedExtractionCheckpoint["segments"];
+            const batchPrompt = integratedBlueprintBoundedExtractionPrompt({
+              mode: "sections",
+              sourceText: batchSegments.map((segment) => `[${segment.id}]\n${segment.text}`).join("\n\n"),
+              sourceSegments: batchSegments.map(({ id, ordinal, startOffset, endOffset }) => ({ id, ordinal, startOffset, endOffset })),
+              recipe: body.recipe,
+              arc: body.arcTemplate,
+              requestedFormat: requestedStoryMaterialFormat(body),
+              targetWords: integratedTarget,
+              globalContext: bounded.global,
+            });
+            activeBoundedExtraction = { mode: "sections", batchID: pendingBatch.id };
+            planningState = { ...planningState, phase: "extraction_batch_in_progress", nextAction: "integrated-blueprint-extraction-batch" };
+            await updateRun({ planning_state: planningState, diagnostics: { ...diagnostics, stage: "integrated_extraction_batch_in_progress", extractionBatchID: pendingBatch.id, extractionBatchOrdinal: pendingBatch.ordinal } });
+            await billableCall(
+              batchPrompt.system,
+              batchPrompt.user,
+              OUTLINE_OUTPUT_TOKEN_BUDGET,
+              { type: "json_schema", json_schema: { name: "story_blueprint_sections", strict: true, schema: BOUNDED_EXTRACTION_OUTPUT_CONTRACT } },
+              `integrated-blueprint-extraction-batch-${pendingBatch.ordinal}`,
+              (content, finishReason) => { parseOutlineJSON(content, finishReason); },
+              extractionModel!,
+            );
+            activeBoundedExtraction = null;
+            throw new SuggestionWorkerYield();
+          }
+          const merged = mergeBoundedExtractionParts(
+            bounded.global,
+            bounded.batches.map((batch) => ({
+              segment: segmentByID.get(batch.segmentIDs[0])!,
+              value: batch.output!,
+            })),
+          );
+          resolvedBlueprint = parseStoryBlueprint(merged);
+          planningState = { ...planningState, phase: "extraction_completed", nextAction: "package-blueprint" };
+          await updateRun({ story_blueprint: resolvedBlueprint, planning_state: planningState, diagnostics: { ...diagnostics, stage: "integrated_extraction_merged", extractionBatchCount: bounded.batches.length } });
+        } else {
         const extraction = integratedBlueprintExtractionPrompt({
           creativeOutline: creativeContent,
           recipe: body.recipe,
@@ -6787,6 +6943,7 @@ export async function runSuggestionJob(
           extractionModel!,
         );
         resolvedBlueprint = parseStoryBlueprint(parseOutlineJSON(extracted.content, extracted.finishReason));
+        }
       }
       // This is the paid-stage checkpoint. If packaging or completion fails,
       // recovery can reuse this exact blueprint without another provider call.

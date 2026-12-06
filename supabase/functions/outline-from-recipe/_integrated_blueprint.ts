@@ -125,6 +125,28 @@ export function segmentCreativeOutline(
   return segments;
 }
 
+export interface BoundedExtractionSegmentInput extends CreativeSourceSegment {
+  sourceHash: string;
+}
+
+export interface BoundedExtractionCheckpoint {
+  sourceHash: string;
+  schemaVersion: string;
+  segments: BoundedExtractionSegmentInput[];
+  global?: Record<string, unknown>;
+  globalOutputHash?: string;
+  globalAttemptKey?: string;
+  batches: Array<{
+    id: string;
+    segmentIDs: string[];
+    ordinal: number;
+    status: "pending" | "completed";
+    output?: Record<string, unknown>;
+    outputHash?: string;
+    attemptKey?: string;
+  }>;
+}
+
 export interface AuthoredCharacterCoverage {
   selected: string[];
   represented: string[];
@@ -254,6 +276,14 @@ export const BLUEPRINT_OUTPUT_CONTRACT = {
   },
 } as const;
 
+/**
+ * Bounded extraction deliberately reuses the provider-validated blueprint
+ * contract. Each call returns a valid partial document (empty arrays are
+ * allowed); application code merges the global and source-range documents
+ * before the normal parser and packaging path runs.
+ */
+export const BOUNDED_EXTRACTION_OUTPUT_CONTRACT = BLUEPRINT_OUTPUT_CONTRACT;
+
 export function integratedBlueprintPrompt(input: {
   recipe: unknown;
   arc: { name: string; description?: string; beats: unknown[] };
@@ -292,6 +322,35 @@ export function integratedBlueprintExtractionPrompt(input: {
       format: input.requestedFormat,
       targetFinishedProseWords: input.targetWords,
       outputContract: BLUEPRINT_OUTPUT_CONTRACT,
+    }, null, 2),
+  };
+}
+
+export function integratedBlueprintBoundedExtractionPrompt(input: {
+  mode: "global" | "sections";
+  sourceText: string;
+  sourceSegments: Array<{ id: string; ordinal: number; startOffset: number; endOffset: number }>;
+  recipe: unknown;
+  arc: { name: string; description?: string; beats: unknown[] };
+  requestedFormat: string;
+  targetWords: number;
+  globalContext?: unknown;
+}): { system: string; user: string } {
+  const global = input.mode === "global";
+  return {
+    system: global
+      ? "You are a lossless technical extraction service. Extract global story facts from the supplied authoritative human-readable outline. Do not write or improve the story. Preserve characters, relationships, world rules, revelations, consequences, the climax, ending, and source order. Return a partial Story Blueprint JSON document with empty sections when the source does not provide section records in this call. Every property required by the supplied schema must be present."
+      : "You are a lossless technical extraction service. Extract only the ordered narrative sections present in the supplied source range. Do not invent, rewrite, expand, summarize away, or reorder events. Use the global context only to resolve references. Return a partial Story Blueprint JSON document with the extracted sections and empty global arrays when the source range does not provide those facts. Every property required by the supplied schema must be present.",
+    user: JSON.stringify({
+      extractionMode: input.mode,
+      sourceText: input.sourceText,
+      sourceSegments: input.sourceSegments,
+      canonicalRecipe: input.recipe,
+      selectedArc: input.arc,
+      format: input.requestedFormat,
+      targetFinishedProseWords: input.targetWords,
+      globalContext: input.globalContext ?? null,
+      outputContract: BOUNDED_EXTRACTION_OUTPUT_CONTRACT,
     }, null, 2),
   };
 }
@@ -461,6 +520,93 @@ export function parseStoryBlueprint(value: unknown): StoryBlueprint {
     sections,
     outcomes: { transformations: assertArray(outcomes.transformations ?? [], "transformations").map(String), revelations: assertArray(outcomes.revelations ?? [], "revelations").map(String), climax: text(outcomes.climax), irreversibleConsequences: assertArray(outcomes.irreversibleConsequences ?? [], "irreversibleConsequences").map(String), finalStates: assertArray(outcomes.finalStates ?? [], "finalStates").map(String), unresolvedThreads: assertArray(outcomes.unresolvedThreads ?? [], "unresolvedThreads").map(String) },
     normalizationDiagnostics,
+  };
+}
+
+function mergeUniqueRecords<T extends Record<string, unknown>>(records: T[], key: (record: T) => string): T[] {
+  const seen = new Set<string>();
+  return records.filter((record) => {
+    const value = key(record);
+    if (!value || seen.has(value)) return false;
+    seen.add(value);
+    return true;
+  });
+}
+
+/** Merge bounded technical responses in source order without another model
+ * call. The raw creative artifact remains the authority; this function only
+ * combines extracted records and assigns stable local identifiers where a
+ * provider returned a missing one. */
+export function mergeBoundedExtractionParts(
+  globalPart: Record<string, unknown> | undefined,
+  sectionParts: Array<{ segment: CreativeSourceSegment; value: Record<string, unknown> }>,
+): Record<string, unknown> {
+  const first = globalPart ?? {};
+  const identity = (first.identity && typeof first.identity === "object") ? first.identity as Record<string, unknown> : {};
+  const characters = Array.isArray(first.characters) ? [...first.characters] as Record<string, unknown>[] : [];
+  const relationships = Array.isArray(first.relationships) ? [...first.relationships] as Record<string, unknown>[] : [];
+  const world = (first.world && typeof first.world === "object") ? first.world as Record<string, unknown> : {};
+  const knowledge = (first.knowledge && typeof first.knowledge === "object") ? first.knowledge as Record<string, unknown> : {};
+  const outcomes = (first.outcomes && typeof first.outcomes === "object") ? first.outcomes as Record<string, unknown> : {};
+  const orderedParts = [...sectionParts].sort((a, b) => a.segment.ordinal - b.segment.ordinal);
+  const sections: Record<string, unknown>[] = [];
+  const sectionIDs = new Set<string>();
+  const characterNames = new Map<string, string>();
+  for (const character of characters) {
+    if (typeof character.name === "string" && typeof character.id === "string") characterNames.set(narrativeKey(character.name), character.id);
+  }
+  for (const part of orderedParts) {
+    const value = part.value;
+    const partCharacters = Array.isArray(value.characters) ? value.characters as Record<string, unknown>[] : [];
+    for (const character of partCharacters) {
+      const nameKey = narrativeKey(String(character.name ?? ""));
+      const existingID = nameKey ? characterNames.get(nameKey) : undefined;
+      const id = existingID ?? (typeof character.id === "string" && character.id.trim()
+        ? character.id.trim()
+        : `${part.segment.id}-character-${characters.length + 1}`);
+      if (existingID) continue;
+      const normalized = { ...character, id };
+      characters.push(normalized);
+      if (nameKey) characterNames.set(nameKey, id);
+    }
+    const partSections = Array.isArray(value.sections) ? value.sections as Record<string, unknown>[] : [];
+    for (let index = 0; index < partSections.length; index++) {
+      const section = partSections[index];
+      const requestedID = typeof section.id === "string" && section.id.trim() ? section.id.trim() : "section";
+      let id = requestedID;
+      if (sectionIDs.has(id)) id = `${part.segment.id}-${index + 1}-${requestedID}`;
+      while (sectionIDs.has(id)) id = `${id}-next`;
+      sectionIDs.add(id);
+      sections.push({ ...section, id });
+    }
+    if (Array.isArray(value.relationships)) relationships.push(...value.relationships as Record<string, unknown>[]);
+  }
+  const arrayFrom = (value: unknown): Record<string, unknown>[] => Array.isArray(value) ? value as Record<string, unknown>[] : [];
+  const partKnowledge = orderedParts.map((part) => part.value.knowledge).filter((value) => value && typeof value === "object") as Record<string, unknown>[];
+  const knowledgeArrays = (key: string): unknown[] => [knowledge[key], ...partKnowledge.map((item) => item[key])].flatMap((value) => Array.isArray(value) ? value : []);
+  const worldArrays = (key: string): string[] => [world[key], ...orderedParts.map((part) => (part.value.world as Record<string, unknown> | undefined)?.[key])].flatMap((value) => Array.isArray(value) ? value.map(String) : []);
+  const outcomeArrays = (key: string): string[] => [outcomes[key], ...orderedParts.map((part) => (part.value.outcomes as Record<string, unknown> | undefined)?.[key])].flatMap((value) => Array.isArray(value) ? value.map(String) : []);
+  return {
+    schema: INTEGRATED_BLUEPRINT_SCHEMA,
+    version: 1,
+    identity,
+    characters: mergeUniqueRecords(characters, (record) => String(record.id ?? record.name ?? "")),
+    relationships: mergeUniqueRecords(relationships, (record) => `${record.fromCharacterID ?? ""}|${record.toCharacterID ?? ""}|${record.nature ?? ""}`),
+    world: {
+      locations: [...new Set(worldArrays("locations"))], institutions: [...new Set(worldArrays("institutions"))],
+      rules: [...new Set(worldArrays("rules"))], importantObjects: [...new Set(worldArrays("importantObjects"))], constraints: [...new Set(worldArrays("constraints"))],
+    },
+    knowledge: {
+      characterKnowledge: mergeUniqueRecords(knowledgeArrays("characterKnowledge") as Record<string, unknown>[], (record) => String(record.characterID ?? "")),
+      relationshipDevelopments: mergeUniqueRecords(knowledgeArrays("relationshipDevelopments") as Record<string, unknown>[], (record) => `${record.fromCharacterID ?? ""}|${record.toCharacterID ?? ""}|${record.sectionID ?? ""}|${record.development ?? ""}`),
+      revelationTiming: mergeUniqueRecords(knowledgeArrays("revelationTiming") as Record<string, unknown>[], (record) => `${record.sectionID ?? ""}|${record.revelation ?? ""}`),
+    },
+    sections,
+    outcomes: {
+      transformations: [...new Set(outcomeArrays("transformations"))], revelations: [...new Set(outcomeArrays("revelations"))],
+      climax: String(outcomes.climax ?? orderedParts.map((part) => (part.value.outcomes as Record<string, unknown> | undefined)?.climax).find(Boolean) ?? "Extracted climax"),
+      irreversibleConsequences: [...new Set(outcomeArrays("irreversibleConsequences"))], finalStates: [...new Set(outcomeArrays("finalStates"))], unresolvedThreads: [...new Set(outcomeArrays("unresolvedThreads"))],
+    },
   };
 }
 

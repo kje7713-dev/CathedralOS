@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertStringIncludes, assertThrows } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { assertDistinctBlueprintNarrative, assessAuthoredCharacterCoverage, blueprintContextForSection, integratedBlueprintContinuationPrompt, integratedBlueprintExtractionPrompt, integratedBlueprintPrompt, packageBlueprint, parseStoryBlueprint, projectedBlueprintWords, segmentCreativeOutline, BLUEPRINT_OUTPUT_CONTRACT, type StoryBlueprintSection } from "./_integrated_blueprint.ts";
+import { assertDistinctBlueprintNarrative, assessAuthoredCharacterCoverage, blueprintContextForSection, integratedBlueprintBoundedExtractionPrompt, integratedBlueprintContinuationPrompt, integratedBlueprintExtractionPrompt, integratedBlueprintPrompt, mergeBoundedExtractionParts, packageBlueprint, parseStoryBlueprint, projectedBlueprintWords, segmentCreativeOutline, BLUEPRINT_OUTPUT_CONTRACT, type StoryBlueprintSection } from "./_integrated_blueprint.ts";
 
 function fixture(): any {
   return {
@@ -68,6 +68,44 @@ Deno.test("creative source segmentation preserves every byte, order, and stable 
   assertEquals(segments[0].startOffset, 0);
   assertEquals(segments.at(-1)!.endOffset, source.length);
   assertEquals(segmentCreativeOutline(source, 1_000).map((segment) => segment.id), segments.map((segment) => segment.id));
+});
+
+Deno.test("bounded extraction prompt separates global facts from ordered source batches", () => {
+  const prompt = integratedBlueprintBoundedExtractionPrompt({
+    mode: "sections",
+    sourceText: "Part one: Mara opens the archive.",
+    sourceSegments: [{ id: "creative-source-1-0-34", ordinal: 0, startOffset: 0, endOffset: 34 }],
+    recipe: { title: "New Street Boys" },
+    arc: { name: "Three Turns", beats: [{ id: "setup" }] },
+    requestedFormat: "novel",
+    targetWords: 120000,
+    globalContext: { characters: [{ id: "mara", name: "Mara" }] },
+  });
+  assertStringIncludes(prompt.system, "only the ordered narrative sections");
+  assertStringIncludes(prompt.user, "extractionMode");
+  assertStringIncludes(prompt.user, "creative-source-1-0-34");
+  assertStringIncludes(prompt.user, "outputContract");
+});
+
+Deno.test("bounded extraction merge is deterministic, ordered, and does not call a creative model", () => {
+  const result = mergeBoundedExtractionParts(
+    {
+      schema: "cathedralos.story_blueprint", version: 1,
+      identity: { premise: "A map changes a city", genre: "speculative", tone: "strange", narrativeApproach: "close", intendedExperience: "wonder", endingDirection: "change" },
+      characters: [{ id: "mara", name: "Mara" }], relationships: [],
+      world: { locations: [], institutions: [], rules: ["maps alter streets"], importantObjects: [], constraints: [] },
+      knowledge: { characterKnowledge: [], relationshipDevelopments: [], revelationTiming: [] }, sections: [],
+      outcomes: { transformations: [], revelations: [], climax: "The city changes", irreversibleConsequences: [], finalStates: [], unresolvedThreads: [] },
+    },
+    [
+      { segment: { id: "creative-source-2-10-20", ordinal: 1, startOffset: 10, endOffset: 20, text: "second" }, value: { sections: [{ id: "s2", title: "Second", summary: "Second", participatingCharacterIDs: ["mara"], entryCircumstances: "one", dramaticEvent: "second event", resultingChange: "second change", closingCircumstances: "two", narrativeScale: "chapter", pov: "thirdPersonLimited", dramaticFunction: "escalation", arcBeatID: "setup", recipeRequirementIDs: [], futureKnowledge: null }] } },
+      { segment: { id: "creative-source-1-0-10", ordinal: 0, startOffset: 0, endOffset: 10, text: "first" }, value: { sections: [{ id: "s1", title: "First", summary: "First", participatingCharacterIDs: ["mara"], entryCircumstances: "zero", dramaticEvent: "first event", resultingChange: "first change", closingCircumstances: "one", narrativeScale: "chapter", pov: "thirdPersonLimited", dramaticFunction: "setup", arcBeatID: "setup", recipeRequirementIDs: [], futureKnowledge: null }] } },
+    ],
+  );
+  const parsed = parseStoryBlueprint(result);
+  assertEquals(parsed.sections.map((section) => section.title), ["First", "Second"]);
+  assertEquals(parsed.sections.map((section) => section.dramaticEvent), ["first event", "second event"]);
+  assertEquals(parsed.characters.map((character) => character.id), ["mara"]);
 });
 
 Deno.test("integrated extraction schema uses only the provider strict subset", () => {
