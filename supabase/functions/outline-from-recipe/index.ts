@@ -6905,7 +6905,13 @@ export async function runSuggestionJob(
               targetWords: integratedTarget,
             });
             activeBoundedExtraction = { mode: "global" };
-            planningState = { ...planningState, phase: "extraction_global_in_progress", nextAction: "integrated-blueprint-extraction-global" };
+            planningState = {
+              ...planningState,
+              phase: "extraction_global_in_progress",
+              nextAction: "integrated-blueprint-extraction-global",
+              boundedExtraction: { ...bounded, globalAttemptCount: Number(bounded.globalAttemptCount ?? 0) + 1 },
+            };
+            bounded = planningState.boundedExtraction as BoundedExtractionCheckpoint;
             await updateRun({ planning_state: planningState, diagnostics: { ...diagnostics, stage: "integrated_extraction_global_in_progress" } });
             await billableCall(
               globalPrompt.system,
@@ -6934,7 +6940,18 @@ export async function runSuggestionJob(
               globalContext: bounded.global,
             });
             activeBoundedExtraction = { mode: "sections", batchID: pendingBatch.id };
-            planningState = { ...planningState, phase: "extraction_batch_in_progress", nextAction: "integrated-blueprint-extraction-batch" };
+            planningState = {
+              ...planningState,
+              phase: "extraction_batch_in_progress",
+              nextAction: "integrated-blueprint-extraction-batch",
+              boundedExtraction: {
+                ...bounded,
+                batches: bounded.batches.map((batch) => batch.id === pendingBatch.id
+                  ? { ...batch, attemptCount: Number(batch.attemptCount ?? 0) + 1 }
+                  : batch),
+              },
+            };
+            bounded = planningState.boundedExtraction as BoundedExtractionCheckpoint;
             await updateRun({ planning_state: planningState, diagnostics: { ...diagnostics, stage: "integrated_extraction_batch_in_progress", extractionBatchID: pendingBatch.id, extractionBatchOrdinal: pendingBatch.ordinal } });
             await billableCall(
               batchPrompt.system,
@@ -7656,7 +7673,11 @@ export async function runSuggestionJob(
         planningState.phase === "extraction_batch_in_progress");
     const retryCount = planningState.phase === "creative_response_invalid"
       ? Number(planningState.creativeAttemptCount ?? 0)
-      : Number(planningState.extractionAttemptCount ?? 0);
+      : planningState.phase === "extraction_global_in_progress"
+        ? Number((planningState.boundedExtraction as BoundedExtractionCheckpoint | undefined)?.globalAttemptCount ?? 0)
+        : planningState.phase === "extraction_batch_in_progress"
+          ? Number((planningState.boundedExtraction as BoundedExtractionCheckpoint | undefined)?.batches.find((batch) => batch.status !== "completed")?.attemptCount ?? 0)
+          : Number(planningState.extractionAttemptCount ?? 0);
     const retryLimit = planningState.phase === "creative_response_invalid"
       ? MAX_INTEGRATED_CREATIVE_ATTEMPTS
       : MAX_INTEGRATED_EXTRACTION_ATTEMPTS;

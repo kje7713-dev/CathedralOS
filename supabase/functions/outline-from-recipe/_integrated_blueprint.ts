@@ -136,6 +136,7 @@ export interface BoundedExtractionCheckpoint {
   global?: Record<string, unknown>;
   globalOutputHash?: string;
   globalAttemptKey?: string;
+  globalAttemptCount?: number;
   batches: Array<{
     id: string;
     segmentIDs: string[];
@@ -144,6 +145,7 @@ export interface BoundedExtractionCheckpoint {
     output?: Record<string, unknown>;
     outputHash?: string;
     attemptKey?: string;
+    attemptCount?: number;
   }>;
 }
 
