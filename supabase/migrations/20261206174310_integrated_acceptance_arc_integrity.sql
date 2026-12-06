@@ -43,3 +43,37 @@ create trigger validate_integrated_outline_section_arc_beat
 
 revoke all on function public.validate_integrated_outline_section_arc_beat() from public;
 grant execute on function public.validate_integrated_outline_section_arc_beat() to service_role;
+
+create or replace function public.validate_integrated_outline_arc_transition()
+returns trigger
+language plpgsql
+security invoker
+set search_path = public, pg_temp
+as $$
+begin
+  if new.planning_path = 'integrated_blueprint_v1'
+    and exists (
+      select 1
+        from public.outline_sections s
+       where s.outline_id = new.id
+         and (s.story_arc_beat_id is null or new.story_arc_id is null or not exists (
+           select 1
+             from public.story_arc_beats b
+            where b.id = s.story_arc_beat_id
+              and b.story_arc_id = new.story_arc_id
+         ))
+    ) then
+    raise exception 'Integrated outline section must reference a beat on the outline Story Arc';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists validate_integrated_outline_arc_transition on public.outlines;
+create trigger validate_integrated_outline_arc_transition
+  before update of planning_path, story_arc_id
+  on public.outlines
+  for each row execute function public.validate_integrated_outline_arc_transition();
+
+revoke all on function public.validate_integrated_outline_arc_transition() from public;
+grant execute on function public.validate_integrated_outline_arc_transition() to service_role;

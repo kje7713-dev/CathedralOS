@@ -3,7 +3,7 @@
 
 \set ON_ERROR_STOP on
 begin;
-select plan(22);
+select plan(23);
 
 select ok(to_regprocedure('public.commit_integrated_outline_accept_run(uuid,uuid,uuid,text,integer,text,text,jsonb,jsonb,uuid,text,jsonb)') is not null,
   'integrated acceptance RPC exists');
@@ -66,6 +66,12 @@ select is((select planning_path from public.outlines where id = '00000000-0000-4
 select throws_ok($sql$insert into public.outline_sections(id, outline_id, position, title, blueprint_section_id)
   values ('00000000-0000-4000-8000-000000008911', '00000000-0000-4000-8000-000000008902', 99, 'Invalid integrated section', 'invalid-null-arc')$sql$,
   'Integrated outline section must reference a beat on the outline Story Arc', 'database guard rejects a null integrated Story Arc beat');
+insert into public.outlines(id, user_id, local_project_id, lineage_id, name)
+values ('00000000-0000-4000-8000-000000008912', '00000000-0000-4000-8000-000000008901', 'INTEGRATED-PROJECT-8901', '00000000-0000-4000-8000-000000008903', 'Legacy fixture');
+insert into public.outline_sections(id, outline_id, position, title)
+values ('00000000-0000-4000-8000-000000008913', '00000000-0000-4000-8000-000000008912', 0, 'Legacy section');
+select throws_ok($sql$update public.outlines set planning_path = 'integrated_blueprint_v1' where id = '00000000-0000-4000-8000-000000008912'$sql$,
+  'Integrated outline section must reference a beat on the outline Story Arc', 'database guard rejects upgrading an outline with invalid existing sections');
 select is((select status from public.outline_accept_runs where id = '00000000-0000-4000-8000-000000008904'), 'completed', 'acceptance run completes');
 select is((public.commit_integrated_outline_accept_run(
   '00000000-0000-4000-8000-000000008904', '00000000-0000-4000-8000-000000008901', '00000000-0000-4000-8000-000000008902',
