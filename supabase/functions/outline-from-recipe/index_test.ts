@@ -6464,6 +6464,13 @@ Deno.test("integrated worker interruption matrix replays durable identities with
   };
   const rawResponse = JSON.stringify(blueprint);
   const creativeResponse = "# The Closing Route\n\nCharacter 1 races the narrowing route, discovers the key is damaged, and gives up escape to save another traveler. The route closes behind them, leaving the old path permanently lost.";
+  const hash = async (value: string) => {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+    return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  };
+  const rawResponseHash = await hash(rawResponse);
+  const malformedResponse = "{\"schema\":\"cathedralos.story_blueprint\"";
+  const malformedResponseHash = await hash(malformedResponse);
 
   const run = async (db: ExecutableRunDb, actions: string[], response = rawResponse) => {
     await runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", {
@@ -6491,16 +6498,16 @@ Deno.test("integrated worker interruption matrix replays durable identities with
   const persistedSections = structuredClone(completed.row.suggestions);
 
   const cases = [
-    { name: "before provider dispatch", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = null; row.suggestions = []; } },
-    { name: "immediately after provider response", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative" }; } },
-    { name: "after raw response checkpoint", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative" }; } },
-    { name: "before billing settlement", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative" }; } },
-    { name: "after billing settlement", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative" }; } },
-    { name: "during blueprint parsing", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = "{\"schema\":\"cathedralos.story_blueprint\""; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative" }; } },
-    { name: "after parsed blueprint persistence", setup: (row: any) => { row.status = "pending"; row.story_blueprint = blueprint; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_checkpointed", nextAction: "package-blueprint" }; } },
-    { name: "during deterministic packaging", setup: (row: any) => { row.status = "pending"; row.story_blueprint = blueprint; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_checkpointed", nextAction: "package-blueprint" }; } },
-    { name: "after packaging but before completion", setup: (row: any) => { row.status = "pending"; row.story_blueprint = blueprint; row.story_blueprint_raw_response = rawResponse; row.suggestions = persistedSections; row.planning_state = { version: 2, phase: "packaged", nextAction: "complete" }; } },
-    { name: "during resumed processing", setup: (row: any) => { row.status = "pending"; row.story_blueprint = blueprint; row.story_blueprint_raw_response = rawResponse; row.suggestions = persistedSections; row.planning_state = { version: 2, phase: "packaged", nextAction: "complete" }; } },
+    { name: "before provider dispatch", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = null; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative" }; } },
+    { name: "immediately after provider response", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative", creativeArtifact: { state: "complete", artifactHash: rawResponseHash, continuationOrdinal: 0, providerAttemptKey: "fixture-creative" } }; } },
+    { name: "after raw response checkpoint", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative", creativeArtifact: { state: "complete", artifactHash: rawResponseHash, continuationOrdinal: 0, providerAttemptKey: "fixture-creative" } }; } },
+    { name: "before billing settlement", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative", creativeArtifact: { state: "complete", artifactHash: rawResponseHash, continuationOrdinal: 0, providerAttemptKey: "fixture-creative" } }; } },
+    { name: "after billing settlement", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative", creativeArtifact: { state: "complete", artifactHash: rawResponseHash, continuationOrdinal: 0, providerAttemptKey: "fixture-creative" } }; } },
+    { name: "during blueprint parsing", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = malformedResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative", creativeArtifact: { state: "complete", artifactHash: malformedResponseHash, continuationOrdinal: 0, providerAttemptKey: "fixture-creative" } }; } },
+    { name: "after parsed blueprint persistence", setup: (row: any) => { row.status = "pending"; row.story_blueprint = blueprint; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_checkpointed", nextAction: "package-blueprint", creativeArtifact: { state: "complete", artifactHash: rawResponseHash, continuationOrdinal: 0, providerAttemptKey: "fixture-creative" } }; } },
+    { name: "during deterministic packaging", setup: (row: any) => { row.status = "pending"; row.story_blueprint = blueprint; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_checkpointed", nextAction: "package-blueprint", creativeArtifact: { state: "complete", artifactHash: rawResponseHash, continuationOrdinal: 0, providerAttemptKey: "fixture-creative" } }; } },
+    { name: "after packaging but before completion", setup: (row: any) => { row.status = "pending"; row.story_blueprint = blueprint; row.story_blueprint_raw_response = rawResponse; row.suggestions = persistedSections; row.planning_state = { version: 2, phase: "packaged", nextAction: "complete", creativeArtifact: { state: "complete", artifactHash: rawResponseHash, continuationOrdinal: 0, providerAttemptKey: "fixture-creative" } }; } },
+    { name: "during resumed processing", setup: (row: any) => { row.status = "pending"; row.story_blueprint = blueprint; row.story_blueprint_raw_response = rawResponse; row.suggestions = persistedSections; row.planning_state = { version: 2, phase: "packaged", nextAction: "complete", creativeArtifact: { state: "complete", artifactHash: rawResponseHash, continuationOrdinal: 0, providerAttemptKey: "fixture-creative" } }; } },
   ];
 
   for (const testCase of cases) {
@@ -6509,12 +6516,11 @@ Deno.test("integrated worker interruption matrix replays durable identities with
     row.lease_owner = null;
     row.lease_expires_at = null;
     row.completed_at = null;
-    const db = new ExecutableRunDb(row);
+    const db = new ExecutableRunDb(row, { singleClaimOnly: testCase.name === "before provider dispatch" });
     const actions: string[] = [];
     if (testCase.name === "before provider dispatch") {
       // A lost claim is the pre-dispatch interruption: no creative call is
       // made, and the subsequent claimant executes the one authoritative call.
-      db.singleClaimOnly = true;
       db.claims = 1;
       await run(db, actions);
       assertEquals(actions, [], testCase.name);
