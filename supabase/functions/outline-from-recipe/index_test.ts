@@ -178,6 +178,7 @@ import {
   OutlineOutputExhaustedError,
   OUTLINE_PROVIDER_TIMEOUT_MS,
   OUTLINE_OUTPUT_TOKEN_BUDGET,
+  integratedStageExecutionConfig,
   SUPABASE_FREE_WALL_CLOCK_MS,
   MAX_SUGGESTION_NO_PROGRESS_MS,
   returnSuggestionRunToPending,
@@ -8357,6 +8358,14 @@ Deno.test("outline provider deadline leaves margin before Supabase Free wall clo
 
 Deno.test("outline billing estimate remains bounded while Luna Fast owns provider output ceiling", () => {
   assertEquals(OUTLINE_OUTPUT_TOKEN_BUDGET, 16_000);
+  const luna = integratedStageExecutionConfig({ provider_model: "gpt-6-luna", billing_multiplier: 1, max_output_tokens: null } as any);
+  const sol = integratedStageExecutionConfig({ provider_model: "gpt-6.1-sol", billing_multiplier: 1, max_output_tokens: 12_000 } as any);
+  assertEquals(luna.serviceTier, "fast");
+  assertEquals(luna.billingModel.billing_multiplier, 2);
+  assertEquals(luna.outputLimit, OUTLINE_OUTPUT_TOKEN_BUDGET);
+  assertEquals(sol.serviceTier, undefined);
+  assertEquals(sol.billingModel.billing_multiplier, 1);
+  assertEquals(sol.outputLimit, 12_000);
 });
 
 Deno.test("length-truncated outline JSON is classified as output exhaustion", () => {

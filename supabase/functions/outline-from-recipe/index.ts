@@ -1039,6 +1039,26 @@ export interface OutlinePlanningEstimate {
   expectedStages: number;
 }
 
+export interface IntegratedStageExecutionConfig {
+  model: GenerationModel;
+  serviceTier?: "default" | "fast";
+  billingModel: GenerationModel;
+  outputLimit: number;
+}
+
+/** One effective stage policy shared by estimation and live dispatch. */
+export function integratedStageExecutionConfig(model: GenerationModel): IntegratedStageExecutionConfig {
+  const serviceTier = model.provider_model === "gpt-6-luna" ? "fast" as const : undefined;
+  return {
+    model,
+    serviceTier,
+    billingModel: serviceTier === "fast"
+      ? { ...model, billing_multiplier: model.billing_multiplier * 2 }
+      : model,
+    outputLimit: model.max_output_tokens ?? OUTLINE_OUTPUT_TOKEN_BUDGET,
+  };
+}
+
 /**
  * Project the complete outline pipeline without calling an LLM or reserving
  * credits. The range is deliberately labelled as an estimate: enrichment,
@@ -1066,17 +1086,22 @@ export function estimateOutlinePlanningCost(
   }, snapshotPricing(stageModel));
   const beatCount = Math.max(1, request.arcTemplate.beats.length);
   if (request.planningPath === INTEGRATED_BLUEPRINT_PATH) {
-    const extraction = extractionModel ?? model;
-    const integratedCharge = stage(model, inputTokens, OUTLINE_OUTPUT_TOKEN_BUDGET) + stage(extraction, inputTokens, OUTLINE_OUTPUT_TOKEN_BUDGET);
+    const creative = integratedStageExecutionConfig(model);
+    const extraction = integratedStageExecutionConfig(extractionModel ?? model);
+    const creativeOutput = Math.min(creative.outputLimit, OUTLINE_OUTPUT_TOKEN_BUDGET);
+    const extractionInput = inputTokens + creativeOutput;
+    const extractionOutput = Math.min(extraction.outputLimit, OUTLINE_OUTPUT_TOKEN_BUDGET);
+    const lowerBoundCredits = stage(creative.billingModel, inputTokens, 0) + stage(extraction.billingModel, extractionInput, 0);
+    const upperBoundCredits = stage(creative.billingModel, inputTokens, creativeOutput) + stage(extraction.billingModel, extractionInput, extractionOutput);
     const available = availableCredits(entitlement);
     return {
-      estimatedCredits: integratedCharge,
-      lowerBoundCredits: integratedCharge,
-      upperBoundCredits: integratedCharge,
+      estimatedCredits: upperBoundCredits,
+      lowerBoundCredits,
+      upperBoundCredits,
       availableCredits: available,
-      projectedBalance: available - integratedCharge,
-      allowed: available >= integratedCharge,
-      model: `${model.id}+${extraction.id}`,
+      projectedBalance: available - upperBoundCredits,
+      allowed: available >= upperBoundCredits,
+      model: `${creative.model.id}+${extraction.model.id}`,
       expectedStages: 2,
     };
   }
@@ -6360,10 +6385,9 @@ export async function runSuggestionJob(
       let result: any;
       const providerStartedAt = Date.now();
       try {
-        const stageServiceTier = stageModel.provider_model === "gpt-6-luna" ? "fast" as const : undefined;
-        const stageBillableModel = stageServiceTier === "fast"
-          ? { ...stageModel, billing_multiplier: stageModel.billing_multiplier * 2 }
-          : stageModel;
+        const stageConfig = integratedStageExecutionConfig(stageModel);
+        const stageServiceTier = stageConfig.serviceTier;
+        const stageBillableModel = stageConfig.billingModel;
         result = await billableLLM({
         userID: userId,
         purpose: "outline-suggestion",
