@@ -290,6 +290,10 @@ export function validate(body: RequestBody): string | null {
     if (section.storyArcBeatID != null && !isUUID(section.storyArcBeatID)) {
       return "invalid story arc beat ID";
     }
+    if (body.planning_path === "integrated_blueprint_v1" &&
+      (section.storyArcBeatID == null || !isUUID(section.storyArcBeatID))) {
+      return "integrated sections require a valid Story Arc beat ID";
+    }
     if (
       section.recipeRequirementIDs != null && (
         !Array.isArray(section.recipeRequirementIDs) ||

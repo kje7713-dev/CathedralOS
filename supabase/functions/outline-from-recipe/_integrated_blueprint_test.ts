@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertStringIncludes, assertThrows } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { assertDistinctBlueprintNarrative, assessAuthoredCharacterCoverage, blueprintContextForSection, integratedBlueprintPrompt, packageBlueprint, parseStoryBlueprint, projectedBlueprintWords, type StoryBlueprintSection } from "./_integrated_blueprint.ts";
+import { assertDistinctBlueprintNarrative, assessAuthoredCharacterCoverage, blueprintContextForSection, integratedBlueprintExtractionPrompt, integratedBlueprintPrompt, packageBlueprint, parseStoryBlueprint, projectedBlueprintWords, BLUEPRINT_OUTPUT_CONTRACT, type StoryBlueprintSection } from "./_integrated_blueprint.ts";
 
 function fixture() {
   return {
@@ -21,12 +21,41 @@ function fixture() {
 
 Deno.test("integrated prompt carries canonical recipe and arc in one creative call", () => {
   const prompt = integratedBlueprintPrompt({ recipe: { selectedCharacters: ["Mara"] }, arc: { name: "Three Turns", beats: [{ id: "setup" }] }, requestedFormat: "novel", targetWords: 120000, existingSections: [] });
-  assertStringIncludes(prompt.system, "only creative planning call");
+  assertStringIncludes(prompt.system, "human-readable story outline");
+  assertStringIncludes(prompt.system, "one creative pass");
   assertStringIncludes(prompt.system, "creative risks");
   assertStringIncludes(prompt.system, "120,000");
   assertStringIncludes(prompt.user, "selectedCharacters");
   assertStringIncludes(prompt.user, "targetFinishedProseWords");
-  assertStringIncludes(prompt.user, "cathedralos.story_blueprint");
+  assertEquals(prompt.user.includes("outputContract"), false);
+  assertEquals(prompt.system.includes("JSON Schema"), false);
+});
+
+Deno.test("technical extraction carries the narrative artifact into the corrected strict schema", () => {
+  const prompt = integratedBlueprintExtractionPrompt({
+    creativeOutline: "Mara breaks the seal, betrays Ivo, and burns the city map.",
+    recipe: { selectedCharacters: ["Mara", "Ivo"] },
+    arc: { name: "Three Turns", beats: [{ id: "setup" }] },
+    requestedFormat: "novel",
+    targetWords: 120000,
+  });
+  assertStringIncludes(prompt.system, "without changing the story");
+  assertStringIncludes(prompt.user, "sourceCreativeOutline");
+  const relationshipSchema = (BLUEPRINT_OUTPUT_CONTRACT.properties.knowledge.properties.relationshipDevelopments as any).items;
+  assert(relationshipSchema.required.includes("sectionID"));
+  assertEquals(prompt.system.includes("creative pass"), false);
+});
+
+Deno.test("integrated extraction schema uses only the provider strict subset", () => {
+  const unsupported = new Set(["minLength", "maxLength", "pattern", "minimum", "maximum", "minItems", "maxItems", "uniqueItems", "format"]);
+  const visit = (value: unknown): void => {
+    if (!value || typeof value !== "object") return;
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      assertEquals(unsupported.has(key), false, `unsupported strict-schema keyword: ${key}`);
+      visit(child);
+    }
+  };
+  visit(BLUEPRINT_OUTPUT_CONTRACT);
 });
 
 Deno.test("packaging preserves event identity and order without creative repair", () => {
@@ -37,6 +66,20 @@ Deno.test("packaging preserves event identity and order without creative repair"
   assertEquals(packaged.map((s) => s.storyArcBeatID), ["setup", "climax"]);
   assertEquals(packaged[0].container, "developedScene");
   assertEquals(packaged.map((s) => s.blueprintSectionID), ["s1", "s2"]);
+});
+
+Deno.test("packaging resolves missing, malformed, and unknown arc references deterministically", () => {
+  const raw = fixture();
+  raw.sections[0].arcBeatID = "   ";
+  raw.sections[1].arcBeatID = "not-a-real-beat";
+  const diagnostics: Record<string, unknown> = {};
+  const packaged = packageBlueprint(parseStoryBlueprint(raw), [
+    { id: "setup", role: "setup" },
+    { id: "climax", role: "climax" },
+  ], undefined, [], diagnostics as any);
+  assertEquals(packaged.map((section) => section.storyArcBeatID), ["setup", "climax"]);
+  assertEquals((diagnostics.resolvedArcBeatIDs as unknown[]).length, 2);
+  assert(packaged.every((section) => section.storyArcBeatID === "setup" || section.storyArcBeatID === "climax"));
 });
 
 Deno.test("section context preserves generated character and world facts while fencing future events", () => {

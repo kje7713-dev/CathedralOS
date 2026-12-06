@@ -226,6 +226,15 @@ Deno.test("Accept All rejects malformed non-null story arc beat IDs", () => {
   );
 });
 
+Deno.test("integrated Accept All requires a valid Story Arc beat on every section", () => {
+  const missing = validRequest(1);
+  missing.planning_path = "integrated_blueprint_v1";
+  assertEquals(validate(missing), "integrated sections require a valid Story Arc beat ID");
+  const valid = validRequest(1, BEAT_A);
+  valid.planning_path = "integrated_blueprint_v1";
+  assertEquals(validate(valid), null);
+});
+
 Deno.test("Accept All validation allows 1 through 200 sections and rejects 201", () => {
   for (const count of [1, 100, 101, 200]) {
     assertEquals(validate(validRequest(count)), null);
