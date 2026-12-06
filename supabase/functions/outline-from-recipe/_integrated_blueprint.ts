@@ -582,18 +582,36 @@ export function mergeBoundedExtractionParts(
   }
   for (const part of orderedParts) {
     const value = part.value;
+    const characterIDMap = new Map<string, string>();
     const partCharacters = Array.isArray(value.characters) ? value.characters as Record<string, unknown>[] : [];
     for (const character of partCharacters) {
       const nameKey = narrativeKey(String(character.name ?? ""));
       const existingID = nameKey ? characterNames.get(nameKey) : undefined;
+      const sourceID = typeof character.id === "string" ? character.id.trim() : "";
       const id = existingID ?? (typeof character.id === "string" && character.id.trim()
         ? character.id.trim()
         : `${part.segment.id}-character-${characters.length + 1}`);
+      if (sourceID) characterIDMap.set(sourceID, id);
       if (existingID) continue;
-      const normalized = { ...character, id };
+      const normalized: Record<string, unknown> = { ...character, id };
+      if (Array.isArray(normalized.relationships)) {
+        normalized.relationships = (normalized.relationships as Record<string, unknown>[]).map((relationship) => ({
+          ...relationship,
+          characterID: characterIDMap.get(String(relationship.characterID ?? "")) ?? relationship.characterID,
+        }));
+      }
       characters.push(normalized);
       if (nameKey) characterNames.set(nameKey, id);
     }
+    for (const character of characters) {
+      if (Array.isArray(character.relationships)) {
+        character.relationships = (character.relationships as Record<string, unknown>[]).map((relationship) => ({
+          ...relationship,
+          characterID: characterIDMap.get(String(relationship.characterID ?? "")) ?? relationship.characterID,
+        }));
+      }
+    }
+    const sectionIDMap = new Map<string, string>();
     const partSections = Array.isArray(value.sections) ? value.sections as Record<string, unknown>[] : [];
     for (let index = 0; index < partSections.length; index++) {
       const section = partSections[index];
@@ -602,9 +620,39 @@ export function mergeBoundedExtractionParts(
       if (sectionIDs.has(id)) id = `${part.segment.id}-${index + 1}-${requestedID}`;
       while (sectionIDs.has(id)) id = `${id}-next`;
       sectionIDs.add(id);
-      sections.push({ ...section, id });
+      sectionIDMap.set(requestedID, id);
+      const normalizedSection: Record<string, unknown> = { ...section, id };
+      if (Array.isArray(normalizedSection.participatingCharacterIDs)) {
+        normalizedSection.participatingCharacterIDs = (normalizedSection.participatingCharacterIDs as unknown[])
+          .map((characterID) => characterIDMap.get(String(characterID)) ?? characterID);
+      }
+      sections.push(normalizedSection);
     }
-    if (Array.isArray(value.relationships)) relationships.push(...value.relationships as Record<string, unknown>[]);
+    if (Array.isArray(value.relationships)) {
+      relationships.push(...(value.relationships as Record<string, unknown>[]).map((relationship) => ({
+        ...relationship,
+        fromCharacterID: typeof relationship.fromCharacterID === "string" ? (characterIDMap.get(relationship.fromCharacterID) ?? relationship.fromCharacterID) : relationship.fromCharacterID,
+        toCharacterID: typeof relationship.toCharacterID === "string" ? (characterIDMap.get(relationship.toCharacterID) ?? relationship.toCharacterID) : relationship.toCharacterID,
+      })));
+    }
+    const remapKnowledge = (record: Record<string, unknown>): Record<string, unknown> => ({
+      ...record,
+      characterID: typeof record.characterID === "string" ? (characterIDMap.get(record.characterID) ?? record.characterID) : record.characterID,
+      fromCharacterID: typeof record.fromCharacterID === "string" ? (characterIDMap.get(record.fromCharacterID) ?? record.fromCharacterID) : record.fromCharacterID,
+      toCharacterID: typeof record.toCharacterID === "string" ? (characterIDMap.get(record.toCharacterID) ?? record.toCharacterID) : record.toCharacterID,
+      sectionID: typeof record.sectionID === "string" ? (sectionIDMap.get(record.sectionID) ?? record.sectionID) : record.sectionID,
+    });
+    const partKnowledgeValue = value.knowledge;
+    if (partKnowledgeValue && typeof partKnowledgeValue === "object") {
+      const partKnowledge = partKnowledgeValue as Record<string, unknown>;
+      for (const key of ["characterKnowledge", "relationshipDevelopments", "revelationTiming"]) {
+        if (Array.isArray(partKnowledge[key])) {
+          (partKnowledge[key] as Record<string, unknown>[]).forEach((record) => {
+            (partKnowledge[key] as Record<string, unknown>[])[(partKnowledge[key] as Record<string, unknown>[]).indexOf(record)] = remapKnowledge(record);
+          });
+        }
+      }
+    }
   }
   const arrayFrom = (value: unknown): Record<string, unknown>[] => Array.isArray(value) ? value as Record<string, unknown>[] : [];
   const partKnowledge = orderedParts.map((part) => part.value.knowledge).filter((value) => value && typeof value === "object") as Record<string, unknown>[];

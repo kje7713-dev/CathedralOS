@@ -6501,6 +6501,9 @@ export async function runSuggestionJob(
               return;
             }
             if (action.startsWith("integrated-blueprint-extraction") && activeBoundedExtraction) {
+              if (!isCompleteProviderResponse(providerResult.finishReason)) {
+                throw new OutlineOutputExhaustedError();
+              }
               const partial = parseOutlineJSON<Record<string, unknown>>(content, providerResult.finishReason);
               const checkpoint = (planningState.boundedExtraction as BoundedExtractionCheckpoint | undefined);
               if (!checkpoint) throw new Error("bounded extraction checkpoint was not initialized");
@@ -7647,7 +7650,10 @@ export async function runSuggestionJob(
       return;
     }
     const integratedRetryStage = body.planningPath === INTEGRATED_BLUEPRINT_PATH &&
-      (planningState.phase === "creative_response_invalid" || planningState.phase === "extraction_in_progress");
+      (planningState.phase === "creative_response_invalid" ||
+        planningState.phase === "extraction_in_progress" ||
+        planningState.phase === "extraction_global_in_progress" ||
+        planningState.phase === "extraction_batch_in_progress");
     const retryCount = planningState.phase === "creative_response_invalid"
       ? Number(planningState.creativeAttemptCount ?? 0)
       : Number(planningState.extractionAttemptCount ?? 0);

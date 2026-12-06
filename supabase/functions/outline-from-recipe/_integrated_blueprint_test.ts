@@ -119,6 +119,38 @@ Deno.test("bounded extraction merge is deterministic, ordered, and does not call
   assertEquals(parsed.characters.map((character) => character.id), ["mara"]);
 });
 
+Deno.test("bounded extraction merge remaps cross-batch character and section references", () => {
+  const result = mergeBoundedExtractionParts(undefined, [
+    {
+      segment: { id: "source-a", ordinal: 0, startOffset: 0, endOffset: 10, text: "first" },
+      value: {
+        characters: [{ id: "mara-a", name: "Mara" }],
+        sections: [{ id: "s1", title: "First", participatingCharacterIDs: ["mara-a"] }],
+        knowledge: { characterKnowledge: [{ characterID: "mara-a", knownFacts: ["the rule"], withheldFacts: [] }], relationshipDevelopments: [], revelationTiming: [] },
+      },
+    },
+    {
+      segment: { id: "source-b", ordinal: 1, startOffset: 10, endOffset: 20, text: "second" },
+      value: {
+        characters: [{ id: "mara-b", name: "Mara" }, { id: "ivo-b", name: "Ivo" }],
+        relationships: [{ fromCharacterID: "mara-b", toCharacterID: "ivo-b", nature: "trust" }],
+        sections: [{ id: "s1", title: "Second", participatingCharacterIDs: ["mara-b", "ivo-b"] }],
+        knowledge: {
+          characterKnowledge: [{ characterID: "mara-b", knownFacts: ["the cost"], withheldFacts: [] }],
+          relationshipDevelopments: [{ fromCharacterID: "mara-b", toCharacterID: "ivo-b", development: "trust breaks", sectionID: "s1" }],
+          revelationTiming: [{ revelation: "the cost", sectionID: "s1" }],
+        },
+      },
+    },
+  ]);
+  assertEquals((result.characters as any[]).map((character) => character.id), ["mara-a", "ivo-b"]);
+  assertEquals((result.sections as any[]).map((section) => section.id), ["s1", "source-b-1-s1"]);
+  assertEquals((result.sections as any[])[1].participatingCharacterIDs, ["mara-a", "ivo-b"]);
+  assertEquals((result.relationships as any[])[0].fromCharacterID, "mara-a");
+  assertEquals((result.knowledge as any).relationshipDevelopments[0].sectionID, "source-b-1-s1");
+  assertEquals((result.knowledge as any).revelationTiming[0].sectionID, "source-b-1-s1");
+});
+
 Deno.test("integrated extraction schema uses only the provider strict subset", () => {
   const unsupported = new Set(["minLength", "maxLength", "pattern", "minimum", "maximum", "minItems", "maxItems", "uniqueItems", "format"]);
   const visit = (value: unknown): void => {
