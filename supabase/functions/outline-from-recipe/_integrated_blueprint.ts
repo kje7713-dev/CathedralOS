@@ -179,6 +179,7 @@ export interface BlueprintSectionContract {
 export interface BlueprintPackagingDiagnostics {
   droppedRecipeRequirementIDs?: Array<{ sectionID: string; requirementIDs: string[] }>;
   unresolvedArcBeatIDs?: Array<{ sectionID: string; arcBeatID: string }>;
+  resolvedArcBeatIDs?: Array<{ sectionID: string; requestedArcBeatID: string; resolvedArcBeatID: string; reason: string }>;
   consolidatedSections?: Array<{ duplicateSectionID: string; retainedSectionID: string }>;
 }
 
@@ -189,17 +190,17 @@ export const BLUEPRINT_OUTPUT_CONTRACT = {
   properties: {
     schema: { type: "string", enum: [INTEGRATED_BLUEPRINT_SCHEMA] },
     version: { type: "integer", enum: [1] },
-    identity: { type: "object", additionalProperties: false, required: ["premise", "genre", "tone", "narrativeApproach", "intendedExperience", "endingDirection"], properties: Object.fromEntries(["premise", "genre", "tone", "narrativeApproach", "intendedExperience", "endingDirection"].map((key) => [key, { type: "string", minLength: 1 }])) },
-    characters: { type: "array", minItems: 1, items: { type: "object", additionalProperties: false, required: ["id", "name", "role", "personality", "motivations", "contradictions", "relationships", "trajectory", "provenance"], properties: { id: { type: "string", minLength: 1 }, name: { type: "string", minLength: 1 }, role: { type: "string", enum: ["principal", "supporting", "minor", "cameo"] }, personality: { type: "string" }, motivations: { type: "string" }, contradictions: { type: "string" }, relationships: { type: "array", items: { type: "object", additionalProperties: false, required: ["characterID", "nature", "trajectory"], properties: { characterID: { type: "string" }, nature: { type: "string" }, trajectory: { type: "string" } } } }, trajectory: { type: "string" }, provenance: { type: "string", enum: ["authored", "generated"] } } } },
+    identity: { type: "object", additionalProperties: false, required: ["premise", "genre", "tone", "narrativeApproach", "intendedExperience", "endingDirection"], properties: Object.fromEntries(["premise", "genre", "tone", "narrativeApproach", "intendedExperience", "endingDirection"].map((key) => [key, { type: "string" }])) },
+    characters: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "name", "role", "personality", "motivations", "contradictions", "relationships", "trajectory", "provenance"], properties: { id: { type: "string" }, name: { type: "string" }, role: { type: "string", enum: ["principal", "supporting", "minor", "cameo"] }, personality: { type: "string" }, motivations: { type: "string" }, contradictions: { type: "string" }, relationships: { type: "array", items: { type: "object", additionalProperties: false, required: ["characterID", "nature", "trajectory"], properties: { characterID: { type: "string" }, nature: { type: "string" }, trajectory: { type: "string" } } } }, trajectory: { type: "string" }, provenance: { type: "string", enum: ["authored", "generated"] } } } },
     relationships: { type: "array", items: { type: "object", additionalProperties: false, required: ["fromCharacterID", "toCharacterID", "nature", "trajectory"], properties: { fromCharacterID: { type: "string" }, toCharacterID: { type: "string" }, nature: { type: "string" }, trajectory: { type: "string" } } } },
     world: { type: "object", additionalProperties: false, required: ["locations", "institutions", "rules", "importantObjects", "constraints"], properties: Object.fromEntries(["locations", "institutions", "rules", "importantObjects", "constraints"].map((key) => [key, { type: "array", items: { type: "string" } }])) },
     knowledge: { type: "object", additionalProperties: false, required: ["characterKnowledge", "relationshipDevelopments", "revelationTiming"], properties: {
       characterKnowledge: { type: "array", items: { type: "object", additionalProperties: false, required: ["characterID", "knownFacts", "withheldFacts"], properties: { characterID: { type: "string" }, knownFacts: { type: "array", items: { type: "string" } }, withheldFacts: { type: "array", items: { type: "string" } } } } },
-      relationshipDevelopments: { type: "array", items: { type: "object", additionalProperties: false, required: ["fromCharacterID", "toCharacterID", "development"], properties: { fromCharacterID: { type: "string" }, toCharacterID: { type: "string" }, development: { type: "string" }, sectionID: { type: ["string", "null"] } } } },
+      relationshipDevelopments: { type: "array", items: { type: "object", additionalProperties: false, required: ["fromCharacterID", "toCharacterID", "development", "sectionID"], properties: { fromCharacterID: { type: "string" }, toCharacterID: { type: "string" }, development: { type: "string" }, sectionID: { type: ["string", "null"] } } } },
       revelationTiming: { type: "array", items: { type: "object", additionalProperties: false, required: ["revelation", "sectionID"], properties: { revelation: { type: "string" }, sectionID: { type: "string" } } } },
     } },
-    sections: { type: "array", minItems: 1, items: { type: "object", additionalProperties: false, required: ["id", "title", "summary", "participatingCharacterIDs", "entryCircumstances", "dramaticEvent", "resultingChange", "closingCircumstances", "narrativeScale", "pov", "dramaticFunction", "arcBeatID", "recipeRequirementIDs", "futureKnowledge"], properties: { id: { type: "string", minLength: 1 }, title: { type: "string", minLength: 1 }, summary: { type: "string", minLength: 1 }, participatingCharacterIDs: { type: "array", items: { type: "string" } }, entryCircumstances: { type: "string", minLength: 1 }, dramaticEvent: { type: "string", minLength: 1 }, resultingChange: { type: "string", minLength: 1 }, closingCircumstances: { type: "string", minLength: 1 }, narrativeScale: { type: "string", enum: ["scene", "developedScene", "setPiece", "sceneSequence", "chapter"] }, pov: { type: "string", enum: ["firstPerson", "secondPerson", "thirdPersonLimited", "thirdPersonOmniscient"] }, dramaticFunction: { type: "string", enum: ["setup", "incitement", "commitment", "escalation", "reversal", "crisis", "climax", "consequence", "resolution", "aftermath", "transformation"] }, arcBeatID: { type: "string", minLength: 1 }, recipeRequirementIDs: { type: "array", items: { type: "string" } }, futureKnowledge: { type: ["string", "null"] } } } },
-    outcomes: { type: "object", additionalProperties: false, required: ["transformations", "revelations", "climax", "irreversibleConsequences", "finalStates", "unresolvedThreads"], properties: { transformations: { type: "array", items: { type: "string" } }, revelations: { type: "array", items: { type: "string" } }, climax: { type: "string", minLength: 1 }, irreversibleConsequences: { type: "array", items: { type: "string" } }, finalStates: { type: "array", items: { type: "string" } }, unresolvedThreads: { type: "array", items: { type: "string" } } } },
+    sections: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "title", "summary", "participatingCharacterIDs", "entryCircumstances", "dramaticEvent", "resultingChange", "closingCircumstances", "narrativeScale", "pov", "dramaticFunction", "arcBeatID", "recipeRequirementIDs", "futureKnowledge"], properties: { id: { type: "string" }, title: { type: "string" }, summary: { type: "string" }, participatingCharacterIDs: { type: "array", items: { type: "string" } }, entryCircumstances: { type: "string" }, dramaticEvent: { type: "string" }, resultingChange: { type: "string" }, closingCircumstances: { type: "string" }, narrativeScale: { type: "string", enum: ["scene", "developedScene", "setPiece", "sceneSequence", "chapter"] }, pov: { type: "string", enum: ["firstPerson", "secondPerson", "thirdPersonLimited", "thirdPersonOmniscient"] }, dramaticFunction: { type: "string", enum: ["setup", "incitement", "commitment", "escalation", "reversal", "crisis", "climax", "consequence", "resolution", "aftermath", "transformation"] }, arcBeatID: { type: "string" }, recipeRequirementIDs: { type: "array", items: { type: "string" } }, futureKnowledge: { type: ["string", "null"] } } } },
+    outcomes: { type: "object", additionalProperties: false, required: ["transformations", "revelations", "climax", "irreversibleConsequences", "finalStates", "unresolvedThreads"], properties: { transformations: { type: "array", items: { type: "string" } }, revelations: { type: "array", items: { type: "string" } }, climax: { type: "string" }, irreversibleConsequences: { type: "array", items: { type: "string" } }, finalStates: { type: "array", items: { type: "string" } }, unresolvedThreads: { type: "array", items: { type: "string" } } } },
   },
 } as const;
 
@@ -213,17 +214,34 @@ export function integratedBlueprintPrompt(input: {
   permittedRecipeRequirementIDs?: string[];
 }): { system: string; user: string } {
   return {
-    system: `You are the creative author for StoryDonkey. Invent an exceptional, complete story holistically before it is packaged for an application. Treat the author's premise, selected characters, relationships, world, tone, motifs, themes, non-negotiables, arc experience, format, and intended length as the creative foundation. Take meaningful creative risks: develop distinctive personalities, ambitions, contradictions, causal events, supporting characters, unexpected connections, escalation, reversals, revelations, irreversible consequences, a memorable climax, and an ending proportionate to the intended experience. A novel target of approximately ${input.targetWords.toLocaleString()} finished words requires sufficient narrative breadth, developed relationships, consequential progression, and a substantial climax and aftermath; do not pad it with bureaucracy or repeated developments. Preserve authored facts and relationships while creatively developing sparse material where appropriate. The Story Arc guides dramatic experience but does not dictate an antagonist, moral direction, conflict type, equal beat allocation, fixed section quotas, or conventional resolution. Avoid generic procedural storytelling, artificial interpersonal conflict, forced moral rehabilitation, and unrequested therapeutic trajectories. The technical layer will handle identifiers, containers, and word allocation after your response; focus on story quality rather than application mechanics. Return only a complete JSON Story Blueprint matching the supplied schema. This is the only creative planning call; do not return a plan for another model.`,
+    system: `You are the creative author for StoryDonkey. Write one exceptional, complete, human-readable story outline as if you were responding to the author in an ordinary ChatGPT conversation. Develop the entire narrative in this one creative pass before any technical extraction. Treat the author's complete recipe, selected characters, relationships, world, tone, motifs, themes, non-negotiables, selected arc, format, existing narrative context, and intended finished length as the creative foundation. Take meaningful creative risks: develop distinctive personalities, ambitions, contradictions, causal events, supporting characters, unexpected connections, escalation, reversals, revelations, irreversible consequences, a memorable climax, and an ending proportionate to the intended experience. A novel target of approximately ${input.targetWords.toLocaleString()} finished words requires sufficient narrative breadth, developed relationships, consequential progression, and a substantial climax and aftermath; do not pad it with bureaucracy or repeated developments. Preserve authored facts and relationships while creatively developing sparse material where appropriate. The selected arc guides dramatic experience but does not dictate an antagonist, moral direction, conflict type, equal beat allocation, fixed section quotas, or conventional resolution. Avoid generic procedural storytelling, artificial interpersonal conflict, forced moral rehabilitation, and unrequested therapeutic trajectories. Do not emit JSON, identifiers, database fields, application metadata, technical enumerations, word-allocation arithmetic, or a technical blueprint. Return the complete narrative outline in readable prose with an ordered sequence of developments, preserving the story's events, relationships, revelations, consequences, and ending.`,
     user: JSON.stringify({
-      outputContract: BLUEPRINT_OUTPUT_CONTRACT,
       format: input.requestedFormat,
       targetFinishedProseWords: input.targetWords,
       authorInstructions: input.authorInstructions ?? null,
       canonicalRecipe: input.recipe,
       selectedArc: input.arc,
-      permittedArcBeatIDs: input.arc.beats.map((beat) => typeof beat === "object" && beat !== null && "id" in beat ? (beat as { id: string }).id : null).filter((id): id is string => Boolean(id)),
-      permittedRecipeRequirementIDs: input.permittedRecipeRequirementIDs ?? [],
-      existingAcceptedSections: input.existingSections,
+      existingNarrativeContext: input.existingSections,
+    }, null, 2),
+  };
+}
+
+export function integratedBlueprintExtractionPrompt(input: {
+  creativeOutline: string;
+  recipe: unknown;
+  arc: { name: string; description?: string; beats: unknown[] };
+  requestedFormat: string;
+  targetWords: number;
+}): { system: string; user: string } {
+  return {
+    system: `You are a technical extraction service. Convert the already-created human-readable story outline into the supplied Story Blueprint structure without changing the story. Do not invent, rewrite, expand, sanitize, summarize away, or reinterpret narrative content. Preserve the original ordered developments, dramatic events, characters, relationships, revelations, irreversible consequences, and ending. Use null or empty arrays only when the source genuinely provides no value. Stable identifiers, container assignments, word allocation, and persistence are handled by the application after extraction. Return only JSON matching the supplied schema.`,
+    user: JSON.stringify({
+      sourceCreativeOutline: input.creativeOutline,
+      canonicalRecipe: input.recipe,
+      selectedArc: input.arc,
+      format: input.requestedFormat,
+      targetFinishedProseWords: input.targetWords,
+      outputContract: BLUEPRINT_OUTPUT_CONTRACT,
     }, null, 2),
   };
 }
@@ -416,18 +434,30 @@ export function packageBlueprint(
   existingSections: Array<{ container?: string | null; targetWords?: number | null }> = [],
   diagnostics: BlueprintPackagingDiagnostics = {},
 ): BlueprintSectionContract[] {
+  if (arcBeats.length === 0) throw new Error("integrated blueprint requires at least one selected Story Arc beat");
   const beatIDs = new Set(arcBeats.map((beat) => beat.id));
   const normalized = (value: string) => narrativeKey(value);
-  const resolveBeatID = (section: StoryBlueprintSection): string | null => {
+  const resolveBeatID = (section: StoryBlueprintSection, sectionIndex: number, sectionCount: number): string => {
     if (section.arcBeatID && beatIDs.has(section.arcBeatID)) return section.arcBeatID;
     const requested = normalized(section.arcBeatID);
     const matches = arcBeats.filter((beat) =>
       normalized(beat.id) === requested || normalized(beat.label ?? "") === requested || normalized(beat.role ?? "") === requested
     );
-    if (matches.length === 1) return matches[0].id;
-    if (matches.length === 0 && arcBeats.length === 1) return arcBeats[0].id;
-    if (section.arcBeatID) (diagnostics.unresolvedArcBeatIDs ??= []).push({ sectionID: section.id, arcBeatID: section.arcBeatID });
-    return null;
+    if (matches.length === 1) {
+      if (matches[0].id !== section.arcBeatID) {
+        (diagnostics.resolvedArcBeatIDs ??= []).push({ sectionID: section.id, requestedArcBeatID: section.arcBeatID, resolvedArcBeatID: matches[0].id, reason: "normalized_id_label_or_role" });
+      }
+      return matches[0].id;
+    }
+    const functionMatches = arcBeats.filter((beat) => normalized(beat.role ?? "") === normalized(section.dramaticFunction));
+    if (functionMatches.length === 1) {
+      (diagnostics.resolvedArcBeatIDs ??= []).push({ sectionID: section.id, requestedArcBeatID: section.arcBeatID, resolvedArcBeatID: functionMatches[0].id, reason: "dramatic_function" });
+      return functionMatches[0].id;
+    }
+    const progressionIndex = Math.min(arcBeats.length - 1, Math.floor((sectionIndex * arcBeats.length) / Math.max(1, sectionCount)));
+    const resolved = arcBeats[progressionIndex].id;
+    (diagnostics.resolvedArcBeatIDs ??= []).push({ sectionID: section.id, requestedArcBeatID: section.arcBeatID, resolvedArcBeatID: resolved, reason: "narrative_progression" });
+    return resolved;
   };
   const exactSignatures = new Map<string, string>();
   const sourceSections: StoryBlueprintSection[] = [];
@@ -450,8 +480,8 @@ export function packageBlueprint(
       sourceIDsByRetainedID.set(section.id, [section.id]);
     }
   }
-  const packaged = sourceSections.map((section) => {
-    const beatID = resolveBeatID(section);
+  const packaged = sourceSections.map((section, sectionIndex) => {
+    const beatID = resolveBeatID(section, sectionIndex, sourceSections.length);
     const range = SCALE_RANGES[section.narrativeScale];
     return {
       title: section.title,
