@@ -6391,6 +6391,7 @@ Deno.test("integrated worker completes one fixture-backed creative lifecycle wit
     actions.push(request.action);
     if (request.action === "integrated-blueprint-creative") {
       assertEquals(request.providerOptions?.responseFormat, undefined);
+      assertEquals((request.providerOptions?.promptCacheKey?.length ?? 0) <= 64, true);
       assertEquals(request.model.provider_model, "gpt-6-luna");
       await request.beforeSettlement?.(creativeResponse, { content: creativeResponse, finishReason: "stop" }, { attemptKey: "integrated-fixture-creative" });
     } else {

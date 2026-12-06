@@ -6311,8 +6311,13 @@ export async function runSuggestionJob(
       await updateRun({ diagnostics });
       const stablePrefixHash = await sha256Hex(system);
       const projectIdentity = body.recipe?.project?.id ?? body.outline_id ?? "unknown";
-      const promptCacheKey = `cath:outline:${projectIdentity}:${provenance.sourceRecipeHash}:${stageFamily}:pcv2:promptv4`;
-      const promptCacheKeyHash = await sha256Hex(promptCacheKey);
+      // OpenAI limits prompt_cache_key to 64 characters. Keep the full
+      // semantic identity in telemetry, but send a deterministic digest to
+      // the provider so long project/recipe identities cannot turn a valid
+      // generation request into a preflight 400.
+      const promptCacheIdentity = `cath:outline:${projectIdentity}:${provenance.sourceRecipeHash}:${stageFamily}:pcv2:promptv4`;
+      const promptCacheKey = await sha256Hex(promptCacheIdentity);
+      const promptCacheKeyHash = await sha256Hex(promptCacheIdentity);
       await touchLease();
       const semanticRepairCheckpoint = action === "outline-semantic-repair-batch" &&
         diagnostics.semanticRepairProviderCheckpoint &&
