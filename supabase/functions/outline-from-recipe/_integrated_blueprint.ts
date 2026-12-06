@@ -170,7 +170,8 @@ export async function validateBoundedExtractionCheckpoint(
   checkpoint: BoundedExtractionCheckpoint,
   source: string,
 ): Promise<boolean> {
-  if (!checkpoint.sourceHash || await extractionHash(source) !== checkpoint.sourceHash) return false;
+  if (checkpoint.schemaVersion !== "integrated-bounded-extraction-v1" ||
+    !checkpoint.sourceHash || await extractionHash(source) !== checkpoint.sourceHash) return false;
   const segments = [...checkpoint.segments].sort((a, b) => a.ordinal - b.ordinal);
   if (!segments.length || segments[0].startOffset !== 0 || segments.at(-1)?.endOffset !== source.length) return false;
   for (let index = 0; index < segments.length; index++) {
@@ -181,13 +182,19 @@ export async function validateBoundedExtractionCheckpoint(
     if (segment.segmentHash && await extractionHash(segment.text) !== segment.segmentHash) return false;
   }
   const batchIDs = new Set<string>();
-  for (const batch of checkpoint.batches) {
+  const coveredSegments = new Set<string>();
+  const batches = [...checkpoint.batches].sort((a, b) => a.ordinal - b.ordinal);
+  for (let index = 0; index < batches.length; index++) {
+    const batch = batches[index];
     if (batchIDs.has(batch.id) || !batch.segmentIDs.length || batch.segmentIDs.some((id) => !segments.some((segment) => segment.id === id))) return false;
+    if (batch.ordinal !== index || batch.segmentIDs.some((id) => coveredSegments.has(id))) return false;
     batchIDs.add(batch.id);
-    if (batch.status === "completed" && (!batch.output || !batch.outputHash || await extractionHash(JSON.stringify(batch.output)) !== batch.outputHash)) return false;
+    batch.segmentIDs.forEach((id) => coveredSegments.add(id));
+    if (batch.status === "completed" && (!batch.output || !batch.outputHash || !batch.attemptKey || await extractionHash(JSON.stringify(batch.output)) !== batch.outputHash)) return false;
   }
-  if (checkpoint.global && (!checkpoint.globalOutputHash || await extractionHash(JSON.stringify(checkpoint.global)) !== checkpoint.globalOutputHash)) return false;
-  return true;
+  if (coveredSegments.size !== segments.length) return false;
+  if (checkpoint.global && (!checkpoint.globalOutputHash || !checkpoint.globalAttemptKey || await extractionHash(JSON.stringify(checkpoint.global)) !== checkpoint.globalOutputHash)) return false;
+  return !checkpoint.global || Boolean(checkpoint.globalAttemptKey);
 }
 
 /** Append a continuation at a natural boundary without imposing a new
