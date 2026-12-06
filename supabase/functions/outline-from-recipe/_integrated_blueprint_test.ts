@@ -46,6 +46,18 @@ Deno.test("technical extraction carries the narrative artifact into the correcte
   assertEquals(prompt.system.includes("creative pass"), false);
 });
 
+Deno.test("integrated extraction schema uses only the provider strict subset", () => {
+  const unsupported = new Set(["minLength", "maxLength", "pattern", "minimum", "maximum", "minItems", "maxItems", "uniqueItems", "format"]);
+  const visit = (value: unknown): void => {
+    if (!value || typeof value !== "object") return;
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      assertEquals(unsupported.has(key), false, `unsupported strict-schema keyword: ${key}`);
+      visit(child);
+    }
+  };
+  visit(BLUEPRINT_OUTPUT_CONTRACT);
+});
+
 Deno.test("packaging preserves event identity and order without creative repair", () => {
   const blueprint = parseStoryBlueprint(fixture());
   const packaged = packageBlueprint(blueprint, [{ id: "setup" }, { id: "climax" }]);

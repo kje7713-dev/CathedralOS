@@ -6366,7 +6366,7 @@ export async function runSuggestionJob(
           if (validateResponse) await validateResponse(providerResult.content, providerResult.finishReason);
           return providerResult.content;
         },
-        beforeSettlement: action === "outline-semantic-repair-batch" || action === "integrated-blueprint-creative"
+        beforeSettlement: action === "outline-semantic-repair-batch" || action === "integrated-blueprint-creative" || action === "integrated-blueprint-extraction"
           ? async (content, providerResult, context) => {
             if (action === "integrated-blueprint-creative") {
               const checkpointDiagnostics = {
@@ -6381,6 +6381,22 @@ export async function runSuggestionJob(
               };
               diagnostics = checkpointDiagnostics;
               await updateRun({ story_blueprint_raw_response: content, diagnostics: checkpointDiagnostics });
+              return;
+            }
+            if (action === "integrated-blueprint-extraction") {
+              const extractedBlueprint = parseStoryBlueprint(parseOutlineJSON(content, providerResult.finishReason));
+              const checkpointDiagnostics = {
+                ...diagnostics,
+                stage: "integrated_extraction_checkpointed",
+                integratedExtractionProviderCheckpoint: {
+                  action,
+                  finishReason: providerResult.finishReason ?? null,
+                  attemptKey: context.attemptKey,
+                  checkpointedAt: new Date().toISOString(),
+                },
+              };
+              diagnostics = checkpointDiagnostics;
+              await updateRun({ story_blueprint: extractedBlueprint, diagnostics: checkpointDiagnostics });
               return;
             }
             // The checkpoint must be parseable before settlement. Replacement
@@ -6632,6 +6648,9 @@ export async function runSuggestionJob(
       const packagingDiagnostics: BlueprintPackagingDiagnostics = {};
       const packaged = packageBlueprint(packagingBlueprint, body.arcTemplate.beats, integratedTarget, body.existingSections ?? [], packagingDiagnostics);
       diagnostics = { ...diagnostics, packagingDiagnostics };
+      if ((packagingDiagnostics.unresolvedArcBeatIDs?.length ?? 0) > 0) {
+        throw new Error(`integrated blueprint contains unresolved Story Arc beat IDs: ${packagingDiagnostics.unresolvedArcBeatIDs!.map((item) => `${item.sectionID}:${item.arcBeatID}`).join(", ")}`);
+      }
       const suggestions: Suggestion[] = packaged.map((section) => ({
         ...section,
         storyArcBeatID: section.storyArcBeatID as string,

@@ -6393,6 +6393,7 @@ Deno.test("integrated worker completes one fixture-backed creative lifecycle wit
     } else {
       assertEquals(request.action, "integrated-blueprint-extraction");
       assertEquals(request.providerOptions?.responseFormat?.type, "json_schema");
+      await request.beforeSettlement?.(rawResponse, { content: rawResponse, finishReason: "stop" }, { attemptKey: "integrated-fixture-extraction" });
     }
     return { featureResult: rawResponse, charged: true, actualCharge: 1, remainingCredits: 99 } as any;
   };
@@ -6406,6 +6407,7 @@ Deno.test("integrated worker completes one fixture-backed creative lifecycle wit
   assertEquals(actions, ["integrated-blueprint-creative", "integrated-blueprint-extraction"]);
   assertEquals(db.row.story_blueprint_raw_response, rawResponse);
   assertEquals(db.row.story_blueprint.identity.premise, "A route closes");
+  assertEquals(db.row.diagnostics.integratedExtractionProviderCheckpoint.action, "integrated-blueprint-extraction");
   assertEquals(db.row.suggestions.map((item: any) => item.blueprintSectionID), ["integrated-s1", "integrated-s2"]);
   assertEquals(db.row.planning_path, "integrated_blueprint_v1");
   assertEquals(db.row.planning_state.phase, "completed");
