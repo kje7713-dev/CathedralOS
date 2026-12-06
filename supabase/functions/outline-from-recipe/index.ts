@@ -57,6 +57,7 @@ import {
   integratedBlueprintBoundedExtractionPrompt,
   mergeBoundedExtractionParts,
   segmentCreativeOutline,
+  appendCreativeContinuation,
   type BoundedExtractionCheckpoint,
   integratedBlueprintContinuationPrompt,
   packageBlueprint,
@@ -1575,6 +1576,7 @@ type SuggestionLLMCall = (
   action: string,
   validateResponse?: (content: string, finishReason?: string) => unknown | Promise<unknown>,
   stageModel?: GenerationModel,
+  callIdentity?: string,
 ) => Promise<SuggestionLLMResult>;
 
 interface Suggestion {
@@ -6321,6 +6323,7 @@ export async function runSuggestionJob(
       action,
       validateResponse,
       stageModel = model,
+      callIdentity = action,
     ) => {
       workerSlice.beginDispatch();
       const messages: LLMMessage[] = [
@@ -6390,8 +6393,11 @@ export async function runSuggestionJob(
         : undefined;
       let result: any;
       const providerStartedAt = Date.now();
+      const stageConfig = integratedStageExecutionConfig(stageModel);
+      const executionMaxOutputTokens = action.startsWith("integrated-blueprint")
+        ? stageConfig.outputLimit
+        : maxOutputTokens;
       try {
-        const stageConfig = integratedStageExecutionConfig(stageModel);
         const stageServiceTier = stageConfig.serviceTier;
         const stageBillableModel = stageConfig.billingModel;
         result = await billableLLM({
@@ -6400,7 +6406,7 @@ export async function runSuggestionJob(
         action,
         model: stageBillableModel,
         messages,
-        maxOutputTokens,
+        maxOutputTokens: executionMaxOutputTokens,
         providerOptions: {
           responseFormat,
           ...(supportsCustomTemperature(stageModel) ? { temperature: 0.7 } : {}),
@@ -6414,14 +6420,24 @@ export async function runSuggestionJob(
         stablePrefixHash,
         usageContext: {
           generationLengthMode: "outline",
-          outputBudget: maxOutputTokens,
-          idempotencyKey: `${runId}:${action}`,
+          outputBudget: executionMaxOutputTokens,
+          // Continuations and extraction batches are separate logical stages.
+          // Their stable identities must survive worker replay without
+          // collapsing all retries into the initial creative stage.
+          idempotencyKey: `${runId}:${callIdentity}`,
           featureRunID: runId,
           promptBytes: measuredPrompt.promptBytes,
           stablePrefixBytes: new TextEncoder().encode(system).byteLength,
           volatileBytes: new TextEncoder().encode(user).byteLength,
           logicalStageKey: `${runId}:${stageFamily}`,
           promptCacheKeyHash,
+          effectiveRequestConfiguration: {
+            model: stageModel.provider_model,
+            serviceTier: stageServiceTier ?? "default",
+            responseFormat: responseFormat ? "structured" : "plain_text",
+            sendsCompletionLimit: stageServiceTier !== "fast",
+            outputLimit: executionMaxOutputTokens,
+          },
         },
         onProviderSuccess: async (providerResult) => {
           if (validateResponse) await validateResponse(providerResult.content, providerResult.finishReason);
@@ -6444,11 +6460,15 @@ export async function runSuggestionJob(
                 };
                 diagnostics = invalidDiagnostics;
                 planningState = { ...planningState, phase: "creative_response_invalid", nextAction: "integrated-creative-retry" };
-                await updateRun({ planning_state: planningState, diagnostics: invalidDiagnostics, story_blueprint_raw_response: null });
+                // Never erase a previously checkpointed artifact because a
+                // later provider response was empty or unusable. The failed
+                // attempt is represented in planning_state/diagnostics; the
+                // last valid artifact remains authoritative.
+                await updateRun({ planning_state: planningState, diagnostics: invalidDiagnostics });
                 throw new Error("integrated creative outline was empty or whitespace-only");
               }
               const persistedContent = creativeCheckpointPrefix
-                ? `${creativeCheckpointPrefix}\n\n${content.trim()}`
+                ? appendCreativeContinuation(creativeCheckpointPrefix, content)
                 : content;
               const complete = isCompleteProviderResponse(providerResult.finishReason);
               const checkpointDiagnostics = {
@@ -6696,10 +6716,18 @@ export async function runSuggestionJob(
         authorInstructions: body.hint,
         permittedRecipeRequirementIDs: deriveRecipeObligations(body.recipe as any).map((obligation) => obligation.id),
       });
-      planningState = { ...planningState, path: INTEGRATED_BLUEPRINT_PATH, phase: "creative_pending", nextAction: "integrated-creative" };
+      const persistedIntegratedState = planningState.path === INTEGRATED_BLUEPRINT_PATH &&
+        typeof planningState.phase === "string" &&
+        planningState.phase !== "start";
+      // Recovery owns the next action. Only a brand-new integrated run gets
+      // the initial creative state; a worker must never reset an incomplete,
+      // checkpointed, or extraction state back to creative_pending.
+      planningState = persistedIntegratedState
+        ? { ...planningState, path: INTEGRATED_BLUEPRINT_PATH }
+        : { ...planningState, path: INTEGRATED_BLUEPRINT_PATH, phase: "creative_pending", nextAction: "integrated-creative" };
       diagnostics = {
         ...diagnostics,
-        stage: "integrated_creative_pending",
+        stage: persistedIntegratedState ? String(planningState.phase) : "integrated_creative_pending",
         planningPath: INTEGRATED_BLUEPRINT_PATH,
         integratedStageModels: {
           creative: model.provider_model,
@@ -6754,9 +6782,12 @@ export async function runSuggestionJob(
             OUTLINE_OUTPUT_TOKEN_BUDGET,
             undefined,
             "integrated-blueprint-creative",
+            undefined,
+            model,
+            `integrated-blueprint-creative-continuation-${creativeAttemptCount + 1}`,
           );
           creativeCheckpointPrefix = null;
-          creativeContent = `${creativeContent}\n\n${continuationResult.content.trim()}`;
+          creativeContent = appendCreativeContinuation(creativeContent, continuationResult.content);
           if (!isCompleteProviderResponse(continuationResult.finishReason)) {
             throw new SuggestionWorkerYield();
           }
@@ -6791,6 +6822,9 @@ export async function runSuggestionJob(
             OUTLINE_OUTPUT_TOKEN_BUDGET,
             undefined,
             "integrated-blueprint-creative",
+            undefined,
+            model,
+            "integrated-blueprint-creative-initial",
           );
           creativeContent = raw.content;
           // Keep the one-provider-dispatch-per-worker-slice invariant. The
@@ -6870,6 +6904,7 @@ export async function runSuggestionJob(
               "integrated-blueprint-extraction-global",
               (content, finishReason) => { parseOutlineJSON(content, finishReason); },
               extractionModel!,
+              "integrated-blueprint-extraction-global",
             );
             activeBoundedExtraction = null;
             throw new SuggestionWorkerYield();
@@ -6898,6 +6933,7 @@ export async function runSuggestionJob(
               `integrated-blueprint-extraction-batch-${pendingBatch.ordinal}`,
               (content, finishReason) => { parseOutlineJSON(content, finishReason); },
               extractionModel!,
+              pendingBatch.id,
             );
             activeBoundedExtraction = null;
             throw new SuggestionWorkerYield();
@@ -6941,6 +6977,7 @@ export async function runSuggestionJob(
           "integrated-blueprint-extraction",
           (content, finishReason) => parseStoryBlueprint(parseOutlineJSON(content, finishReason)),
           extractionModel!,
+          "integrated-blueprint-extraction-single",
         );
         resolvedBlueprint = parseStoryBlueprint(parseOutlineJSON(extracted.content, extracted.finishReason));
         }

@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertStringIncludes, assertThrows } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { assertDistinctBlueprintNarrative, assessAuthoredCharacterCoverage, blueprintContextForSection, integratedBlueprintBoundedExtractionPrompt, integratedBlueprintContinuationPrompt, integratedBlueprintExtractionPrompt, integratedBlueprintPrompt, mergeBoundedExtractionParts, packageBlueprint, parseStoryBlueprint, projectedBlueprintWords, segmentCreativeOutline, BLUEPRINT_OUTPUT_CONTRACT, type StoryBlueprintSection } from "./_integrated_blueprint.ts";
+import { appendCreativeContinuation, assertDistinctBlueprintNarrative, assessAuthoredCharacterCoverage, blueprintContextForSection, integratedBlueprintBoundedExtractionPrompt, integratedBlueprintContinuationPrompt, integratedBlueprintExtractionPrompt, integratedBlueprintPrompt, mergeBoundedExtractionParts, packageBlueprint, parseStoryBlueprint, projectedBlueprintWords, segmentCreativeOutline, BLUEPRINT_OUTPUT_CONTRACT, type StoryBlueprintSection } from "./_integrated_blueprint.ts";
 
 function fixture(): any {
   return {
@@ -58,6 +58,17 @@ Deno.test("creative continuation carries the saved artifact and forbids rewritin
   assertStringIncludes(prompt.system, "do not repeat, rewrite");
   assertStringIncludes(prompt.user, "existingCreativeOutline");
   assertStringIncludes(prompt.user, "Mara opens the archive");
+});
+
+Deno.test("creative continuation preserves interrupted sentences and removes only exact replay overlap", () => {
+  assertEquals(
+    appendCreativeContinuation("The gate collapses mid-sentence", "and the route closes."),
+    "The gate collapses mid-sentence and the route closes.",
+  );
+  assertEquals(
+    appendCreativeContinuation("The route closes.\n\n", "The route closes.\n\nMara chooses the cost."),
+    "The route closes.\n\nMara chooses the cost.",
+  );
 });
 
 Deno.test("creative source segmentation preserves every byte, order, and stable span identity", () => {

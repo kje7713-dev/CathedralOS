@@ -6543,6 +6543,58 @@ Deno.test("integrated worker interruption matrix replays durable identities with
   }
 });
 
+Deno.test("integrated worker resumes an incomplete creative artifact across real worker invocations before extraction", async () => {
+  const baseBody = await executableWorkerBody();
+  const body = { ...baseBody, planningPath: "integrated_blueprint_v1", requestedFormat: "shortStory" } as any;
+  const blueprint = {
+    schema: "cathedralos.story_blueprint", version: 1,
+    identity: { premise: "A route closes", genre: "speculative", tone: "tense", narrativeApproach: "close", intendedExperience: "pressure", endingDirection: "costly survival" },
+    characters: [{ id: "character-1", name: "Character 1", role: "principal", personality: "alert", motivations: "survive", contradictions: "needs others", relationships: [], trajectory: "chooses responsibility", provenance: "authored" }],
+    relationships: [], world: { locations: ["the route"], institutions: [], rules: [], importantObjects: [], constraints: [] },
+    knowledge: { characterKnowledge: [{ characterID: "character-1", knownFacts: [], withheldFacts: [] }], relationshipDevelopments: [], revelationTiming: [{ revelation: "the route closes", sectionID: "s1" }] },
+    sections: [{ id: "s1", title: "The closing route", summary: "The route closes.", participatingCharacterIDs: ["character-1"], entryCircumstances: "The route is open.", dramaticEvent: "Character 1 crosses before dusk.", resultingChange: "The route closes.", closingCircumstances: "The old path is gone.", narrativeScale: "chapter", pov: "thirdPersonLimited", dramaticFunction: "resolution", arcBeatID: "beat-2", recipeRequirementIDs: [], futureKnowledge: null }],
+    outcomes: { transformations: ["Character 1 chooses responsibility"], revelations: ["the route closes"], climax: "The route closes", irreversibleConsequences: ["The old path is gone"], finalStates: ["Character 1 survives"], unresolvedThreads: [] },
+  };
+  const prefix = "# The Closing Route\n\nCharacter 1 reaches the route before dusk. The first gate collapses mid-sentence";
+  const suffix = " and leaves the old path permanently gone. The choice preserves another traveler at a cost.";
+  const db = new ExecutableRunDb(checkpointedWorkerRow(body));
+  const actions: string[] = [];
+  let creativeCalls = 0;
+  const billable = async (request: any) => {
+    actions.push(request.action);
+    if (request.action === "integrated-blueprint-creative") {
+      creativeCalls += 1;
+      const content = creativeCalls === 1 ? prefix : suffix;
+      const finishReason = creativeCalls === 1 ? "length" : "stop";
+      assertEquals(request.providerOptions?.responseFormat, undefined);
+      await request.beforeSettlement?.(content, { content, finishReason }, { attemptKey: `creative-${creativeCalls}` });
+      return { featureResult: content, charged: true, actualCharge: 1, remainingCredits: 99, providerResult: { content, finishReason } } as any;
+    }
+    assertEquals(request.action, "integrated-blueprint-extraction");
+    await request.beforeSettlement?.(JSON.stringify(blueprint), { content: JSON.stringify(blueprint), finishReason: "stop" }, { attemptKey: "extraction-1" });
+    return { featureResult: JSON.stringify(blueprint), charged: true, actualCharge: 1, remainingCredits: 99, providerResult: { content: JSON.stringify(blueprint), finishReason: "stop" } } as any;
+  };
+  const dependencies = { db, model: { provider_model: "gpt-6-luna" }, extractionModel: { provider_model: "gpt-6.1-sol", billing_multiplier: 1, cacheMode: "none" }, provider: {}, creditStore: {}, billableLLM: billable as any, scheduleContinuation: async () => {} };
+
+  await runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", dependencies);
+  assertEquals(actions, ["integrated-blueprint-creative"]);
+  assertEquals(db.row.status, "pending");
+  assertEquals(db.row.planning_state.phase, "creative_response_incomplete");
+  assertEquals(db.row.story_blueprint_raw_response, prefix);
+
+  await runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", dependencies);
+  assertEquals(actions, ["integrated-blueprint-creative", "integrated-blueprint-creative"]);
+  assertEquals(db.row.status, "pending");
+  assertEquals(db.row.planning_state.phase, "creative_response_received");
+  assertStringIncludes(db.row.story_blueprint_raw_response, prefix);
+  assertStringIncludes(db.row.story_blueprint_raw_response, suffix);
+
+  await runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", dependencies);
+  assertEquals(actions, ["integrated-blueprint-creative", "integrated-blueprint-creative", "integrated-blueprint-extraction"]);
+  assertEquals(db.row.status, "completed", db.row.error ?? "no error");
+  assertEquals(db.row.story_blueprint.sections[0].dramaticEvent, "Character 1 crosses before dusk.");
+});
+
 function outputExhaustedBilling(actions: string[]) {
   return async (request: any) => {
     actions.push(request.action);

@@ -25,6 +25,9 @@ Deno.test("isCompleteProviderResponse: token-limited and interrupted responses a
   assertEquals(isCompleteProviderResponse(undefined), true);
   assertEquals(isCompleteProviderResponse("stop"), true);
   assertEquals(isCompleteProviderResponse("completed"), true);
+  for (const status of ["failed", "queued", "in_progress", "cancelled", "canceled", "content_filter", "unknown_status"]) {
+    assertEquals(isCompleteProviderResponse(status), false, status);
+  }
   assertEquals(isCompleteProviderResponse("length"), false);
   assertEquals(isCompleteProviderResponse("max_output_tokens"), false);
   assertEquals(isCompleteProviderResponse("incomplete"), false);

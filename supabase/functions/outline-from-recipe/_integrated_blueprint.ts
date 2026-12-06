@@ -147,6 +147,31 @@ export interface BoundedExtractionCheckpoint {
   }>;
 }
 
+/** Append a continuation at a natural boundary without imposing a new
+ * paragraph on a sentence interrupted mid-stream. A small exact-overlap
+ * check removes only provider replay, never merely similar narrative. */
+export function appendCreativeContinuation(previous: string, continuation: string): string {
+  const left = previous.trimEnd();
+  let right = continuation.trimStart();
+  const maxOverlap = Math.min(200, left.length, right.length);
+  for (let overlap = maxOverlap; overlap >= 8; overlap--) {
+    if (left.slice(-overlap) === right.slice(0, overlap)) {
+      right = right.slice(overlap).trimStart();
+      break;
+    }
+  }
+  if (!right) return left;
+  if (!left) return right;
+  const headingOrParagraph = /^#{1,6}\s/.test(right);
+  const punctuation = /^[,.;:!?)]/.test(right);
+  const separator = punctuation
+    ? ""
+    : headingOrParagraph || /[.!?]$/.test(left)
+    ? "\n\n"
+    : " ";
+  return `${left}${separator}${right}`;
+}
+
 export interface AuthoredCharacterCoverage {
   selected: string[];
   represented: string[];

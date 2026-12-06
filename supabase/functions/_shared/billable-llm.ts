@@ -77,6 +77,7 @@ export interface BillableUsageContext {
   logicalStageKey?: string | null;
   attemptOrdinal?: number | null;
   promptCacheKeyHash?: string | null;
+  effectiveRequestConfiguration?: Record<string, unknown> | null;
 }
 
 /** Provider-specific knobs. Coherence-check sets `responseFormat` to enable
@@ -244,6 +245,7 @@ function providerAttemptRequestMetadata(
           strict: schema?.strict ?? null,
         } : null;
       })(),
+      effectiveRequestConfiguration: req.usageContext.effectiveRequestConfiguration ?? null,
     },
   };
 }
