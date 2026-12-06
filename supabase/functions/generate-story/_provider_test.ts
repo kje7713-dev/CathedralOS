@@ -16,9 +16,19 @@ import {
 import {
   OpenAIProvider,
   PROVIDER_TIMEOUT_MS,
+  isCompleteProviderResponse,
   reasoningEffortForModel,
   supportsCustomTemperature,
 } from "./_provider.ts";
+
+Deno.test("isCompleteProviderResponse: token-limited and interrupted responses are not complete artifacts", () => {
+  assertEquals(isCompleteProviderResponse(undefined), true);
+  assertEquals(isCompleteProviderResponse("stop"), true);
+  assertEquals(isCompleteProviderResponse("completed"), true);
+  assertEquals(isCompleteProviderResponse("length"), false);
+  assertEquals(isCompleteProviderResponse("max_output_tokens"), false);
+  assertEquals(isCompleteProviderResponse("incomplete"), false);
+});
 
 // ---------------------------------------------------------------------------
 // fetch stub — captures the outgoing request so we can assert URL + body shape.
