@@ -19,7 +19,8 @@ final class OutlineSuggestionIdentityContractTests: XCTestCase {
     private func makeSampleRequest(
         outlineID: UUID? = UUID(uuidString: "11111111-1111-1111-1111-111111111111"),
         projectLineageID: UUID? = UUID(uuidString: "22222222-2222-2222-2222-222222222222"),
-        requestedFormat: String? = "novel"
+        requestedFormat: String? = "novel",
+        planningPath: String? = OutlineSuggestionService.integratedPlanningPath
     ) -> OutlineSuggestionRequest {
         let projectPayload = PromptPackExportPayload.ProjectPayload(
             id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
@@ -63,7 +64,8 @@ final class OutlineSuggestionIdentityContractTests: XCTestCase {
             idempotencyKey: "",
             outline_id: outlineID,
             project_lineage_id: projectLineageID,
-            requestedFormat: requestedFormat
+            requestedFormat: requestedFormat,
+            planningPath: planningPath
         )
     }
 
@@ -93,6 +95,17 @@ final class OutlineSuggestionIdentityContractTests: XCTestCase {
             "Wire JSON must include requestedFormat so outline-from-recipe can choose prompt scale pre-billable")
     }
 
+    func testIntegratedOutlineRequestSelectsIntegratedPlanningPath() throws {
+        let request = makeSampleRequest()
+        let data = try JSONEncoder().encode(request)
+        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(
+            json["planningPath"] as? String,
+            OutlineSuggestionService.integratedPlanningPath,
+            "The Make the outline request must explicitly select the integrated blueprint pipeline"
+        )
+    }
+
     func testJSONWirePayloadEncodesUUIDsAsStrings() throws {
         // Supabase PostgREST / JS fetch parses UUIDs as strings on the wire.
         // The iOS encoder emits them as the default UUID.string format
@@ -113,13 +126,15 @@ final class OutlineSuggestionIdentityContractTests: XCTestCase {
         let original = makeSampleRequest(
             outlineID: outlineID,
             projectLineageID: lineageID,
-            requestedFormat: "shortStory"
+            requestedFormat: "shortStory",
+            planningPath: OutlineSuggestionService.integratedPlanningPath
         )
         let data = try JSONEncoder().encode(original)
         let decoded = try JSONDecoder().decode(OutlineSuggestionRequest.self, from: data)
         XCTAssertEqual(decoded.outline_id, outlineID)
         XCTAssertEqual(decoded.project_lineage_id, lineageID)
         XCTAssertEqual(decoded.requestedFormat, "shortStory")
+        XCTAssertEqual(decoded.planningPath, OutlineSuggestionService.integratedPlanningPath)
     }
 
     // MARK: - Backward compatibility (legacy callers)
@@ -131,7 +146,8 @@ final class OutlineSuggestionIdentityContractTests: XCTestCase {
         let request = makeSampleRequest(
             outlineID: nil,
             projectLineageID: nil,
-            requestedFormat: nil
+            requestedFormat: nil,
+            planningPath: nil
         )
         let data = try JSONEncoder().encode(request)
         let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
