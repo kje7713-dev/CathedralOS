@@ -190,6 +190,7 @@ import {
   recoverWatchdogRun,
 } from "./index.ts";
 import { ProviderBillingUnavailableError } from "../generate-story/_provider.ts";
+import { blueprintContextForSection, parseStoryBlueprint } from "./_integrated_blueprint.ts";
 
 const sparseRequest = {
   recipe: {
@@ -6387,6 +6388,10 @@ Deno.test("integrated worker completes one fixture-backed creative lifecycle wit
   const rawResponse = JSON.stringify(blueprint);
   const extractionModel = { provider_model: "gpt-6.1-sol", billing_multiplier: 1, cacheMode: "none" };
   const db = new ExecutableRunDb(checkpointedWorkerRow(body));
+  db.row.planning_state = { version: 2, path: "integrated_blueprint_v1", phase: "creative_pending", nextAction: "integrated-creative" };
+  db.row.planning_path = "integrated_blueprint_v1";
+  db.row.lease_owner = null;
+  db.row.lease_expires_at = null;
   const actions: string[] = [];
   const billable = async (request: any) => {
     actions.push(request.action);
@@ -6547,6 +6552,65 @@ Deno.test("integrated worker interruption matrix replays durable identities with
     }
     if (testCase.name === "before provider dispatch") assertEquals(db.row.status, "completed", testCase.name);
   }
+});
+
+Deno.test("integrated oversized artifact lifecycle preserves unaffected extraction after checkpoint corruption", async () => {
+  const baseBody = await executableWorkerBody();
+  const body = { ...baseBody, planningPath: "integrated_blueprint_v1", requestedFormat: "novel" } as any;
+  const creativeResponse = "A complete authoritative creative outline.\n" + "The route changes and the characters choose its cost.\n".repeat(1_100);
+  const section = (ordinal: number) => ({
+    id: `s${ordinal + 1}`, title: `Range ${ordinal + 1}`, summary: `Range ${ordinal + 1} summary`,
+    participatingCharacterIDs: ["mara"], entryCircumstances: "The route holds.", dramaticEvent: `Mara crosses range ${ordinal + 1}.`, resultingChange: `The route changes at range ${ordinal + 1}.`, closingCircumstances: "The next range waits.",
+    narrativeScale: "chapter", pov: "thirdPersonLimited", dramaticFunction: ordinal === 4 ? "resolution" : "escalation", arcBeatID: ordinal === 4 ? "beat-2" : "beat-1", recipeRequirementIDs: [], futureKnowledge: null,
+  });
+  const extractionResponse = (ordinal: number | null) => ({
+    schema: "cathedralos.story_blueprint", version: 1,
+    identity: { premise: "A route changes", genre: "speculative", tone: "tense", narrativeApproach: "close", intendedExperience: "pressure", endingDirection: "costly survival" },
+    characters: [{ id: "mara", name: "Mara", role: "principal", personality: "alert", motivations: "survive", contradictions: "needs others", relationships: [], trajectory: "chooses responsibility", provenance: "authored" }],
+    relationships: [], world: { locations: ["the route"], institutions: [], rules: ["the route changes"], importantObjects: [], constraints: [] },
+    knowledge: { characterKnowledge: [{ characterID: "mara", knownFacts: ["the route changes"], withheldFacts: [] }], relationshipDevelopments: [], revelationTiming: [] },
+    sections: ordinal === null ? [] : [section(ordinal)],
+    outcomes: { transformations: ["Mara chooses responsibility"], revelations: [], climax: "Mara changes the route", irreversibleConsequences: ["the old route is gone"], finalStates: ["Mara survives"], unresolvedThreads: [] },
+  });
+  const db = new ExecutableRunDb(checkpointedWorkerRow(body));
+  db.row.planning_state = { version: 2, path: "integrated_blueprint_v1", phase: "creative_pending", nextAction: "integrated-creative" };
+  db.row.planning_path = "integrated_blueprint_v1";
+  db.row.lease_owner = null;
+  db.row.lease_expires_at = null;
+  const actions: string[] = [];
+  const billable = async (request: any) => {
+    actions.push(request.action);
+    let response: unknown;
+    if (request.action === "integrated-blueprint-creative") response = creativeResponse;
+    else if (request.action === "integrated-blueprint-extraction-global") response = JSON.stringify(extractionResponse(null));
+    else {
+      const match = request.action.match(/batch-(\d+)$/);
+      response = JSON.stringify(extractionResponse(Number(match?.[1] ?? 0)));
+    }
+    await request.beforeSettlement?.(typeof response === "string" ? response : JSON.stringify(response), { content: response, finishReason: "stop" }, { attemptKey: `oversized-${request.action}` });
+    return { featureResult: response, charged: true, actualCharge: 1, remainingCredits: 99 } as any;
+  };
+  const run = async () => runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", {
+    db, model: { provider_model: "gpt-6-luna" }, extractionModel: { provider_model: "gpt-6.1-sol", billing_multiplier: 1, cacheMode: "none" }, provider: {}, creditStore: {}, billableLLM: billable as any,
+  });
+  for (let invocation = 0; invocation < 12 && db.row.status !== "completed"; invocation++) {
+    await run();
+    const bounded = db.row.planning_state?.boundedExtraction;
+    const completedBatches = bounded?.batches?.filter((batch: any) => batch.status === "completed") ?? [];
+    if (completedBatches.length >= 2 && !db.row.diagnostics?.oversizedCorrupted) {
+      bounded.batches[1].outputHash = "corrupted-checkpoint";
+      db.row.diagnostics = { ...(db.row.diagnostics ?? {}), oversizedCorrupted: true };
+    }
+  }
+  assertEquals(db.row.status, "completed", `${db.row.error ?? "oversized lifecycle did not complete"}; actions=${JSON.stringify(actions)} phase=${db.row.planning_state?.phase}`);
+  assertEquals(actions.filter((action) => action === "integrated-blueprint-creative").length, 1);
+  assertEquals(actions.filter((action) => action === "integrated-blueprint-extraction-global").length, 1);
+  assertEquals(actions.filter((action) => action.includes("batch-0")).length, 1);
+  assertEquals(actions.filter((action) => action.includes("batch-1")).length, 2, "only the corrupted batch is redispatched");
+  assertEquals(new Set(db.row.suggestions.map((item: any) => item.blueprintSectionID)).size, db.row.suggestions.length);
+  assertEquals(db.row.story_blueprint.sections.map((item: any) => item.id), ["s1", "s2", "s3", "s4", "s5"]);
+  const packagedBlueprint = parseStoryBlueprint(db.row.story_blueprint);
+  assertStringIncludes(blueprintContextForSection(packagedBlueprint, "s1"), "The route changes");
 });
 
 Deno.test("integrated worker resumes an incomplete creative artifact across real worker invocations before extraction", async () => {

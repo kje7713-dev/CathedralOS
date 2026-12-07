@@ -57,7 +57,10 @@ import {
   integratedBlueprintBoundedExtractionPrompt,
   mergeBoundedExtractionParts,
   segmentCreativeOutline,
+  subdivideCreativeSourceSegment,
   validateBoundedExtractionCheckpoint,
+  hashBoundedExtractionValue,
+  repairBoundedExtractionCheckpoint,
   appendCreativeContinuation,
   type BoundedExtractionCheckpoint,
   type CreativeArtifactCheckpoint,
@@ -1097,18 +1100,23 @@ export function estimateOutlinePlanningCost(
     const creative = integratedStageExecutionConfig(model);
     const extraction = integratedStageExecutionConfig(extractionModel ?? model);
     const creativeOutput = creative.outputLimit;
-    const extractionInput = inputTokens + creativeOutput;
+    const estimatedCreativeCharacters = Math.max(
+      creativeOutput * 4,
+      JSON.stringify({ recipe: request.recipe, arc: request.arcTemplate, existingSections: request.existingSections ?? [] }).length,
+    );
+    const measuredSourceTokens = Math.ceil(estimatedCreativeCharacters / 4);
+    const extractionInput = inputTokens + measuredSourceTokens;
     const extractionOutput = extraction.outputLimit;
-    // Before the artifact exists this is an estimate, not a promise. Use the
-    // measured prompt scale to reserve a conservative bounded-extraction
-    // plan: creative + global context (when oversized) + source batches.
-    const estimatedCreativeCharacters = creativeOutput * 4;
+    // Before the artifact exists this is an estimate, not a promise. Include
+    // one possible bounded creative continuation, global extraction, source
+    // batches, and technical subdivisions driven by the measured serialized
+    // source size. Runtime may still add work if the provider truncates.
     const expectedExtractionBatches = estimatedCreativeCharacters > 48_000
       ? Math.max(1, Math.ceil(estimatedCreativeCharacters / 12_000))
       : 1;
     const extractionStages = expectedExtractionBatches > 1 ? expectedExtractionBatches + 1 : 1;
     const lowerBoundCredits = stage(creative.billingModel, inputTokens, 0) + stage(extraction.billingModel, extractionInput, 0) * extractionStages;
-    const upperBoundCredits = stage(creative.billingModel, inputTokens, creativeOutput) + stage(extraction.billingModel, extractionInput, extractionOutput) * extractionStages;
+    const upperBoundCredits = stage(creative.billingModel, inputTokens, creativeOutput) * 2 + stage(extraction.billingModel, extractionInput, extractionOutput) * extractionStages;
     const available = availableCredits(entitlement);
     return {
       estimatedCredits: upperBoundCredits,
@@ -1118,7 +1126,7 @@ export function estimateOutlinePlanningCost(
       projectedBalance: available - upperBoundCredits,
       allowed: available >= upperBoundCredits,
       model: `${creative.model.id}+${extraction.model.id}`,
-      expectedStages: 1 + extractionStages,
+      expectedStages: 2 + extractionStages,
     };
   }
   const expansionCalls = Math.max(1, Math.ceil(beatCount / 4) * MAX_EXPANSION_ROUNDS);
@@ -6517,7 +6525,7 @@ export async function runSuggestionJob(
               const checkpoint = (planningState.boundedExtraction as BoundedExtractionCheckpoint | undefined);
               if (!checkpoint) throw new Error("bounded extraction checkpoint was not initialized");
               if (activeBoundedExtraction.mode === "global") {
-                const outputHash = await sha256Hex(content);
+                const outputHash = await hashBoundedExtractionValue(partial);
                 planningState = {
                   ...planningState,
                   phase: "extraction_global_checkpointed",
@@ -6525,7 +6533,7 @@ export async function runSuggestionJob(
                   boundedExtraction: { ...checkpoint, global: partial, globalOutputHash: outputHash, globalAttemptKey: context.attemptKey },
                 };
               } else {
-                const outputHash = await sha256Hex(content);
+                const outputHash = await hashBoundedExtractionValue(partial);
                 const batches = checkpoint.batches.map((batch) => batch.id === activeBoundedExtraction!.batchID
                   ? { ...batch, status: "completed" as const, output: partial, outputHash, attemptKey: context.attemptKey }
                   : batch);
@@ -6911,10 +6919,16 @@ export async function runSuggestionJob(
           const sourceHash = await sha256Hex(creativeContent);
           let bounded = planningState.boundedExtraction as BoundedExtractionCheckpoint | undefined;
           if (bounded && !(await validateBoundedExtractionCheckpoint(bounded, creativeContent))) {
-            // Rebuild only technical extraction. The authoritative creative
-            // artifact and its completion checkpoint are never discarded.
-            bounded = undefined;
-            planningState = { ...planningState, boundedExtraction: undefined, phase: "extraction_pending", nextAction: "integrated-blueprint-extraction-global" };
+            // Repair only invalid technical units. The authoritative
+            // creative artifact, valid batches, and their provider attempt
+            // identities remain durable across the upgrade/recovery.
+            const repairedSegments = await Promise.all(segmentCreativeOutline(creativeContent, 12_000).map(async (segment) => ({
+              ...segment,
+              sourceHash,
+              segmentHash: await sha256Hex(segment.text),
+            })));
+            bounded = await repairBoundedExtractionCheckpoint(bounded, creativeContent, sourceHash, repairedSegments);
+            planningState = { ...planningState, boundedExtraction: bounded, phase: "extraction_pending", nextAction: "integrated-blueprint-extraction-global" };
             await updateRun({ planning_state: planningState, diagnostics: { ...diagnostics, stage: "integrated_extraction_checkpoint_invalid_rebuilt" } });
           }
           if (!bounded || bounded.sourceHash !== sourceHash) {
@@ -6925,10 +6939,11 @@ export async function runSuggestionJob(
             })));
             bounded = {
               sourceHash,
-              schemaVersion: "integrated-bounded-extraction-v1",
+              schemaVersion: "integrated-bounded-extraction-v2",
+              hashVersion: "canonical-json-v1",
               segments: sourceSegments,
               batches: sourceSegments.map((segment) => ({
-                id: `${runId}:${sourceHash}:${segment.id}`,
+                id: `${sourceHash}:${segment.id}`,
                 segmentIDs: [segment.id],
                 ordinal: segment.ordinal,
                 status: "pending" as const,
@@ -7002,6 +7017,33 @@ export async function runSuggestionJob(
               targetWords: integratedTarget,
               globalContext: bounded.global,
             });
+            const estimatedBatchTokens = estimateTokensFromMessages([
+              { content: batchPrompt.system },
+              { content: batchPrompt.user },
+            ]);
+            if (inputTokenLimitDetails(estimatedBatchTokens)) {
+              const target = batchSegments[0];
+              if (batchSegments.length !== 1 || target.endOffset - target.startOffset <= 1_000) {
+                throw new Error("integrated extraction request exceeds the provider context budget at the minimum technical subdivision");
+              }
+              const subdivisions = subdivideCreativeSourceSegment(target, Math.max(1_000, Math.floor((target.endOffset - target.startOffset) / 2)));
+              const allSegments = (await Promise.all(bounded.segments
+                .flatMap((segment) => segment.id === target.id ? subdivisions.map((subdivision) => ({ ...subdivision, sourceHash })) : [segment])
+                .map(async (segment) => ({ ...segment, segmentHash: await sha256Hex(segment.text) }))))
+                .sort((a, b) => a.startOffset - b.startOffset)
+                .map((segment, ordinal) => ({ ...segment, ordinal }));
+              const replacementBatches = subdivisions.map((segment) => ({
+                id: `${sourceHash}:${segment.id}`,
+                segmentIDs: [segment.id],
+                ordinal: segment.ordinal,
+                status: "pending" as const,
+              }));
+              const completedBatches = bounded.batches.filter((batch) => !batch.segmentIDs.includes(target.id));
+              bounded = { ...bounded, segments: allSegments, batches: [...completedBatches, ...replacementBatches].sort((a, b) => a.ordinal - b.ordinal).map((batch, ordinal) => ({ ...batch, ordinal })) };
+              planningState = { ...planningState, phase: "extraction_pending", nextAction: "integrated-blueprint-extraction-batch", boundedExtraction: bounded };
+              await updateRun({ planning_state: planningState, diagnostics: { ...diagnostics, stage: "integrated_extraction_batch_subdivided", extractionBatchID: pendingBatch.id, extractionSubdivisionCount: subdivisions.length, estimatedInputTokens: estimatedBatchTokens } });
+              throw new SuggestionWorkerYield();
+            }
             activeBoundedExtraction = { mode: "sections", batchID: pendingBatch.id };
             planningState = {
               ...planningState,

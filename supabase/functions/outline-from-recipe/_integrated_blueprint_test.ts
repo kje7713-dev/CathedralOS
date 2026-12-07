@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertStringIncludes, assertThrows } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { appendCreativeContinuation, assertDistinctBlueprintNarrative, assessAuthoredCharacterCoverage, blueprintContextForSection, integratedBlueprintBoundedExtractionPrompt, integratedBlueprintContinuationPrompt, integratedBlueprintExtractionPrompt, integratedBlueprintPrompt, mergeBoundedExtractionParts, packageBlueprint, parseStoryBlueprint, projectedBlueprintWords, segmentCreativeOutline, BLUEPRINT_OUTPUT_CONTRACT, type StoryBlueprintSection } from "./_integrated_blueprint.ts";
+import { appendCreativeContinuation, assertDistinctBlueprintNarrative, assessAuthoredCharacterCoverage, blueprintContextForSection, canonicalExtractionJSON, hashBoundedExtractionValue, integratedBlueprintBoundedExtractionPrompt, integratedBlueprintContinuationPrompt, integratedBlueprintExtractionPrompt, integratedBlueprintPrompt, mergeBoundedExtractionParts, packageBlueprint, parseStoryBlueprint, projectedBlueprintWords, segmentCreativeOutline, validateBoundedExtractionCheckpoint, BLUEPRINT_OUTPUT_CONTRACT, type StoryBlueprintSection } from "./_integrated_blueprint.ts";
 
 function fixture(): any {
   return {
@@ -79,6 +79,40 @@ Deno.test("creative source segmentation preserves every byte, order, and stable 
   assertEquals(segments[0].startOffset, 0);
   assertEquals(segments.at(-1)!.endOffset, source.length);
   assertEquals(segmentCreativeOutline(source, 1_000).map((segment) => segment.id), segments.map((segment) => segment.id));
+});
+
+Deno.test("bounded extraction hash is stable across formatting and JSON property order", async () => {
+  const first = { b: [{ z: 2, a: "x" }], a: 1 };
+  const reordered = { a: 1, b: [{ a: "x", z: 2 }] };
+  assertEquals(canonicalExtractionJSON(first), canonicalExtractionJSON(reordered));
+  assertEquals(await hashBoundedExtractionValue(first), await hashBoundedExtractionValue(reordered));
+  const source = "Mara draws the line.";
+  const sourceDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
+  const sourceHash = Array.from(new Uint8Array(sourceDigest)).map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  const segments = segmentCreativeOutline(source, 1_000).map((segment) => ({ ...segment, sourceHash, segmentHash: sourceHash }));
+  const output = { characters: [], sections: [], knowledge: {} };
+  const outputHash = await hashBoundedExtractionValue(output);
+  const checkpoint: any = { schemaVersion: "integrated-bounded-extraction-v2", hashVersion: "canonical-json-v1", sourceHash, segments, global: output, globalOutputHash: outputHash, globalAttemptKey: "attempt-1", batches: [] };
+  assertEquals(await validateBoundedExtractionCheckpoint(JSON.parse(JSON.stringify(checkpoint)), source), false, "coverage is required even when the JSONB round trip preserves the hash");
+});
+
+Deno.test("bounded extraction validation rejects gaps, overlaps, duplicate IDs, and incomplete coverage", async () => {
+  const rawHash = async (value: string) => {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+    return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  };
+  const source = "x".repeat(2_400);
+  const sourceHash = await rawHash(source);
+  const segments = await Promise.all(segmentCreativeOutline(source, 1_000).map(async (segment) => ({ ...segment, sourceHash, segmentHash: await rawHash(segment.text) })));
+  const checkpoint: any = { schemaVersion: "integrated-bounded-extraction-v2", hashVersion: "canonical-json-v1", sourceHash, segments, batches: segments.map((segment) => ({ id: segment.id, segmentIDs: [segment.id], ordinal: segment.ordinal, status: "pending" })) };
+  assertEquals(await validateBoundedExtractionCheckpoint(checkpoint, source), true);
+  const cases = [
+    () => ({ ...checkpoint, segments: [{ ...segments[0], endOffset: segments[0].endOffset - 1 }, ...segments.slice(1)] }),
+    () => ({ ...checkpoint, segments: [{ ...segments[0], id: segments[1].id }, ...segments.slice(1)] }),
+    () => ({ ...checkpoint, batches: checkpoint.batches.slice(0, -1) }),
+    () => ({ ...checkpoint, batches: [{ ...checkpoint.batches[0], segmentIDs: [segments[0].id, segments[1].id] }, ...checkpoint.batches.slice(1)] }),
+  ];
+  for (const makeCase of cases) assertEquals(await validateBoundedExtractionCheckpoint(makeCase(), source), false);
 });
 
 Deno.test("bounded extraction prompt separates global facts from ordered source batches", () => {
@@ -187,6 +221,29 @@ Deno.test("bounded extraction merge preserves batch-local identity and aggregate
   assertEquals((result.relationships as any[]).map((relationship) => relationship.trajectory), ["forms", "breaks", "returns"]);
 });
 
+Deno.test("bounded extraction uses two-pass source-qualified character resolution without mutating inputs", () => {
+  const batchA = {
+    characters: [{ id: "c1", name: "Mara" }],
+    relationships: [{ fromCharacterID: "c1", toCharacterID: "witness", nature: "trust", trajectory: "forms" }],
+    sections: [{ id: "s1", title: "Mara's choice" }],
+  };
+  const batchB = {
+    characters: [{ id: "c1", name: "Ivo" }],
+    relationships: [{ fromCharacterID: "c1", toCharacterID: "witness", nature: "trust", trajectory: "breaks" }],
+    sections: [{ id: "s1", title: "Ivo's choice" }],
+  };
+  const beforeA = JSON.stringify(batchA);
+  const beforeB = JSON.stringify(batchB);
+  const result = mergeBoundedExtractionParts(undefined, [
+    { segment: { id: "source-a", ordinal: 0, startOffset: 0, endOffset: 10, text: "first" }, value: batchA },
+    { segment: { id: "source-b", ordinal: 1, startOffset: 10, endOffset: 20, text: "second" }, value: batchB },
+  ]);
+  assertEquals(JSON.stringify(batchA), beforeA);
+  assertEquals(JSON.stringify(batchB), beforeB);
+  assertEquals((result.characters as any[]).map((character) => character.name), ["Mara", "Ivo"]);
+  assertEquals((result.relationships as any[]).map((relationship) => relationship.fromCharacterID), ["c1", "source-b-c1"]);
+});
+
 Deno.test("bounded extraction merge never fabricates an outcome", () => {
   const result = mergeBoundedExtractionParts(undefined, [{
     segment: { id: "source-a", ordinal: 0, startOffset: 0, endOffset: 10, text: "source" },
@@ -208,6 +265,17 @@ Deno.test("bounded extraction remaps global section references through canonical
     value: { sections: [{ id: "local-1", title: "First" }] },
   }]);
   assertEquals((result.knowledge as any).revelationTiming[0].sectionID, "local-1");
+});
+
+Deno.test("bounded extraction resolves an ambiguous global section only with source-qualified identity", () => {
+  const result = mergeBoundedExtractionParts({
+    knowledge: { characterKnowledge: [], relationshipDevelopments: [], revelationTiming: [{ revelation: "the third gate opens", sectionID: "source-c::s1" }] },
+  }, [
+    { segment: { id: "source-a", ordinal: 0, startOffset: 0, endOffset: 10, text: "a" }, value: { sections: [{ id: "s1", title: "First" }] } },
+    { segment: { id: "source-b", ordinal: 1, startOffset: 10, endOffset: 20, text: "b" }, value: { sections: [{ id: "s1", title: "Second" }] } },
+    { segment: { id: "source-c", ordinal: 2, startOffset: 20, endOffset: 30, text: "c" }, value: { sections: [{ id: "s1", title: "Third" }] } },
+  ]);
+  assertEquals((result.knowledge as any).revelationTiming[0].sectionID, "source-c-1-s1");
 });
 
 Deno.test("integrated extraction schema uses only the provider strict subset", () => {
@@ -360,6 +428,20 @@ Deno.test("section context follows the effective packaged sequence after consoli
   ]);
   assertEquals((context.match(/Mara draws a street/g) ?? []).length, 1);
   assertStringIncludes(context, '"id":"late"');
+});
+
+Deno.test("section context fences character knowledge until its acquisition section", () => {
+  const blueprint = parseStoryBlueprint({
+    ...fixture(),
+    knowledge: {
+      ...fixture().knowledge,
+      characterKnowledge: [{ characterID: "mapmaker", knownFacts: ["the city watches"], withheldFacts: [], sourceSectionID: "s2", acquisitionSectionID: "s2" }],
+    },
+  });
+  const before = blueprintContextForSection(blueprint, "s1");
+  const after = blueprintContextForSection(blueprint, "s2");
+  assertEquals(before.includes("the city watches"), false);
+  assertEquals(after.includes("the city watches"), true);
 });
 
 Deno.test("authored character coverage requires stable IDs and rejects ambiguous names", () => {
