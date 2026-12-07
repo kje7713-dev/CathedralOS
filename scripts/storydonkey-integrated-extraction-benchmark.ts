@@ -42,7 +42,7 @@ const PRICES_USD_PER_MILLION: Record<string, { input: number; output: number }> 
   "gpt-5.4-mini": { input: 0.75, output: 4.5 },
   "gpt-6.1-sol": { input: 2, output: 10 },
 };
-const OUTPUT_BUDGET = 12_000;
+const OUTPUT_BUDGET = 20_000;
 
 function arg(name: string): string | undefined {
   const index = Deno.args.indexOf(name);

@@ -221,12 +221,12 @@ Deno.test("OpenAIProvider: GPT-5.4 mini technical extraction sends the explicit 
     const provider = new OpenAIProvider("test-key", "gpt-5.4-mini", 1_000);
     await provider.complete(
       [{ role: "user", content: "extract" }],
-      12_000,
+      20_000,
       "gpt-5.4-mini",
       { responseFormat: { type: "json_object" } },
     );
     assertEquals(lastRequest?.body.model, "gpt-5.4-mini");
-    assertEquals(lastRequest?.body.max_completion_tokens, 12_000);
+    assertEquals(lastRequest?.body.max_completion_tokens, 20_000);
     assertEquals(lastRequest?.body.reasoning_effort, undefined);
   } finally {
     uninstallFetchStub();

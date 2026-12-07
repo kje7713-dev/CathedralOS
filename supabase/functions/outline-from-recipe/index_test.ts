@@ -6491,7 +6491,7 @@ Deno.test("integrated worker completes one fixture-backed creative lifecycle wit
       assertEquals(request.providerOptions?.responseFormat?.type, "json_schema");
       assertEquals(request.model.provider_model, "gpt-5.4-mini");
       assertEquals(request.providerOptions?.omitOutputLimit, undefined);
-      assertEquals(request.maxOutputTokens, 12_000);
+      assertEquals(request.maxOutputTokens, 20_000);
       await request.beforeSettlement?.(rawResponse, { content: rawResponse, finishReason: "stop" }, { attemptKey: "integrated-fixture-extraction" });
     }
     return { featureResult: request.action === "integrated-blueprint-creative" ? creativeResponse : rawResponse, charged: true, actualCharge: 1, remainingCredits: 99 } as any;
@@ -6678,7 +6678,7 @@ Deno.test("integrated oversized artifact lifecycle preserves unaffected extracti
     else if (request.action === "integrated-blueprint-extraction-global") {
       assertEquals(request.model.provider_model, "gpt-5.4-mini");
       assertEquals(request.providerOptions?.omitOutputLimit, undefined);
-      assertEquals(request.maxOutputTokens, 12_000);
+      assertEquals(request.maxOutputTokens, 20_000);
       assertEquals(request.providerOptions?.responseFormat?.type, "json_schema");
       assertOpenAIStrictSchema(request.providerOptions.responseFormat.json_schema.schema, "outbound.mini.global");
       assertEquals("sections" in request.providerOptions.responseFormat.json_schema.schema.properties, false, "global extraction must not request section records");
@@ -6759,7 +6759,7 @@ Deno.test("integrated worker resumes an incomplete creative artifact across real
     assertEquals(request.action.startsWith("integrated-blueprint-extraction"), true);
     assertEquals(request.model.provider_model, "gpt-5.4-mini");
     assertEquals(request.providerOptions?.omitOutputLimit, undefined);
-    assertEquals(request.maxOutputTokens, 12_000);
+    assertEquals(request.maxOutputTokens, 20_000);
     const content = request.action === "integrated-blueprint-extraction-global"
       ? JSON.stringify({ ...blueprint, sections: undefined })
       : JSON.stringify(blueprint);
@@ -8606,22 +8606,22 @@ Deno.test("outline provider deadline leaves margin before Supabase Free wall clo
 Deno.test("outline billing estimate remains bounded while Luna Fast owns provider output ceiling", () => {
   assertEquals(OUTLINE_OUTPUT_TOKEN_BUDGET, 16_000);
   const luna = integratedStageExecutionConfig({ provider_model: "gpt-6-luna", billing_multiplier: 1, max_output_tokens: null } as any);
-  const mini = integratedStageExecutionConfig({ provider_model: "gpt-5.4-mini", billing_multiplier: 1, max_output_tokens: 12_000 } as any);
+  const mini = integratedStageExecutionConfig({ provider_model: "gpt-5.4-mini", billing_multiplier: 1, max_output_tokens: 20_000 } as any);
   const catalogOverride = integratedStageExecutionConfig({ provider_model: "gpt-5.4-mini", billing_multiplier: 1, max_output_tokens: 16_000 } as any);
   assertEquals(luna.serviceTier, "fast");
   assertEquals(luna.billingModel.billing_multiplier, 2);
   assertEquals(luna.outputLimit, OUTLINE_OUTPUT_TOKEN_BUDGET);
   assertEquals(mini.serviceTier, undefined);
   assertEquals(mini.billingModel.billing_multiplier, 1);
-  assertEquals(mini.outputLimit, 12_000);
-  assertEquals(catalogOverride.outputLimit, 12_000);
+  assertEquals(mini.outputLimit, 20_000);
+  assertEquals(catalogOverride.outputLimit, 20_000);
 });
 
 Deno.test("integrated estimate includes a possible continuation and bounded extraction stages", () => {
   const request = { ...sparseRequest, planningPath: "integrated_blueprint_v1", requestedFormat: "novel", existingSections: [] } as any;
   const entitlement = { user_id: "u", plan_name: "pro", is_pro: true, monthly_credit_allowance: 100, purchased_credit_balance: 0, current_period_start: null, current_period_end: null, entitlement_source: "test", updated_at: new Date().toISOString() } as any;
   const priced = (provider_model: string, max_output_tokens: number | null) => ({ provider_model, billing_multiplier: 1, max_output_tokens, provider_input_usd_per_1m: 1, provider_cached_input_usd_per_1m: 0.5, provider_cache_write_usd_per_1m: 1, provider_output_usd_per_1m: 2, pricing_state: "verified", pricing_verified_at: new Date().toISOString(), cache_write_pricing_required: false, minimum_charge_credits: 0 });
-  const estimate = estimateOutlinePlanningCost(request, priced("gpt-6-luna", null) as any, entitlement, priced("gpt-5.4-mini", 12_000) as any);
+  const estimate = estimateOutlinePlanningCost(request, priced("gpt-6-luna", null) as any, entitlement, priced("gpt-5.4-mini", 20_000) as any);
   assertEquals(estimate.expectedStages >= 3, true);
   assertEquals(estimate.upperBoundCredits >= estimate.lowerBoundCredits, true);
   assertEquals(estimate.allowed, estimate.availableCredits >= estimate.upperBoundCredits);
