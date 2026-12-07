@@ -1103,7 +1103,10 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
 
     @MainActor
     func testProductionLazyStartClearsUserPauseAfterPreparing() async {
-        let controller = KokoroNarrationController(ownsRemoteCommands: false)
+        let controller = KokoroNarrationController(
+            ownsRemoteCommands: false,
+            audioActivationOverride: { true }
+        )
         let passage = KokoroExperimentalTextSegmenter.Passage(text: "A sentence.", kind: .narration)
         controller.prepare(passages: { passage })
         XCTAssertTrue(controller.userPaused)

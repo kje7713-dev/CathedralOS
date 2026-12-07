@@ -182,6 +182,9 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
     var onModelDownloadProgress: (@MainActor @Sendable (Double) -> Void)?
     var allowModelDownload = true
     private let ownsRemoteCommands: Bool
+    // Tests can exercise playback state transitions without starting
+    // AVAudioEngine on a simulator, where audio-session startup can hang.
+    private let audioActivationOverride: (() -> Bool)?
     let diagnosticHistoryURL: URL
 
     private var activeBackend: KokoroPlaybackBackend {
@@ -196,8 +199,9 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
     private let upperBufferSeconds = 60.0
     private let sampleRate = 24_000.0
 
-    init(ownsRemoteCommands: Bool = true) {
+    init(ownsRemoteCommands: Bool = true, audioActivationOverride: (() -> Bool)? = nil) {
         self.ownsRemoteCommands = ownsRemoteCommands
+        self.audioActivationOverride = audioActivationOverride
         let modelURL = URL(string: "https://justr-kokoro-tts.s3.us-east-1.amazonaws.com/kokoro/v1/")!
         let cacheURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("StoryDonkeyKokoro", isDirectory: true)
@@ -493,6 +497,14 @@ final class KokoroNarrationController: NSObject, ObservableObject, @preconcurren
     }
 
     private func activateAndPlay() -> Bool {
+        if let audioActivationOverride {
+            let started = audioActivationOverride()
+            isPlaying = started
+            if started {
+                status = "Generating on device…"
+            }
+            return started
+        }
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .spokenAudio, policy: .longFormAudio, options: [])
