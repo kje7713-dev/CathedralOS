@@ -159,6 +159,7 @@ export interface BoundedExtractionCheckpoint {
   globalOutputHash?: string;
   globalAttemptKey?: string;
   globalAttemptCount?: number;
+  globalSkipped?: boolean;
   batches: Array<{
     id: string;
     segmentIDs: string[];
@@ -297,6 +298,7 @@ export async function repairBoundedExtractionCheckpoint(
     } : {
       ...(checkpoint?.globalAttemptKey ? { globalAttemptKey: checkpoint.globalAttemptKey } : {}),
       ...(checkpoint?.globalAttemptCount ? { globalAttemptCount: checkpoint.globalAttemptCount } : {}),
+      ...(checkpoint?.globalSkipped ? { globalSkipped: true } : {}),
     }),
     batches: repairedBatches,
   };
@@ -457,12 +459,49 @@ export const BLUEPRINT_OUTPUT_CONTRACT = {
 } as const;
 
 /**
- * Bounded extraction deliberately reuses the provider-validated blueprint
- * contract. Each call returns a valid partial document (empty arrays are
- * allowed); application code merges the global and source-range documents
- * before the normal parser and packaging path runs.
+ * Bounded extraction uses responsibility-specific strict contracts. The
+ * global call owns cross-section facts; section calls own only their source
+ * range. The deterministic merger expands these partial documents into the
+ * full blueprint contract before parsing and packaging.
  */
-export const BOUNDED_EXTRACTION_OUTPUT_CONTRACT = BLUEPRINT_OUTPUT_CONTRACT;
+const blueprintProperties = BLUEPRINT_OUTPUT_CONTRACT.properties;
+export const BOUNDED_GLOBAL_EXTRACTION_OUTPUT_CONTRACT = {
+  type: "object",
+  additionalProperties: false,
+  required: ["schema", "version", "identity", "characters", "relationships", "world", "knowledge", "outcomes"],
+  properties: {
+    schema: blueprintProperties.schema,
+    version: blueprintProperties.version,
+    identity: blueprintProperties.identity,
+    characters: blueprintProperties.characters,
+    relationships: blueprintProperties.relationships,
+    world: blueprintProperties.world,
+    knowledge: blueprintProperties.knowledge,
+    outcomes: blueprintProperties.outcomes,
+  },
+} as const;
+
+export const BOUNDED_SECTION_EXTRACTION_OUTPUT_CONTRACT = {
+  type: "object",
+  additionalProperties: false,
+  required: ["schema", "version", "identity", "characters", "relationships", "world", "knowledge", "sections", "outcomes"],
+  properties: {
+    schema: blueprintProperties.schema,
+    version: blueprintProperties.version,
+    identity: blueprintProperties.identity,
+    // These are source-local records, not global summaries. Every source
+    // range must be able to return information introduced in its middle.
+    characters: blueprintProperties.characters,
+    relationships: blueprintProperties.relationships,
+    world: blueprintProperties.world,
+    knowledge: blueprintProperties.knowledge,
+    sections: blueprintProperties.sections,
+    outcomes: blueprintProperties.outcomes,
+  },
+} as const;
+
+/** Backward-compatible name for callers that only need to identify bounded extraction. */
+export const BOUNDED_EXTRACTION_OUTPUT_CONTRACT = BOUNDED_SECTION_EXTRACTION_OUTPUT_CONTRACT;
 
 export function integratedBlueprintPrompt(input: {
   recipe: unknown;
@@ -520,7 +559,7 @@ export function integratedBlueprintBoundedExtractionPrompt(input: {
   return {
     system: global
       ? "You are a lossless technical extraction service. Extract global story facts from the supplied authoritative human-readable outline. Do not write or improve the story. Preserve characters, relationships, world rules, revelations, consequences, the climax, ending, and source order. When a global revelation or relationship references a section whose local ID could occur in more than one source range, qualify sectionID as sourceSegmentID::localSectionID using the supplied source segment identity; never guess or use the first match. Return a partial Story Blueprint JSON document with empty sections when the source does not provide section records in this call. Every property required by the supplied schema must be present."
-      : "You are a lossless technical extraction service. Extract only the ordered narrative sections present in the supplied source range. Do not invent, rewrite, expand, summarize away, or reorder events. Use the global context only to resolve references. Return a partial Story Blueprint JSON document with the extracted sections and empty global arrays when the source range does not provide those facts. Every property required by the supplied schema must be present.",
+      : "You are a lossless technical extraction service. Extract every relevant record present in the supplied source range: source-local identity context, ordered narrative sections, characters introduced or developed here, relationships and relationship changes, world rules/locations/objects, acquired knowledge and revelation timing, dependencies, consequences, and outcomes. Do not invent, rewrite, expand, summarize away, or reorder events. Use the global context only to resolve references; the source range is authoritative for records it contains. Return source-local records with empty arrays only when this range genuinely contains none. Every property required by the supplied schema must be present.",
     user: JSON.stringify({
       extractionMode: input.mode,
       sourceText: input.sourceText,
@@ -530,7 +569,9 @@ export function integratedBlueprintBoundedExtractionPrompt(input: {
       format: input.requestedFormat,
       targetFinishedProseWords: input.targetWords,
       globalContext: input.globalContext ?? null,
-      outputContract: BOUNDED_EXTRACTION_OUTPUT_CONTRACT,
+      outputContract: global
+        ? BOUNDED_GLOBAL_EXTRACTION_OUTPUT_CONTRACT
+        : BOUNDED_SECTION_EXTRACTION_OUTPUT_CONTRACT,
     }, null, 2),
   };
 }
@@ -728,7 +769,7 @@ export function mergeBoundedExtractionParts(
   sectionParts: Array<{ segment: CreativeSourceSegment; value: Record<string, unknown> }>,
 ): Record<string, unknown> {
   const first = globalPart ?? {};
-  const identity = (first.identity && typeof first.identity === "object") ? first.identity as Record<string, unknown> : {};
+  let identity = (first.identity && typeof first.identity === "object") ? first.identity as Record<string, unknown> : {};
   const copyCharacterWithoutRelationships = (character: Record<string, unknown>, id: string): Record<string, unknown> => ({
     ...character,
     id,
@@ -742,6 +783,13 @@ export function mergeBoundedExtractionParts(
   const knowledge = (first.knowledge && typeof first.knowledge === "object") ? first.knowledge as Record<string, unknown> : {};
   const outcomes = (first.outcomes && typeof first.outcomes === "object") ? first.outcomes as Record<string, unknown> : {};
   const orderedParts = [...sectionParts].sort((a, b) => a.segment.ordinal - b.segment.ordinal);
+  // A global pass is an optimization, never the authority for source-local
+  // facts. If it timed out, source-local contracts still carry identity and
+  // outcomes so assembly remains complete without redispatching global work.
+  if (Object.keys(identity).length === 0) {
+    const localIdentity = orderedParts.find((part) => part.value.identity && typeof part.value.identity === "object")?.value.identity;
+    if (localIdentity && typeof localIdentity === "object") identity = localIdentity as Record<string, unknown>;
+  }
   const sections: Record<string, unknown>[] = [];
   const sectionIDs = new Set<string>();
   const sectionIDCandidates = new Map<string, string[]>();

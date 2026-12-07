@@ -126,7 +126,7 @@ Deno.test("bounded extraction prompt separates global facts from ordered source 
     targetWords: 120000,
     globalContext: { characters: [{ id: "mara", name: "Mara" }] },
   });
-  assertStringIncludes(prompt.system, "only the ordered narrative sections");
+  assertStringIncludes(prompt.system, "every relevant record present in the supplied source range");
   assertStringIncludes(prompt.user, "extractionMode");
   assertStringIncludes(prompt.user, "creative-source-1-0-34");
   assertStringIncludes(prompt.user, "outputContract");

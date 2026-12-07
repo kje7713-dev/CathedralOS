@@ -215,6 +215,24 @@ Deno.test("OpenAIProvider: GPT-5.4 mini receives temperature 0.7", async () => {
   assertEquals(lastRequest?.body.reasoning_effort, undefined);
 });
 
+Deno.test("OpenAIProvider: GPT-5.4 mini technical extraction sends the explicit completion budget", async () => {
+  installFetchStub(chatCompletionsResponse('{"sections":[]}'));
+  try {
+    const provider = new OpenAIProvider("test-key", "gpt-5.4-mini", 1_000);
+    await provider.complete(
+      [{ role: "user", content: "extract" }],
+      20_000,
+      "gpt-5.4-mini",
+      { responseFormat: { type: "json_object" } },
+    );
+    assertEquals(lastRequest?.body.model, "gpt-5.4-mini");
+    assertEquals(lastRequest?.body.max_completion_tokens, 20_000);
+    assertEquals(lastRequest?.body.reasoning_effort, undefined);
+  } finally {
+    uninstallFetchStub();
+  }
+});
+
 Deno.test("OpenAIProvider: GPT-6.1 Sol receives low reasoning effort without temperature", async () => {
   installFetchStub(chatCompletionsResponse('{"sections":[]}'));
   try {
@@ -248,6 +266,30 @@ Deno.test("OpenAIProvider: GPT-6.1 Sol receives low reasoning effort without tem
     assertEquals(lastRequest.body.response_format, schema);
   } finally {
     uninstallFetchStub();
+  }
+});
+
+Deno.test("OpenAIProvider: extraction can omit the provider output ceiling", async () => {
+  const requests: Array<{ body: Record<string, unknown> }> = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_input, init) => {
+    requests.push({ body: JSON.parse(String(init?.body)) });
+    return new Response(JSON.stringify({
+      choices: [{ message: { content: '{"ok":true}' }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 1, completion_tokens: 1 },
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const provider = new OpenAIProvider("test-key", "gpt-6.1-sol", 1_000);
+    await provider.complete(
+      [{ role: "user", content: "extract" }],
+      16_000,
+      undefined,
+      { responseFormat: { type: "json_object" }, omitOutputLimit: true },
+    );
+    assertEquals(requests[0].body.max_completion_tokens, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
 
