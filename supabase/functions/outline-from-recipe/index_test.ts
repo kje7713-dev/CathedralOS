@@ -161,6 +161,8 @@ import {
   isRetryableStoryMaterialFailure,
   isRetryableSemanticRepairFailure,
   isRetryableSemanticVerificationFailure,
+  isRetryableIntegratedExtractionFailure,
+  MAX_INTEGRATED_EXTRACTION_RECOVERIES,
   isSettledSemanticRepairCheckpoint,
   StoryMaterialSufficiencyError,
   StoryMaterialValidationError,
@@ -192,6 +194,27 @@ import {
 } from "./index.ts";
 import { ProviderBillingUnavailableError } from "../generate-story/_provider.ts";
 import { blueprintContextForSection, parseStoryBlueprint } from "./_integrated_blueprint.ts";
+
+Deno.test("terminal integrated extraction recovery requires a settled creative checkpoint and is bounded", () => {
+  const base = {
+    status: "failed",
+    error_code: "provider_outage",
+    planning_path: "integrated_blueprint_v1",
+    planning_state: { phase: "extraction_in_progress" },
+    story_blueprint_raw_response: "# saved creative outline",
+    story_blueprint: null,
+    credit_cost_charged: 0.64,
+    diagnostics: {},
+  };
+  assertEquals(isRetryableIntegratedExtractionFailure(base), true);
+  assertEquals(isRetryableIntegratedExtractionFailure({ ...base, credit_cost_charged: 0 }), false);
+  assertEquals(isRetryableIntegratedExtractionFailure({ ...base, story_blueprint_raw_response: "" }), false);
+  assertEquals(isRetryableIntegratedExtractionFailure({
+    ...base,
+    diagnostics: { integratedExtractionRecoveryCount: MAX_INTEGRATED_EXTRACTION_RECOVERIES },
+  }), false);
+  assertEquals(isRetryableIntegratedExtractionFailure({ ...base, error_code: "provider_authentication_failed" }), false);
+});
 
 const sparseRequest = {
   recipe: {
@@ -6590,10 +6613,12 @@ Deno.test("integrated oversized artifact lifecycle preserves unaffected extracti
     else if (request.action === "integrated-blueprint-extraction-global") {
       assertEquals(request.providerOptions?.responseFormat?.type, "json_schema");
       assertOpenAIStrictSchema(request.providerOptions.responseFormat.json_schema.schema, "outbound.sol.global");
+      assertEquals("sections" in request.providerOptions.responseFormat.json_schema.schema.properties, false, "global extraction must not request section records");
       response = JSON.stringify(extractionResponse(null));
     }
     else {
       assertOpenAIStrictSchema(request.providerOptions?.responseFormat?.json_schema?.schema, "outbound.sol.batch");
+      assertEquals("identity" in request.providerOptions.responseFormat.json_schema.schema.properties, false, "section extraction must not request global identity");
       if (!exhaustedBatchOnce) {
         exhaustedBatchOnce = true;
         await request.beforeSettlement?.("{", { content: "{", finishReason: "length" }, { attemptKey: `oversized-${request.action}-exhausted` });

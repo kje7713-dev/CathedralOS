@@ -457,12 +457,41 @@ export const BLUEPRINT_OUTPUT_CONTRACT = {
 } as const;
 
 /**
- * Bounded extraction deliberately reuses the provider-validated blueprint
- * contract. Each call returns a valid partial document (empty arrays are
- * allowed); application code merges the global and source-range documents
- * before the normal parser and packaging path runs.
+ * Bounded extraction uses responsibility-specific strict contracts. The
+ * global call owns cross-section facts; section calls own only their source
+ * range. The deterministic merger expands these partial documents into the
+ * full blueprint contract before parsing and packaging.
  */
-export const BOUNDED_EXTRACTION_OUTPUT_CONTRACT = BLUEPRINT_OUTPUT_CONTRACT;
+const blueprintProperties = BLUEPRINT_OUTPUT_CONTRACT.properties;
+export const BOUNDED_GLOBAL_EXTRACTION_OUTPUT_CONTRACT = {
+  type: "object",
+  additionalProperties: false,
+  required: ["schema", "version", "identity", "characters", "relationships", "world", "knowledge", "outcomes"],
+  properties: {
+    schema: blueprintProperties.schema,
+    version: blueprintProperties.version,
+    identity: blueprintProperties.identity,
+    characters: blueprintProperties.characters,
+    relationships: blueprintProperties.relationships,
+    world: blueprintProperties.world,
+    knowledge: blueprintProperties.knowledge,
+    outcomes: blueprintProperties.outcomes,
+  },
+} as const;
+
+export const BOUNDED_SECTION_EXTRACTION_OUTPUT_CONTRACT = {
+  type: "object",
+  additionalProperties: false,
+  required: ["schema", "version", "sections"],
+  properties: {
+    schema: blueprintProperties.schema,
+    version: blueprintProperties.version,
+    sections: blueprintProperties.sections,
+  },
+} as const;
+
+/** Backward-compatible name for callers that only need to identify bounded extraction. */
+export const BOUNDED_EXTRACTION_OUTPUT_CONTRACT = BOUNDED_SECTION_EXTRACTION_OUTPUT_CONTRACT;
 
 export function integratedBlueprintPrompt(input: {
   recipe: unknown;
@@ -530,7 +559,9 @@ export function integratedBlueprintBoundedExtractionPrompt(input: {
       format: input.requestedFormat,
       targetFinishedProseWords: input.targetWords,
       globalContext: input.globalContext ?? null,
-      outputContract: BOUNDED_EXTRACTION_OUTPUT_CONTRACT,
+      outputContract: global
+        ? BOUNDED_GLOBAL_EXTRACTION_OUTPUT_CONTRACT
+        : BOUNDED_SECTION_EXTRACTION_OUTPUT_CONTRACT,
     }, null, 2),
   };
 }
