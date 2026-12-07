@@ -1067,9 +1067,9 @@ export function integratedStageExecutionConfig(model: GenerationModel): Integrat
     billingModel: serviceTier === "fast"
       ? { ...model, billing_multiplier: model.billing_multiplier * 2 }
       : model,
-    outputLimit: model.max_output_tokens ?? (model.provider_model === INTEGRATED_EXTRACTION_PROVIDER_MODEL
+    outputLimit: model.provider_model === INTEGRATED_EXTRACTION_PROVIDER_MODEL
       ? INTEGRATED_EXTRACTION_OUTPUT_BUDGET
-      : OUTLINE_OUTPUT_TOKEN_BUDGET),
+      : (model.max_output_tokens ?? OUTLINE_OUTPUT_TOKEN_BUDGET),
   };
 }
 

@@ -8607,12 +8607,14 @@ Deno.test("outline billing estimate remains bounded while Luna Fast owns provide
   assertEquals(OUTLINE_OUTPUT_TOKEN_BUDGET, 16_000);
   const luna = integratedStageExecutionConfig({ provider_model: "gpt-6-luna", billing_multiplier: 1, max_output_tokens: null } as any);
   const mini = integratedStageExecutionConfig({ provider_model: "gpt-5.4-mini", billing_multiplier: 1, max_output_tokens: 12_000 } as any);
+  const catalogOverride = integratedStageExecutionConfig({ provider_model: "gpt-5.4-mini", billing_multiplier: 1, max_output_tokens: 16_000 } as any);
   assertEquals(luna.serviceTier, "fast");
   assertEquals(luna.billingModel.billing_multiplier, 2);
   assertEquals(luna.outputLimit, OUTLINE_OUTPUT_TOKEN_BUDGET);
   assertEquals(mini.serviceTier, undefined);
   assertEquals(mini.billingModel.billing_multiplier, 1);
   assertEquals(mini.outputLimit, 12_000);
+  assertEquals(catalogOverride.outputLimit, 12_000);
 });
 
 Deno.test("integrated estimate includes a possible continuation and bounded extraction stages", () => {
