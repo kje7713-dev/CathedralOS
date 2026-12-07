@@ -179,6 +179,7 @@ import {
   OUTLINE_PROVIDER_TIMEOUT_MS,
   OUTLINE_OUTPUT_TOKEN_BUDGET,
   integratedStageExecutionConfig,
+  estimateOutlinePlanningCost,
   SUPABASE_FREE_WALL_CLOCK_MS,
   MAX_SUGGESTION_NO_PROGRESS_MS,
   returnSuggestionRunToPending,
@@ -8488,6 +8489,16 @@ Deno.test("outline billing estimate remains bounded while Luna Fast owns provide
   assertEquals(sol.serviceTier, undefined);
   assertEquals(sol.billingModel.billing_multiplier, 1);
   assertEquals(sol.outputLimit, 12_000);
+});
+
+Deno.test("integrated estimate includes a possible continuation and bounded extraction stages", () => {
+  const request = { ...sparseRequest, planningPath: "integrated_blueprint_v1", requestedFormat: "novel", existingSections: [] } as any;
+  const entitlement = { user_id: "u", plan_name: "pro", is_pro: true, monthly_credit_allowance: 100, purchased_credit_balance: 0, current_period_start: null, current_period_end: null, entitlement_source: "test", updated_at: new Date().toISOString() } as any;
+  const priced = (provider_model: string, max_output_tokens: number | null) => ({ provider_model, billing_multiplier: 1, max_output_tokens, provider_input_usd_per_1m: 1, provider_cached_input_usd_per_1m: 0.5, provider_cache_write_usd_per_1m: 1, provider_output_usd_per_1m: 2, pricing_state: "verified", pricing_verified_at: new Date().toISOString(), cache_write_pricing_required: false, minimum_charge_credits: 0 });
+  const estimate = estimateOutlinePlanningCost(request, priced("gpt-6-luna", null) as any, entitlement, priced("gpt-6.1-sol", 12_000) as any);
+  assertEquals(estimate.expectedStages >= 3, true);
+  assertEquals(estimate.upperBoundCredits >= estimate.lowerBoundCredits, true);
+  assertEquals(estimate.allowed, estimate.availableCredits >= estimate.upperBoundCredits);
 });
 
 Deno.test("length-truncated outline JSON is classified as output exhaustion", () => {
