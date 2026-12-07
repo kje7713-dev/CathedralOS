@@ -3,7 +3,7 @@
 
 \set ON_ERROR_STOP on
 begin;
-select plan(23);
+select plan(31);
 
 select ok(to_regprocedure('public.commit_integrated_outline_accept_run(uuid,uuid,uuid,text,integer,text,text,jsonb,jsonb,uuid,text,jsonb)') is not null,
   'integrated acceptance RPC exists');
@@ -43,6 +43,33 @@ values (
   jsonb_build_object('schema', 'cathedralos.story_blueprint', 'version', 1, 'sections', jsonb_build_array(jsonb_build_object('id', 'section-1', 'arcBeatID', '00000000-0000-4000-8000-000000008909'), jsonb_build_object('id', 'section-2', 'arcBeatID', '00000000-0000-4000-8000-000000008909'), jsonb_build_object('id', 'section-3', 'arcBeatID', '00000000-0000-4000-8000-000000008910'))),
   '{"complete":"fixture"}'
 );
+
+-- Exercise the real provider-attempt settlement boundary that the worker uses
+-- before the atomic acceptance boundary below. These rows model controlled
+-- provider responses without making live provider calls.
+insert into public.user_entitlements(user_id, monthly_credit_allowance, purchased_credit_balance)
+values ('00000000-0000-4000-8000-000000008901', 20, 0)
+on conflict (user_id) do update set monthly_credit_allowance = 20, purchased_credit_balance = 0;
+insert into public.generation_provider_attempts(
+  user_id, purpose, action, feature_run_id, billing_idempotency_key, attempt_key,
+  logical_stage_key, attempt_ordinal, model_name, status
+) values
+  ('00000000-0000-4000-8000-000000008901', 'outline-suggestion', 'integrated-blueprint-creative', '00000000-0000-4000-8000-000000008905', 'integrated-acceptance-provider:creative', 'integrated-acceptance-provider:creative', 'integrated-creative', 1, 'fixture-luna', 'started'),
+  ('00000000-0000-4000-8000-000000008901', 'outline-suggestion', 'integrated-blueprint-extraction-global', '00000000-0000-4000-8000-000000008905', 'integrated-acceptance-provider:global', 'integrated-acceptance-provider:global', 'integrated-global', 1, 'fixture-sol', 'started'),
+  ('00000000-0000-4000-8000-000000008901', 'outline-suggestion', 'integrated-blueprint-extraction-batch-0', '00000000-0000-4000-8000-000000008905', 'integrated-acceptance-provider:batch-0', 'integrated-acceptance-provider:batch-0', 'integrated-batch-0', 1, 'fixture-sol', 'started');
+
+select is((select settlement_status from public.settle_outline_provider_attempt(
+  '00000000-0000-4000-8000-000000008901', '00000000-0000-4000-8000-000000008905', 'integrated-acceptance-provider:creative', 'settled', 'integrated-blueprint-creative', 'outline-suggestion', 'fixture-luna', 1, 100, 100, 'stop', 16000)), 'settled', 'creative provider attempt settles through the real billing RPC');
+select is((select settlement_status from public.settle_outline_provider_attempt(
+  '00000000-0000-4000-8000-000000008901', '00000000-0000-4000-8000-000000008905', 'integrated-acceptance-provider:global', 'settled', 'integrated-blueprint-extraction-global', 'outline-suggestion', 'fixture-sol', 1, 100, 100, 'stop', 16000)), 'settled', 'global extraction provider attempt settles through the real billing RPC');
+select is((select settlement_status from public.settle_outline_provider_attempt(
+  '00000000-0000-4000-8000-000000008901', '00000000-0000-4000-8000-000000008905', 'integrated-acceptance-provider:batch-0', 'settled', 'integrated-blueprint-extraction-batch-0', 'outline-suggestion', 'fixture-sol', 1, 100, 100, 'stop', 16000)), 'settled', 'source extraction provider attempt settles through the real billing RPC');
+select is((select settlement_status from public.settle_outline_provider_attempt(
+  '00000000-0000-4000-8000-000000008901', '00000000-0000-4000-8000-000000008905', 'integrated-acceptance-provider:batch-0', 'settled', 'integrated-blueprint-extraction-batch-0', 'outline-suggestion', 'fixture-sol', 1, 100, 100, 'stop', 16000)), 'duplicate', 'replaying a settled provider attempt does not charge twice');
+select is((select count(*)::integer from public.generation_provider_attempts where feature_run_id = '00000000-0000-4000-8000-000000008905' and attempt_key like 'integrated-acceptance-provider:%'), 3, 'controlled lifecycle has exactly three provider dispatch records');
+select is((select count(*)::integer from public.generation_provider_attempts where feature_run_id = '00000000-0000-4000-8000-000000008905' and status = 'settled'), 3, 'all controlled provider dispatches have durable settlement records');
+select is((select count(*)::integer from public.generation_usage_events where user_id = '00000000-0000-4000-8000-000000008901' and idempotency_key like 'integrated-acceptance-provider:%'), 3, 'provider settlement idempotency creates one usage event per dispatch');
+select is((select count(*)::integer from public.user_credit_ledger where user_id = '00000000-0000-4000-8000-000000008901' and metadata->>'usage_event_id' in (select id::text from public.generation_usage_events where idempotency_key like 'integrated-acceptance-provider:%')), 3, 'provider settlement creates one credit debit per dispatch');
 
 \set recipe '{"schema":"cathedralos.prompt_pack_export","version":1,"project":{"id":"INTEGRATED-PROJECT-8901"},"promptPack":{"id":"recipe-8901","name":"Integrated fixture"}}'
 \set blueprint '{"schema":"cathedralos.story_blueprint","version":1,"sections":[{"id":"section-1","arcBeatID":"00000000-0000-4000-8000-000000008909"},{"id":"section-2","arcBeatID":"00000000-0000-4000-8000-000000008909"},{"id":"section-3","arcBeatID":"00000000-0000-4000-8000-000000008910"}]}'

@@ -649,6 +649,27 @@ final class OutlineSuggestionErrorContractTests: XCTestCase {
         XCTAssertTrue(OutlineSuggestionService.errorForFailedJob(errorCode: "worker_no_progress", message: settled).localizedDescription.contains("2.00 credits were already settled"))
     }
 
+    func testProviderRequestErrorsDoNotPresentAsModelSelectionFailures() {
+        let error = OutlineSuggestionService.errorForFailedJob(
+            errorCode: "provider_request_invalid",
+            message: "StoryDonkey encountered an internal generation request error. No settled customer charge is recorded for this run."
+        )
+        XCTAssertTrue(error.localizedDescription.contains("internal generation request error"))
+        XCTAssertFalse(error.localizedDescription.contains("Choose another model"))
+
+        let auth = OutlineSuggestionService.errorForFailedJob(
+            errorCode: "provider_authentication_failed",
+            message: "The AI provider rejected the generation request authentication."
+        )
+        XCTAssertTrue(auth.localizedDescription.contains("authentication"))
+
+        let unavailable = OutlineSuggestionService.errorForFailedJob(
+            errorCode: "model_unavailable",
+            message: "The selected AI model is currently unavailable."
+        )
+        XCTAssertTrue(unavailable.localizedDescription.contains("currently unavailable"))
+    }
+
     func testMissingTerminalMessageUsesConservativeFallback() {
         let description = OutlineSuggestionService.errorForFailedJob(
             errorCode: "provider_billing_unavailable", message: nil

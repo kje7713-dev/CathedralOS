@@ -37,6 +37,7 @@ import {
   ProviderBillingUnavailableError,
   ProviderError,
   isProviderBillingUnavailable,
+  normalizeProviderOptions,
   type LLMMessage,
   type LLMProvider,
   type LLMResponse,
@@ -76,6 +77,7 @@ export interface BillableUsageContext {
   logicalStageKey?: string | null;
   attemptOrdinal?: number | null;
   promptCacheKeyHash?: string | null;
+  effectiveRequestConfiguration?: Record<string, unknown> | null;
 }
 
 /** Provider-specific knobs. Coherence-check sets `responseFormat` to enable
@@ -143,6 +145,8 @@ export interface BillableLLMRequest<T> {
 export interface BillableLLMResult<T> {
   featureResult: T;
   providerResult: BillableProviderResult;
+  /** Stable provider-attempt identity for durable feature checkpoints. */
+  attemptKey: string;
   /** Credits charged. For outline-suggestion, provider-complete feature
    * validation failures are billed because provider usage incurred COGS;
    * generate/coherence retain their established failure semantics. */
@@ -231,6 +235,9 @@ function providerAttemptRequestMetadata(
       messageBytes: new TextEncoder().encode(JSON.stringify(req.messages)).byteLength,
       maxOutputTokens: req.maxOutputTokens,
       serviceTier: req.providerOptions?.serviceTier ?? null,
+        cacheMode: req.providerOptions?.cacheMode ?? null,
+        promptCacheKeyLength: req.providerOptions?.promptCacheKey?.length ?? null,
+        promptCacheKeyHash: req.usageContext.promptCacheKeyHash ?? null,
       responseFormat: (() => {
         const format = req.providerOptions?.responseFormat as Record<string, unknown> | undefined;
         const schema = format?.json_schema as Record<string, unknown> | undefined;
@@ -240,7 +247,22 @@ function providerAttemptRequestMetadata(
           strict: schema?.strict ?? null,
         } : null;
       })(),
+      effectiveRequestConfiguration: req.usageContext.effectiveRequestConfiguration ?? null,
     },
+  };
+}
+
+function sanitizeProviderUpstream(
+  upstream: ProviderError["upstream"],
+): Record<string, unknown> | undefined {
+  if (!upstream) return undefined;
+  return {
+    status: typeof upstream.status === "number" ? upstream.status : undefined,
+    code: typeof upstream.code === "string" ? upstream.code : undefined,
+    param: typeof upstream.param === "string" ? upstream.param : undefined,
+    requestID: typeof upstream.requestID === "string" ? upstream.requestID : undefined,
+    endpoint: typeof upstream.endpoint === "string" ? upstream.endpoint : undefined,
+    message: typeof upstream.message === "string" ? upstream.message.slice(0, 500) : undefined,
   };
 }
 
@@ -392,6 +414,10 @@ export async function runBillableLLM<T>(
   req: BillableLLMRequest<T>,
   deps: BillableLLMDependencies,
 ): Promise<BillableLLMResult<T>> {
+  // Normalize before attempt telemetry is written so the persisted request
+  // describes the exact cache configuration sent to the provider.
+  const effectiveProviderOptions = await normalizeProviderOptions(req.providerOptions);
+  const effectiveRequest = { ...req, providerOptions: effectiveProviderOptions };
   const preflightUsage = req.preflightUsageOverride ??
     defaultPreflightUsage(req.maxOutputTokens);
   const estimatedInputTokens = req.preflightUsageOverride
@@ -440,14 +466,14 @@ export async function runBillableLLM<T>(
   }
 
   if (req.purpose === "outline-suggestion") {
-    const allocated = await beginOutlineProviderAttempt(deps.adminClient, req);
+    const allocated = await beginOutlineProviderAttempt(deps.adminClient, effectiveRequest);
     attemptID = allocated.id;
     attemptKey = allocated.key;
     await updateProviderAttempt(deps.adminClient, attemptID, {
-      metadata: providerAttemptRequestMetadata(req),
+      metadata: providerAttemptRequestMetadata(effectiveRequest),
     });
   } else {
-    attemptID = await startProviderAttempt(deps.adminClient, req, attemptKey);
+    attemptID = await startProviderAttempt(deps.adminClient, effectiveRequest, attemptKey);
   }
 
   // 2. Provider call. MUST forward req.providerOptions — the OpenAIProvider
@@ -462,7 +488,7 @@ export async function runBillableLLM<T>(
       req.messages,
       req.maxOutputTokens,
       req.model.provider_model,
-      req.providerOptions,
+      effectiveProviderOptions,
     );
   } catch (err) {
     // ProviderError carries a stable `errorCode`; persist it on the attempt
@@ -477,6 +503,12 @@ export async function runBillableLLM<T>(
       status: "provider_failed",
       completed_at: new Date().toISOString(),
       provider_error_code: stableCode,
+      metadata: {
+        ...providerAttemptRequestMetadata(effectiveRequest),
+        ...(isProviderError && err.upstream
+          ? { upstream: sanitizeProviderUpstream(err.upstream) }
+          : {}),
+      },
     });
     // Provider billing unavailable is non-retryable and must not charge
     // credits. Skip the failed usage event so the billing ledger stays
@@ -802,6 +834,7 @@ export async function runBillableLLM<T>(
     return {
       featureResult,
       providerResult,
+      attemptKey,
       actualCharge,
       // Idempotent replay: no new charge, no new usage row.
       charged: false,
@@ -821,6 +854,7 @@ export async function runBillableLLM<T>(
   return {
     featureResult,
     providerResult,
+    attemptKey,
     actualCharge: req.purpose === "outline-suggestion" ? (row.settled_charge_credits ?? actualCharge) : actualCharge,
     charged: true,
     usageEventInserted: true,

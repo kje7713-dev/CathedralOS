@@ -16,9 +16,34 @@ import {
 import {
   OpenAIProvider,
   PROVIDER_TIMEOUT_MS,
+  isCompleteProviderResponse,
+  extractResponsesFinishReason,
   reasoningEffortForModel,
   supportsCustomTemperature,
 } from "./_provider.ts";
+
+Deno.test("isCompleteProviderResponse: token-limited and interrupted responses are not complete artifacts", () => {
+  assertEquals(isCompleteProviderResponse(undefined), false);
+  assertEquals(isCompleteProviderResponse("stop"), true);
+  assertEquals(isCompleteProviderResponse("completed"), true);
+  for (const status of ["failed", "queued", "in_progress", "cancelled", "canceled", "content_filter", "unknown_status"]) {
+    assertEquals(isCompleteProviderResponse(status), false, status);
+  }
+  assertEquals(isCompleteProviderResponse("length"), false);
+  assertEquals(isCompleteProviderResponse("max_output_tokens"), false);
+  assertEquals(isCompleteProviderResponse("incomplete"), false);
+});
+
+Deno.test("Responses completion classification is explicit and fails closed", () => {
+  assertEquals(extractResponsesFinishReason({ status: "completed" }), "completed");
+  assertEquals(extractResponsesFinishReason({ status: "queued" }), "queued");
+  assertEquals(extractResponsesFinishReason({ status: "in_progress" }), "in_progress");
+  assertEquals(extractResponsesFinishReason({ status: "cancelled" }), "cancelled");
+  assertEquals(extractResponsesFinishReason({ status: "failed" }), "failed");
+  assertEquals(extractResponsesFinishReason({}), undefined);
+  assertEquals(isCompleteProviderResponse("queued"), false);
+  assertEquals(isCompleteProviderResponse("content_filter"), false);
+});
 
 // ---------------------------------------------------------------------------
 // fetch stub — captures the outgoing request so we can assert URL + body shape.
@@ -409,6 +434,8 @@ import {
   formatOpenAIError,
   getProviderBillingUnavailableUpstream,
   isProviderBillingUnavailable,
+  normalizePromptCacheKey,
+  resolveProviderRequestCapabilities,
   ProviderBillingUnavailableError,
   ProviderError,
 } from "./_provider.ts";
@@ -453,6 +480,23 @@ Deno.test("classifyOpenAIStatus: 5xx → provider_overloaded (preserved)", () =>
   assertEquals(classifyOpenAIStatus(503), "provider_overloaded");
 });
 
+Deno.test("resolveProviderRequestCapabilities: integrated creative and extraction routes are explicit", () => {
+  const creative = resolveProviderRequestCapabilities("gpt-6-luna", 16000, {
+    serviceTier: "fast",
+    cacheMode: "implicit",
+  });
+  assertEquals(creative.endpoint, "responses");
+  assertEquals(creative.structuredOutput, false);
+  assertEquals(creative.sendsCompletionLimit, false);
+
+  const extraction = resolveProviderRequestCapabilities("gpt-6.1-sol", 16000, {
+    responseFormat: { type: "json_schema" },
+  });
+  assertEquals(extraction.endpoint, "chat_completions");
+  assertEquals(extraction.structuredOutput, true);
+  assertEquals(extraction.sendsCompletionLimit, true);
+});
+
 Deno.test("extractOpenAIErrorDetails: parses credit_balance_exhausted from real OpenAI payload", () => {
   const raw = JSON.stringify({
     error: {
@@ -479,6 +523,84 @@ Deno.test("formatOpenAIError: includes status, upstream code, and message", () =
   assertStringIncludes(formatted, "status=429");
   assertStringIncludes(formatted, "code=credit_balance_exhausted");
   assertStringIncludes(formatted, "no credits");
+});
+
+Deno.test("normalizePromptCacheKey: preserves valid keys and hashes long keys", async () => {
+  assertEquals(await normalizePromptCacheKey(undefined), undefined);
+  assertEquals(await normalizePromptCacheKey("   "), undefined);
+  assertEquals(await normalizePromptCacheKey("a".repeat(64)), "a".repeat(64));
+  const longKey = "a".repeat(65);
+  const normalized = await normalizePromptCacheKey(longKey);
+  assertExists(normalized);
+  assertEquals(normalized.length, 64);
+  assertEquals(normalized, await normalizePromptCacheKey(longKey));
+  assertEquals(normalized, /^[0-9a-f]{64}$/.test(normalized) ? normalized : "");
+});
+
+Deno.test("normalizePromptCacheKey: cache-disabled callers omit supplied keys", async () => {
+  const provider = new OpenAIProvider("test-key", "gpt-6-luna", PROVIDER_TIMEOUT_MS);
+  installFetchStub(responsesApiResponse("ok"));
+  try {
+    await provider.complete([{ role: "user", content: "outline" }], 100, "gpt-6-luna", {
+      cacheMode: "none",
+      promptCacheKey: "should-not-be-sent",
+    });
+    assertExists(lastRequest);
+    assertEquals(lastRequest.body.prompt_cache_key, undefined);
+    assertEquals(lastRequest.body.prompt_cache_options, undefined);
+  } finally {
+    uninstallFetchStub();
+  }
+});
+
+Deno.test("OpenAIProvider: serialized Responses request never sends a cache key over 64 characters", async () => {
+  installFetchStub(responsesApiResponse("ok"));
+  try {
+    const provider = new OpenAIProvider("test-key", "gpt-6-luna", PROVIDER_TIMEOUT_MS);
+    await provider.complete(
+      [{ role: "user", content: "outline" }],
+      100,
+      "gpt-6-luna",
+      { cacheMode: "implicit", promptCacheKey: `project:${"x".repeat(200)}` },
+    );
+    assertExists(lastRequest);
+    assertEquals((lastRequest.body.prompt_cache_key as string).length, 64);
+  } finally {
+    uninstallFetchStub();
+  }
+});
+
+Deno.test("OpenAIProvider: serialized cache-key boundary is enforced for both supported endpoints", async () => {
+  for (const responseFormat of [undefined, { type: "json_schema", json_schema: { name: "fixture", strict: true, schema: { type: "object", additionalProperties: false, required: [], properties: {} } } }]) {
+    for (const key of ["x".repeat(63), "x".repeat(64), "x".repeat(65), "x".repeat(158), "κ".repeat(80)]) {
+      installFetchStub(responsesApiResponse("ok"));
+      try {
+        const provider = new OpenAIProvider("test-key", "gpt-6-luna", PROVIDER_TIMEOUT_MS);
+        await provider.complete([{ role: "user", content: "outline" }], 100, "gpt-6-luna", {
+          cacheMode: "implicit", promptCacheKey: key, responseFormat,
+        });
+        assertExists(lastRequest);
+        const transmitted = lastRequest.body.prompt_cache_key as string;
+        assertEquals(transmitted.length <= 64, true);
+        if (key.length <= 64) assertEquals(transmitted, key);
+        else assertEquals(/^[0-9a-f]{64}$/.test(transmitted), true);
+      } finally {
+        uninstallFetchStub();
+      }
+    }
+  }
+});
+
+Deno.test("extractOpenAIErrorDetails: preserves parameter, request ID and endpoint", () => {
+  const details = extractOpenAIErrorDetails(
+    400,
+    JSON.stringify({ error: { code: "string_above_max_length", message: "too long", param: "prompt_cache_key" } }),
+    new Headers({ "x-request-id": "req_test_123" }),
+    "responses",
+  );
+  assertEquals(details.param, "prompt_cache_key");
+  assertEquals(details.requestID, "req_test_123");
+  assertEquals(details.endpoint, "responses");
 });
 
 // =============================================================================

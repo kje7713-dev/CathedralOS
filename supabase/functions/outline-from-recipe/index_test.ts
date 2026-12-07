@@ -178,6 +178,8 @@ import {
   OutlineOutputExhaustedError,
   OUTLINE_PROVIDER_TIMEOUT_MS,
   OUTLINE_OUTPUT_TOKEN_BUDGET,
+  integratedStageExecutionConfig,
+  estimateOutlinePlanningCost,
   SUPABASE_FREE_WALL_CLOCK_MS,
   MAX_SUGGESTION_NO_PROGRESS_MS,
   returnSuggestionRunToPending,
@@ -189,6 +191,7 @@ import {
   recoverWatchdogRun,
 } from "./index.ts";
 import { ProviderBillingUnavailableError } from "../generate-story/_provider.ts";
+import { blueprintContextForSection, parseStoryBlueprint } from "./_integrated_blueprint.ts";
 
 const sparseRequest = {
   recipe: {
@@ -6386,11 +6389,16 @@ Deno.test("integrated worker completes one fixture-backed creative lifecycle wit
   const rawResponse = JSON.stringify(blueprint);
   const extractionModel = { provider_model: "gpt-6.1-sol", billing_multiplier: 1, cacheMode: "none" };
   const db = new ExecutableRunDb(checkpointedWorkerRow(body));
+  db.row.planning_state = { version: 2, path: "integrated_blueprint_v1", phase: "creative_pending", nextAction: "integrated-creative" };
+  db.row.planning_path = "integrated_blueprint_v1";
+  db.row.lease_owner = null;
+  db.row.lease_expires_at = null;
   const actions: string[] = [];
   const billable = async (request: any) => {
     actions.push(request.action);
     if (request.action === "integrated-blueprint-creative") {
       assertEquals(request.providerOptions?.responseFormat, undefined);
+      assertEquals((request.providerOptions?.promptCacheKey?.length ?? 0) <= 64, true);
       assertEquals(request.model.provider_model, "gpt-6-luna");
       await request.beforeSettlement?.(creativeResponse, { content: creativeResponse, finishReason: "stop" }, { attemptKey: "integrated-fixture-creative" });
     } else {
@@ -6462,6 +6470,13 @@ Deno.test("integrated worker interruption matrix replays durable identities with
   };
   const rawResponse = JSON.stringify(blueprint);
   const creativeResponse = "# The Closing Route\n\nCharacter 1 races the narrowing route, discovers the key is damaged, and gives up escape to save another traveler. The route closes behind them, leaving the old path permanently lost.";
+  const hash = async (value: string) => {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+    return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  };
+  const rawResponseHash = await hash(rawResponse);
+  const malformedResponse = "{\"schema\":\"cathedralos.story_blueprint\"";
+  const malformedResponseHash = await hash(malformedResponse);
 
   const run = async (db: ExecutableRunDb, actions: string[], response = rawResponse) => {
     await runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", {
@@ -6489,16 +6504,16 @@ Deno.test("integrated worker interruption matrix replays durable identities with
   const persistedSections = structuredClone(completed.row.suggestions);
 
   const cases = [
-    { name: "before provider dispatch", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = null; row.suggestions = []; } },
-    { name: "immediately after provider response", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative" }; } },
-    { name: "after raw response checkpoint", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative" }; } },
-    { name: "before billing settlement", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative" }; } },
-    { name: "after billing settlement", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative" }; } },
-    { name: "during blueprint parsing", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = "{\"schema\":\"cathedralos.story_blueprint\""; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative" }; } },
-    { name: "after parsed blueprint persistence", setup: (row: any) => { row.status = "pending"; row.story_blueprint = blueprint; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_checkpointed", nextAction: "package-blueprint" }; } },
-    { name: "during deterministic packaging", setup: (row: any) => { row.status = "pending"; row.story_blueprint = blueprint; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_checkpointed", nextAction: "package-blueprint" }; } },
-    { name: "after packaging but before completion", setup: (row: any) => { row.status = "pending"; row.story_blueprint = blueprint; row.story_blueprint_raw_response = rawResponse; row.suggestions = persistedSections; row.planning_state = { version: 2, phase: "packaged", nextAction: "complete" }; } },
-    { name: "during resumed processing", setup: (row: any) => { row.status = "pending"; row.story_blueprint = blueprint; row.story_blueprint_raw_response = rawResponse; row.suggestions = persistedSections; row.planning_state = { version: 2, phase: "packaged", nextAction: "complete" }; } },
+    { name: "before provider dispatch", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = null; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative" }; } },
+    { name: "immediately after provider response", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative", creativeArtifact: { state: "complete", artifactHash: rawResponseHash, continuationOrdinal: 0, providerAttemptKey: "fixture-creative" } }; } },
+    { name: "after raw response checkpoint", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative", creativeArtifact: { state: "complete", artifactHash: rawResponseHash, continuationOrdinal: 0, providerAttemptKey: "fixture-creative" } }; } },
+    { name: "before billing settlement", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative", creativeArtifact: { state: "complete", artifactHash: rawResponseHash, continuationOrdinal: 0, providerAttemptKey: "fixture-creative" } }; } },
+    { name: "after billing settlement", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative", creativeArtifact: { state: "complete", artifactHash: rawResponseHash, continuationOrdinal: 0, providerAttemptKey: "fixture-creative" } }; } },
+    { name: "during blueprint parsing", setup: (row: any) => { row.status = "pending"; row.story_blueprint = null; row.story_blueprint_raw_response = malformedResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_pending", nextAction: "integrated-creative", creativeArtifact: { state: "complete", artifactHash: malformedResponseHash, continuationOrdinal: 0, providerAttemptKey: "fixture-creative" } }; } },
+    { name: "after parsed blueprint persistence", setup: (row: any) => { row.status = "pending"; row.story_blueprint = blueprint; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_checkpointed", nextAction: "package-blueprint", creativeArtifact: { state: "complete", artifactHash: rawResponseHash, continuationOrdinal: 0, providerAttemptKey: "fixture-creative" } }; } },
+    { name: "during deterministic packaging", setup: (row: any) => { row.status = "pending"; row.story_blueprint = blueprint; row.story_blueprint_raw_response = rawResponse; row.suggestions = []; row.planning_state = { version: 2, phase: "creative_checkpointed", nextAction: "package-blueprint", creativeArtifact: { state: "complete", artifactHash: rawResponseHash, continuationOrdinal: 0, providerAttemptKey: "fixture-creative" } }; } },
+    { name: "after packaging but before completion", setup: (row: any) => { row.status = "pending"; row.story_blueprint = blueprint; row.story_blueprint_raw_response = rawResponse; row.suggestions = persistedSections; row.planning_state = { version: 2, phase: "packaged", nextAction: "complete", creativeArtifact: { state: "complete", artifactHash: rawResponseHash, continuationOrdinal: 0, providerAttemptKey: "fixture-creative" } }; } },
+    { name: "during resumed processing", setup: (row: any) => { row.status = "pending"; row.story_blueprint = blueprint; row.story_blueprint_raw_response = rawResponse; row.suggestions = persistedSections; row.planning_state = { version: 2, phase: "packaged", nextAction: "complete", creativeArtifact: { state: "complete", artifactHash: rawResponseHash, continuationOrdinal: 0, providerAttemptKey: "fixture-creative" } }; } },
   ];
 
   for (const testCase of cases) {
@@ -6507,12 +6522,11 @@ Deno.test("integrated worker interruption matrix replays durable identities with
     row.lease_owner = null;
     row.lease_expires_at = null;
     row.completed_at = null;
-    const db = new ExecutableRunDb(row);
+    const db = new ExecutableRunDb(row, { singleClaimOnly: testCase.name === "before provider dispatch" });
     const actions: string[] = [];
     if (testCase.name === "before provider dispatch") {
       // A lost claim is the pre-dispatch interruption: no creative call is
       // made, and the subsequent claimant executes the one authoritative call.
-      db.singleClaimOnly = true;
       db.claims = 1;
       await run(db, actions);
       assertEquals(actions, [], testCase.name);
@@ -6539,6 +6553,132 @@ Deno.test("integrated worker interruption matrix replays durable identities with
     }
     if (testCase.name === "before provider dispatch") assertEquals(db.row.status, "completed", testCase.name);
   }
+});
+
+Deno.test("integrated oversized artifact lifecycle preserves unaffected extraction after checkpoint corruption", async () => {
+  const baseBody = await executableWorkerBody();
+  const body = { ...baseBody, planningPath: "integrated_blueprint_v1", requestedFormat: "novel" } as any;
+  const creativeResponse = "A complete authoritative creative outline.\n" + "The route changes and the characters choose its cost.\n".repeat(1_100);
+  const section = (ordinal: number) => ({
+    id: `s${ordinal + 1}`, title: `Range ${ordinal + 1}`, summary: `Range ${ordinal + 1} summary`,
+    participatingCharacterIDs: ["mara"], entryCircumstances: "The route holds.", dramaticEvent: `Mara crosses range ${ordinal + 1}.`, resultingChange: `The route changes at range ${ordinal + 1}.`, closingCircumstances: "The next range waits.",
+    narrativeScale: "chapter", pov: "thirdPersonLimited", dramaticFunction: ordinal === 4 ? "resolution" : "escalation", arcBeatID: ordinal === 4 ? "beat-2" : "beat-1", recipeRequirementIDs: [], futureKnowledge: null,
+  });
+  const extractionResponse = (ordinal: number | null) => ({
+    schema: "cathedralos.story_blueprint", version: 1,
+    identity: { premise: "A route changes", genre: "speculative", tone: "tense", narrativeApproach: "close", intendedExperience: "pressure", endingDirection: "costly survival" },
+    characters: [{ id: "mara", name: "Mara", role: "principal", personality: "alert", motivations: "survive", contradictions: "needs others", relationships: [], trajectory: "chooses responsibility", provenance: "authored" }],
+    relationships: [], world: { locations: ["the route"], institutions: [], rules: ["the route changes"], importantObjects: [], constraints: [] },
+    knowledge: { characterKnowledge: [{ characterID: "mara", knownFacts: ["the route changes"], withheldFacts: [] }], relationshipDevelopments: [], revelationTiming: [] },
+    sections: ordinal === null ? [] : [section(ordinal)],
+    outcomes: { transformations: ["Mara chooses responsibility"], revelations: [], climax: "Mara changes the route", irreversibleConsequences: ["the old route is gone"], finalStates: ["Mara survives"], unresolvedThreads: [] },
+  });
+  const db = new ExecutableRunDb(checkpointedWorkerRow(body));
+  db.row.planning_state = { version: 2, path: "integrated_blueprint_v1", phase: "creative_pending", nextAction: "integrated-creative" };
+  db.row.planning_path = "integrated_blueprint_v1";
+  db.row.lease_owner = null;
+  db.row.lease_expires_at = null;
+  const actions: string[] = [];
+  let exhaustedBatchOnce = false;
+  const billable = async (request: any) => {
+    actions.push(request.action);
+    let response: unknown;
+    if (request.action === "integrated-blueprint-creative") {
+      assertEquals(request.providerOptions?.responseFormat, undefined, "Luna creative generation must remain schema-free");
+      response = creativeResponse;
+    }
+    else if (request.action === "integrated-blueprint-extraction-global") {
+      assertEquals(request.providerOptions?.responseFormat?.type, "json_schema");
+      assertOpenAIStrictSchema(request.providerOptions.responseFormat.json_schema.schema, "outbound.sol.global");
+      response = JSON.stringify(extractionResponse(null));
+    }
+    else {
+      assertOpenAIStrictSchema(request.providerOptions?.responseFormat?.json_schema?.schema, "outbound.sol.batch");
+      if (!exhaustedBatchOnce) {
+        exhaustedBatchOnce = true;
+        await request.beforeSettlement?.("{", { content: "{", finishReason: "length" }, { attemptKey: `oversized-${request.action}-exhausted` });
+      }
+      const match = request.action.match(/batch-(\d+)$/);
+      response = JSON.stringify(extractionResponse(Number(match?.[1] ?? 0)));
+    }
+    await request.beforeSettlement?.(typeof response === "string" ? response : JSON.stringify(response), { content: response, finishReason: "stop" }, { attemptKey: `oversized-${request.action}` });
+    return { featureResult: response, charged: true, actualCharge: 1, remainingCredits: 99 } as any;
+  };
+  const run = async () => runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", {
+    db, model: { provider_model: "gpt-6-luna" }, extractionModel: { provider_model: "gpt-6.1-sol", billing_multiplier: 1, cacheMode: "none" }, provider: {}, creditStore: {}, billableLLM: billable as any,
+  });
+  for (let invocation = 0; invocation < 12 && db.row.status !== "completed"; invocation++) {
+    await run();
+    const bounded = db.row.planning_state?.boundedExtraction;
+    const completedBatches = bounded?.batches?.filter((batch: any) => batch.status === "completed") ?? [];
+    if (completedBatches.length >= 2 && !db.row.diagnostics?.oversizedCorrupted) {
+      bounded.batches[1].outputHash = "corrupted-checkpoint";
+      db.row.diagnostics = { ...(db.row.diagnostics ?? {}), oversizedCorrupted: true };
+    }
+  }
+  assertEquals(db.row.status, "completed", `${db.row.error ?? "oversized lifecycle did not complete"}; actions=${JSON.stringify(actions)} phase=${db.row.planning_state?.phase}`);
+  assertEquals(actions.filter((action) => action === "integrated-blueprint-creative").length, 1);
+  assertEquals(actions.filter((action) => action === "integrated-blueprint-extraction-global").length, 1);
+  assertEquals(exhaustedBatchOnce, true, "provider output exhaustion must be exercised");
+  assertEquals(db.row.diagnostics.subdivisionReason, "provider_output_exhausted");
+  assertEquals(actions.filter((action) => action.includes("batch-")).length > 5, true, "output exhaustion must create technical subdivisions");
+  assertEquals(actions.filter((action) => action.includes("batch-1")).length >= 2, true, "only affected work may be redispatched after corruption/subdivision");
+  assertEquals(new Set(db.row.suggestions.map((item: any) => item.blueprintSectionID)).size, db.row.suggestions.length);
+  assertEquals(db.row.story_blueprint.sections.map((item: any) => item.id), Array.from({ length: 7 }, (_, index) => `s${index + 1}`));
+  const packagedBlueprint = parseStoryBlueprint(db.row.story_blueprint);
+  assertStringIncludes(blueprintContextForSection(packagedBlueprint, "s1"), "The route changes");
+});
+
+Deno.test("integrated worker resumes an incomplete creative artifact across real worker invocations before extraction", async () => {
+  const baseBody = await executableWorkerBody();
+  const body = { ...baseBody, planningPath: "integrated_blueprint_v1", requestedFormat: "shortStory" } as any;
+  const blueprint = {
+    schema: "cathedralos.story_blueprint", version: 1,
+    identity: { premise: "A route closes", genre: "speculative", tone: "tense", narrativeApproach: "close", intendedExperience: "pressure", endingDirection: "costly survival" },
+    characters: [{ id: "character-1", name: "Character 1", role: "principal", personality: "alert", motivations: "survive", contradictions: "needs others", relationships: [], trajectory: "chooses responsibility", provenance: "authored" }],
+    relationships: [], world: { locations: ["the route"], institutions: [], rules: [], importantObjects: [], constraints: [] },
+    knowledge: { characterKnowledge: [{ characterID: "character-1", knownFacts: [], withheldFacts: [] }], relationshipDevelopments: [], revelationTiming: [{ revelation: "the route closes", sectionID: "s1" }] },
+    sections: [{ id: "s1", title: "The closing route", summary: "The route closes.", participatingCharacterIDs: ["character-1"], entryCircumstances: "The route is open.", dramaticEvent: "Character 1 crosses before dusk.", resultingChange: "The route closes.", closingCircumstances: "The old path is gone.", narrativeScale: "chapter", pov: "thirdPersonLimited", dramaticFunction: "resolution", arcBeatID: "beat-2", recipeRequirementIDs: [], futureKnowledge: null }],
+    outcomes: { transformations: ["Character 1 chooses responsibility"], revelations: ["the route closes"], climax: "The route closes", irreversibleConsequences: ["The old path is gone"], finalStates: ["Character 1 survives"], unresolvedThreads: [] },
+  };
+  const prefix = "# The Closing Route\n\nCharacter 1 reaches the route before dusk. The first gate collapses mid-sentence";
+  const suffix = " and leaves the old path permanently gone. The choice preserves another traveler at a cost.";
+  const db = new ExecutableRunDb(checkpointedWorkerRow(body));
+  const actions: string[] = [];
+  let creativeCalls = 0;
+  const billable = async (request: any) => {
+    actions.push(request.action);
+    if (request.action === "integrated-blueprint-creative") {
+      creativeCalls += 1;
+      const content = creativeCalls === 1 ? prefix : suffix;
+      const finishReason = creativeCalls === 1 ? "length" : "stop";
+      assertEquals(request.providerOptions?.responseFormat, undefined);
+      await request.beforeSettlement?.(content, { content, finishReason }, { attemptKey: `creative-${creativeCalls}` });
+      return { featureResult: content, charged: true, actualCharge: 1, remainingCredits: 99, providerResult: { content, finishReason } } as any;
+    }
+    assertEquals(request.action, "integrated-blueprint-extraction");
+    await request.beforeSettlement?.(JSON.stringify(blueprint), { content: JSON.stringify(blueprint), finishReason: "stop" }, { attemptKey: "extraction-1" });
+    return { featureResult: JSON.stringify(blueprint), charged: true, actualCharge: 1, remainingCredits: 99, providerResult: { content: JSON.stringify(blueprint), finishReason: "stop" } } as any;
+  };
+  const dependencies = { db, model: { provider_model: "gpt-6-luna" }, extractionModel: { provider_model: "gpt-6.1-sol", billing_multiplier: 1, cacheMode: "none" }, provider: {}, creditStore: {}, billableLLM: billable as any, scheduleContinuation: async () => {} };
+
+  await runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", dependencies);
+  assertEquals(actions, ["integrated-blueprint-creative"]);
+  assertEquals(db.row.status, "pending");
+  assertEquals(db.row.planning_state.phase, "creative_response_incomplete");
+  assertEquals(db.row.story_blueprint_raw_response, prefix);
+
+  await runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", dependencies);
+  assertEquals(actions, ["integrated-blueprint-creative", "integrated-blueprint-creative"]);
+  assertEquals(db.row.status, "pending");
+  assertEquals(db.row.planning_state.phase, "creative_response_received");
+  assertStringIncludes(db.row.story_blueprint_raw_response, prefix);
+  assertStringIncludes(db.row.story_blueprint_raw_response, suffix);
+
+  await runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", dependencies);
+  assertEquals(actions, ["integrated-blueprint-creative", "integrated-blueprint-creative", "integrated-blueprint-extraction"]);
+  assertEquals(db.row.status, "completed", db.row.error ?? "no error");
+  assertEquals(db.row.story_blueprint.sections[0].dramaticEvent, "Character 1 crosses before dusk.");
 });
 
 function outputExhaustedBilling(actions: string[]) {
@@ -8356,6 +8496,24 @@ Deno.test("outline provider deadline leaves margin before Supabase Free wall clo
 
 Deno.test("outline billing estimate remains bounded while Luna Fast owns provider output ceiling", () => {
   assertEquals(OUTLINE_OUTPUT_TOKEN_BUDGET, 16_000);
+  const luna = integratedStageExecutionConfig({ provider_model: "gpt-6-luna", billing_multiplier: 1, max_output_tokens: null } as any);
+  const sol = integratedStageExecutionConfig({ provider_model: "gpt-6.1-sol", billing_multiplier: 1, max_output_tokens: 12_000 } as any);
+  assertEquals(luna.serviceTier, "fast");
+  assertEquals(luna.billingModel.billing_multiplier, 2);
+  assertEquals(luna.outputLimit, OUTLINE_OUTPUT_TOKEN_BUDGET);
+  assertEquals(sol.serviceTier, undefined);
+  assertEquals(sol.billingModel.billing_multiplier, 1);
+  assertEquals(sol.outputLimit, 12_000);
+});
+
+Deno.test("integrated estimate includes a possible continuation and bounded extraction stages", () => {
+  const request = { ...sparseRequest, planningPath: "integrated_blueprint_v1", requestedFormat: "novel", existingSections: [] } as any;
+  const entitlement = { user_id: "u", plan_name: "pro", is_pro: true, monthly_credit_allowance: 100, purchased_credit_balance: 0, current_period_start: null, current_period_end: null, entitlement_source: "test", updated_at: new Date().toISOString() } as any;
+  const priced = (provider_model: string, max_output_tokens: number | null) => ({ provider_model, billing_multiplier: 1, max_output_tokens, provider_input_usd_per_1m: 1, provider_cached_input_usd_per_1m: 0.5, provider_cache_write_usd_per_1m: 1, provider_output_usd_per_1m: 2, pricing_state: "verified", pricing_verified_at: new Date().toISOString(), cache_write_pricing_required: false, minimum_charge_credits: 0 });
+  const estimate = estimateOutlinePlanningCost(request, priced("gpt-6-luna", null) as any, entitlement, priced("gpt-6.1-sol", 12_000) as any);
+  assertEquals(estimate.expectedStages >= 3, true);
+  assertEquals(estimate.upperBoundCredits >= estimate.lowerBoundCredits, true);
+  assertEquals(estimate.allowed, estimate.availableCredits >= estimate.upperBoundCredits);
 });
 
 Deno.test("length-truncated outline JSON is classified as output exhaustion", () => {
