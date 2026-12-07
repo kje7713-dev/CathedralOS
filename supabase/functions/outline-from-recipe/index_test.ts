@@ -30,6 +30,32 @@ Deno.test("integrated completion validation sums explicit allocated targets", ()
   assertEquals(evaluateNovelScale(sections).meetsMinimum, true);
 });
 
+Deno.test("integrated extraction centrally selects GPT-5.4 Mini with an explicit technical budget", () => {
+  assertEquals(INTEGRATED_EXTRACTION_PROVIDER_MODEL, "gpt-5.4-mini");
+  assertEquals(INTEGRATED_EXTRACTION_REASONING_EFFORT, undefined);
+  assertEquals(integratedStageExecutionConfig({ provider_model: "gpt-5.4-mini", billing_multiplier: 1, max_output_tokens: null } as any).outputLimit, INTEGRATED_EXTRACTION_OUTPUT_BUDGET);
+  const workload = assessIntegratedExtractionWorkload({
+    creativeOutline: "A short source with one concrete event.",
+    recipe: sparseRequest.recipe,
+    arc: sparseRequest.arcTemplate,
+    requestedFormat: "shortStory",
+    targetWords: 10_000,
+    extractionModel: { provider_model: "gpt-5.4-mini", billing_multiplier: 1, max_output_tokens: null } as any,
+  });
+  assertEquals(workload.outputBudget, INTEGRATED_EXTRACTION_OUTPUT_BUDGET);
+  assertEquals(workload.serializedRequestBytes > 0, true);
+  const large = assessIntegratedExtractionWorkload({
+    creativeOutline: "A source.\n\n".repeat(8_000),
+    recipe: sparseRequest.recipe,
+    arc: sparseRequest.arcTemplate,
+    requestedFormat: "shortStory",
+    targetWords: 10_000,
+    extractionModel: { provider_model: "gpt-5.4-mini", billing_multiplier: 1, max_output_tokens: null } as any,
+  });
+  assertEquals(large.bounded, true);
+  assertEquals(large.rationale.length > 0, true);
+});
+
 Deno.test("projected word accounting honors existing section targets exactly once", () => {
   const existing = [
     { container: "chapter", targetWords: 100_000 },
@@ -162,6 +188,7 @@ import {
   isRetryableSemanticRepairFailure,
   isRetryableSemanticVerificationFailure,
   isRetryableIntegratedExtractionFailure,
+  isRecoverableIntegratedExtractionRun,
   MAX_INTEGRATED_EXTRACTION_RECOVERIES,
   isSettledSemanticRepairCheckpoint,
   StoryMaterialSufficiencyError,
@@ -181,6 +208,10 @@ import {
   OUTLINE_PROVIDER_TIMEOUT_MS,
   OUTLINE_OUTPUT_TOKEN_BUDGET,
   integratedStageExecutionConfig,
+  assessIntegratedExtractionWorkload,
+  INTEGRATED_EXTRACTION_PROVIDER_MODEL,
+  INTEGRATED_EXTRACTION_REASONING_EFFORT,
+  INTEGRATED_EXTRACTION_OUTPUT_BUDGET,
   estimateOutlinePlanningCost,
   SUPABASE_FREE_WALL_CLOCK_MS,
   MAX_SUGGESTION_NO_PROGRESS_MS,
@@ -192,7 +223,7 @@ import {
   runSuggestionJob,
   recoverWatchdogRun,
 } from "./index.ts";
-import { ProviderBillingUnavailableError } from "../generate-story/_provider.ts";
+import { ProviderBillingUnavailableError, ProviderError } from "../generate-story/_provider.ts";
 import { blueprintContextForSection, parseStoryBlueprint } from "./_integrated_blueprint.ts";
 
 Deno.test("terminal integrated extraction recovery requires a settled creative checkpoint and is bounded", () => {
@@ -200,20 +231,51 @@ Deno.test("terminal integrated extraction recovery requires a settled creative c
     status: "failed",
     error_code: "provider_outage",
     planning_path: "integrated_blueprint_v1",
-    planning_state: { phase: "extraction_in_progress" },
+    planning_state: { phase: "extraction_in_progress", creativeArtifact: { state: "complete", artifactHash: "not-checked-here", providerAttemptKey: "creative-attempt-1" } },
     story_blueprint_raw_response: "# saved creative outline",
     story_blueprint: null,
     credit_cost_charged: 0.64,
     diagnostics: {},
   };
   assertEquals(isRetryableIntegratedExtractionFailure(base), true);
-  assertEquals(isRetryableIntegratedExtractionFailure({ ...base, credit_cost_charged: 0 }), false);
+  assertEquals(isRetryableIntegratedExtractionFailure({ ...base, credit_cost_charged: 0 }), true);
   assertEquals(isRetryableIntegratedExtractionFailure({ ...base, story_blueprint_raw_response: "" }), false);
   assertEquals(isRetryableIntegratedExtractionFailure({
     ...base,
     diagnostics: { integratedExtractionRecoveryCount: MAX_INTEGRATED_EXTRACTION_RECOVERIES },
   }), false);
   assertEquals(isRetryableIntegratedExtractionFailure({ ...base, error_code: "provider_authentication_failed" }), false);
+});
+
+Deno.test("terminal integrated extraction recovery verifies the exact settled creative attempt", async () => {
+  const source = "# saved creative outline";
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
+  const hash = Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  const run = {
+    id: "run-1",
+    status: "failed",
+    error_code: "provider_outage",
+    planning_path: "integrated_blueprint_v1",
+    planning_state: { phase: "extraction_in_progress", creativeArtifact: { state: "complete", artifactHash: hash, providerAttemptKey: "creative-attempt-1" } },
+    story_blueprint_raw_response: source,
+    story_blueprint: null,
+    credit_cost_charged: 0,
+    diagnostics: {},
+  };
+  const db = {
+    from() {
+      const chain = {
+        select() { return chain; },
+        eq() { return chain; },
+        async maybeSingle() {
+          return { data: { user_id: "user-1", purpose: "outline-suggestion", action: "integrated-blueprint-creative", feature_run_id: "run-1", status: "settled", usage_event_id: "usage-1", settled_charge_credits: 0 }, error: null };
+        },
+      };
+      return chain;
+    },
+  };
+  assertEquals(await isRecoverableIntegratedExtractionRun(db, "user-1", run), true);
+  assertEquals(await isRecoverableIntegratedExtractionRun(db, "other-user", run), false);
 });
 
 const sparseRequest = {
@@ -6410,7 +6472,7 @@ Deno.test("integrated worker completes one fixture-backed creative lifecycle wit
   };
   const creativeResponse = `# The Closing Route\n\nCharacter 1 reaches the route as dusk narrows the passage. The damaged key is the only way through, but using it will strand everyone who follows.\n\n## Ordered developments\n1. Character 1 races for the route and sees the first gate collapse.\n2. The key fails at the threshold, forcing a choice between escape and another traveler.\n3. Character 1 gives up the key, survives outside, and accepts that the route is lost.`;
   const rawResponse = JSON.stringify(blueprint);
-  const extractionModel = { provider_model: "gpt-6.1-sol", billing_multiplier: 1, cacheMode: "none" };
+  const extractionModel = { provider_model: "gpt-5.4-mini", billing_multiplier: 1, cacheMode: "none" };
   const db = new ExecutableRunDb(checkpointedWorkerRow(body));
   db.row.planning_state = { version: 2, path: "integrated_blueprint_v1", phase: "creative_pending", nextAction: "integrated-creative" };
   db.row.planning_path = "integrated_blueprint_v1";
@@ -6427,7 +6489,9 @@ Deno.test("integrated worker completes one fixture-backed creative lifecycle wit
     } else {
       assertEquals(request.action, "integrated-blueprint-extraction");
       assertEquals(request.providerOptions?.responseFormat?.type, "json_schema");
-      assertEquals(request.model.provider_model, "gpt-6.1-sol");
+      assertEquals(request.model.provider_model, "gpt-5.4-mini");
+      assertEquals(request.providerOptions?.omitOutputLimit, undefined);
+      assertEquals(request.maxOutputTokens, 12_000);
       await request.beforeSettlement?.(rawResponse, { content: rawResponse, finishReason: "stop" }, { attemptKey: "integrated-fixture-extraction" });
     }
     return { featureResult: request.action === "integrated-blueprint-creative" ? creativeResponse : rawResponse, charged: true, actualCharge: 1, remainingCredits: 99 } as any;
@@ -6441,7 +6505,7 @@ Deno.test("integrated worker completes one fixture-backed creative lifecycle wit
   assertEquals(db.row.status, "completed", db.row.error ?? "no error");
   assertEquals(actions, ["integrated-blueprint-creative", "integrated-blueprint-extraction"]);
   assertEquals(db.row.story_blueprint_raw_response, creativeResponse);
-  assertEquals(db.row.diagnostics.providerStageMetrics.map((stage: any) => stage.model), ["gpt-6-luna", "gpt-6.1-sol"]);
+  assertEquals(db.row.diagnostics.providerStageMetrics.map((stage: any) => stage.model), ["gpt-6-luna", "gpt-5.4-mini"]);
   assertEquals(db.row.story_blueprint.identity.premise, "A route closes");
   assertEquals(db.row.diagnostics.integratedExtractionProviderCheckpoint.action, "integrated-blueprint-extraction");
   assertEquals(db.row.suggestions.map((item: any) => item.blueprintSectionID), ["integrated-s1", "integrated-s2"]);
@@ -6505,7 +6569,7 @@ Deno.test("integrated worker interruption matrix replays durable identities with
     await runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", {
       db,
       model: { provider_model: "gpt-6-luna" },
-      extractionModel: { provider_model: "gpt-6.1-sol", billing_multiplier: 1, cacheMode: "none" },
+      extractionModel: { provider_model: "gpt-5.4-mini", billing_multiplier: 1, cacheMode: "none" },
       provider: {},
       creditStore: {},
       billableLLM: async (request: any) => {
@@ -6603,6 +6667,7 @@ Deno.test("integrated oversized artifact lifecycle preserves unaffected extracti
   db.row.lease_expires_at = null;
   const actions: string[] = [];
   let exhaustedBatchOnce = false;
+  let globalTimeoutOnce = false;
   const billable = async (request: any) => {
     actions.push(request.action);
     let response: unknown;
@@ -6611,14 +6676,22 @@ Deno.test("integrated oversized artifact lifecycle preserves unaffected extracti
       response = creativeResponse;
     }
     else if (request.action === "integrated-blueprint-extraction-global") {
+      assertEquals(request.model.provider_model, "gpt-5.4-mini");
+      assertEquals(request.providerOptions?.omitOutputLimit, undefined);
+      assertEquals(request.maxOutputTokens, 12_000);
       assertEquals(request.providerOptions?.responseFormat?.type, "json_schema");
-      assertOpenAIStrictSchema(request.providerOptions.responseFormat.json_schema.schema, "outbound.sol.global");
+      assertOpenAIStrictSchema(request.providerOptions.responseFormat.json_schema.schema, "outbound.mini.global");
       assertEquals("sections" in request.providerOptions.responseFormat.json_schema.schema.properties, false, "global extraction must not request section records");
+      if (!globalTimeoutOnce) {
+        globalTimeoutOnce = true;
+        throw new ProviderError("global extraction timed out", "provider_timeout", false);
+      }
       response = JSON.stringify(extractionResponse(null));
     }
     else {
-      assertOpenAIStrictSchema(request.providerOptions?.responseFormat?.json_schema?.schema, "outbound.sol.batch");
-      assertEquals("identity" in request.providerOptions.responseFormat.json_schema.schema.properties, false, "section extraction must not request global identity");
+      assertEquals(request.model.provider_model, "gpt-5.4-mini");
+      assertOpenAIStrictSchema(request.providerOptions?.responseFormat?.json_schema?.schema, "outbound.mini.batch");
+      assertEquals("identity" in request.providerOptions.responseFormat.json_schema.schema.properties, true, "source-local extraction must preserve identity context");
       if (!exhaustedBatchOnce) {
         exhaustedBatchOnce = true;
         await request.beforeSettlement?.("{", { content: "{", finishReason: "length" }, { attemptKey: `oversized-${request.action}-exhausted` });
@@ -6630,7 +6703,7 @@ Deno.test("integrated oversized artifact lifecycle preserves unaffected extracti
     return { featureResult: response, charged: true, actualCharge: 1, remainingCredits: 99 } as any;
   };
   const run = async () => runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", {
-    db, model: { provider_model: "gpt-6-luna" }, extractionModel: { provider_model: "gpt-6.1-sol", billing_multiplier: 1, cacheMode: "none" }, provider: {}, creditStore: {}, billableLLM: billable as any,
+    db, model: { provider_model: "gpt-6-luna" }, extractionModel: { provider_model: "gpt-5.4-mini", billing_multiplier: 1, cacheMode: "none" }, provider: {}, creditStore: {}, billableLLM: billable as any,
   });
   for (let invocation = 0; invocation < 12 && db.row.status !== "completed"; invocation++) {
     await run();
@@ -6645,6 +6718,8 @@ Deno.test("integrated oversized artifact lifecycle preserves unaffected extracti
   assertEquals(actions.filter((action) => action === "integrated-blueprint-creative").length, 1);
   assertEquals(actions.filter((action) => action === "integrated-blueprint-extraction-global").length, 1);
   assertEquals(exhaustedBatchOnce, true, "provider output exhaustion must be exercised");
+  assertEquals(globalTimeoutOnce, true, "global timeout recovery must be exercised");
+  assertEquals(db.row.planning_state.boundedExtraction.globalSkipped, true, "global timeout must fall back to source-local extraction");
   assertEquals(db.row.diagnostics.subdivisionReason, "provider_output_exhausted");
   assertEquals(actions.filter((action) => action.includes("batch-")).length > 5, true, "output exhaustion must create technical subdivisions");
   assertEquals(actions.filter((action) => action.includes("batch-1")).length >= 2, true, "only affected work may be redispatched after corruption/subdivision");
@@ -6681,11 +6756,17 @@ Deno.test("integrated worker resumes an incomplete creative artifact across real
       await request.beforeSettlement?.(content, { content, finishReason }, { attemptKey: `creative-${creativeCalls}` });
       return { featureResult: content, charged: true, actualCharge: 1, remainingCredits: 99, providerResult: { content, finishReason } } as any;
     }
-    assertEquals(request.action, "integrated-blueprint-extraction");
-    await request.beforeSettlement?.(JSON.stringify(blueprint), { content: JSON.stringify(blueprint), finishReason: "stop" }, { attemptKey: "extraction-1" });
-    return { featureResult: JSON.stringify(blueprint), charged: true, actualCharge: 1, remainingCredits: 99, providerResult: { content: JSON.stringify(blueprint), finishReason: "stop" } } as any;
+    assertEquals(request.action.startsWith("integrated-blueprint-extraction"), true);
+    assertEquals(request.model.provider_model, "gpt-5.4-mini");
+    assertEquals(request.providerOptions?.omitOutputLimit, undefined);
+    assertEquals(request.maxOutputTokens, 12_000);
+    const content = request.action === "integrated-blueprint-extraction-global"
+      ? JSON.stringify({ ...blueprint, sections: undefined })
+      : JSON.stringify(blueprint);
+    await request.beforeSettlement?.(content, { content, finishReason: "stop" }, { attemptKey: "extraction-1" });
+    return { featureResult: content, charged: true, actualCharge: 1, remainingCredits: 99, providerResult: { content, finishReason: "stop" } } as any;
   };
-  const dependencies = { db, model: { provider_model: "gpt-6-luna" }, extractionModel: { provider_model: "gpt-6.1-sol", billing_multiplier: 1, cacheMode: "none" }, provider: {}, creditStore: {}, billableLLM: billable as any, scheduleContinuation: async () => {} };
+  const dependencies = { db, model: { provider_model: "gpt-6-luna" }, extractionModel: { provider_model: "gpt-5.4-mini", billing_multiplier: 1, cacheMode: "none" }, provider: {}, creditStore: {}, billableLLM: billable as any, scheduleContinuation: async () => {} };
 
   await runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", dependencies);
   assertEquals(actions, ["integrated-blueprint-creative"]);
@@ -6700,8 +6781,11 @@ Deno.test("integrated worker resumes an incomplete creative artifact across real
   assertStringIncludes(db.row.story_blueprint_raw_response, prefix);
   assertStringIncludes(db.row.story_blueprint_raw_response, suffix);
 
-  await runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", dependencies);
-  assertEquals(actions, ["integrated-blueprint-creative", "integrated-blueprint-creative", "integrated-blueprint-extraction"]);
+  for (let invocation = 0; invocation < 8 && db.row.status !== "completed"; invocation++) {
+    await runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", dependencies);
+  }
+  assertEquals(actions.filter((action) => action === "integrated-blueprint-creative").length, 2);
+  assertEquals(actions.some((action) => action === "integrated-blueprint-extraction" || action === "integrated-blueprint-extraction-global"), true);
   assertEquals(db.row.status, "completed", db.row.error ?? "no error");
   assertEquals(db.row.story_blueprint.sections[0].dramaticEvent, "Character 1 crosses before dusk.");
 });
@@ -8522,20 +8606,20 @@ Deno.test("outline provider deadline leaves margin before Supabase Free wall clo
 Deno.test("outline billing estimate remains bounded while Luna Fast owns provider output ceiling", () => {
   assertEquals(OUTLINE_OUTPUT_TOKEN_BUDGET, 16_000);
   const luna = integratedStageExecutionConfig({ provider_model: "gpt-6-luna", billing_multiplier: 1, max_output_tokens: null } as any);
-  const sol = integratedStageExecutionConfig({ provider_model: "gpt-6.1-sol", billing_multiplier: 1, max_output_tokens: 12_000 } as any);
+  const mini = integratedStageExecutionConfig({ provider_model: "gpt-5.4-mini", billing_multiplier: 1, max_output_tokens: 12_000 } as any);
   assertEquals(luna.serviceTier, "fast");
   assertEquals(luna.billingModel.billing_multiplier, 2);
   assertEquals(luna.outputLimit, OUTLINE_OUTPUT_TOKEN_BUDGET);
-  assertEquals(sol.serviceTier, undefined);
-  assertEquals(sol.billingModel.billing_multiplier, 1);
-  assertEquals(sol.outputLimit, 12_000);
+  assertEquals(mini.serviceTier, undefined);
+  assertEquals(mini.billingModel.billing_multiplier, 1);
+  assertEquals(mini.outputLimit, 12_000);
 });
 
 Deno.test("integrated estimate includes a possible continuation and bounded extraction stages", () => {
   const request = { ...sparseRequest, planningPath: "integrated_blueprint_v1", requestedFormat: "novel", existingSections: [] } as any;
   const entitlement = { user_id: "u", plan_name: "pro", is_pro: true, monthly_credit_allowance: 100, purchased_credit_balance: 0, current_period_start: null, current_period_end: null, entitlement_source: "test", updated_at: new Date().toISOString() } as any;
   const priced = (provider_model: string, max_output_tokens: number | null) => ({ provider_model, billing_multiplier: 1, max_output_tokens, provider_input_usd_per_1m: 1, provider_cached_input_usd_per_1m: 0.5, provider_cache_write_usd_per_1m: 1, provider_output_usd_per_1m: 2, pricing_state: "verified", pricing_verified_at: new Date().toISOString(), cache_write_pricing_required: false, minimum_charge_credits: 0 });
-  const estimate = estimateOutlinePlanningCost(request, priced("gpt-6-luna", null) as any, entitlement, priced("gpt-6.1-sol", 12_000) as any);
+  const estimate = estimateOutlinePlanningCost(request, priced("gpt-6-luna", null) as any, entitlement, priced("gpt-5.4-mini", 12_000) as any);
   assertEquals(estimate.expectedStages >= 3, true);
   assertEquals(estimate.upperBoundCredits >= estimate.lowerBoundCredits, true);
   assertEquals(estimate.allowed, estimate.availableCredits >= estimate.upperBoundCredits);

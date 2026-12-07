@@ -215,6 +215,24 @@ Deno.test("OpenAIProvider: GPT-5.4 mini receives temperature 0.7", async () => {
   assertEquals(lastRequest?.body.reasoning_effort, undefined);
 });
 
+Deno.test("OpenAIProvider: GPT-5.4 mini technical extraction sends the explicit completion budget", async () => {
+  installFetchStub(chatCompletionsResponse('{"sections":[]}'));
+  try {
+    const provider = new OpenAIProvider("test-key", "gpt-5.4-mini", 1_000);
+    await provider.complete(
+      [{ role: "user", content: "extract" }],
+      12_000,
+      "gpt-5.4-mini",
+      { responseFormat: { type: "json_object" } },
+    );
+    assertEquals(lastRequest?.body.model, "gpt-5.4-mini");
+    assertEquals(lastRequest?.body.max_completion_tokens, 12_000);
+    assertEquals(lastRequest?.body.reasoning_effort, undefined);
+  } finally {
+    uninstallFetchStub();
+  }
+});
+
 Deno.test("OpenAIProvider: GPT-6.1 Sol receives low reasoning effort without temperature", async () => {
   installFetchStub(chatCompletionsResponse('{"sections":[]}'));
   try {

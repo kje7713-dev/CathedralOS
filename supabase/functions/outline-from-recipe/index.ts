@@ -1067,7 +1067,9 @@ export function integratedStageExecutionConfig(model: GenerationModel): Integrat
     billingModel: serviceTier === "fast"
       ? { ...model, billing_multiplier: model.billing_multiplier * 2 }
       : model,
-    outputLimit: model.max_output_tokens ?? OUTLINE_OUTPUT_TOKEN_BUDGET,
+    outputLimit: model.max_output_tokens ?? (model.provider_model === INTEGRATED_EXTRACTION_PROVIDER_MODEL
+      ? INTEGRATED_EXTRACTION_OUTPUT_BUDGET
+      : OUTLINE_OUTPUT_TOKEN_BUDGET),
   };
 }
 
@@ -1112,7 +1114,7 @@ export function estimateOutlinePlanningCost(
     // one possible bounded creative continuation, global extraction, source
     // batches, and technical subdivisions driven by the measured serialized
     // source size. Runtime may still add work if the provider truncates.
-    const expectedExtractionBatches = estimatedCreativeCharacters > 48_000
+    const expectedExtractionBatches = estimatedCreativeCharacters > INTEGRATED_SINGLE_PASS_MAX_REQUEST_BYTES
       ? Math.max(1, Math.ceil(estimatedCreativeCharacters / 12_000))
       : 1;
     const extractionStages = expectedExtractionBatches > 1 ? expectedExtractionBatches + 1 : 1;
@@ -5756,6 +5758,7 @@ export function isRetryableSemanticRepairFailure(run: {
 }
 
 export function isRetryableIntegratedExtractionFailure(run: {
+  id?: unknown;
   status?: unknown;
   error_code?: unknown;
   planning_path?: unknown;
@@ -5772,6 +5775,7 @@ export function isRetryableIntegratedExtractionFailure(run: {
   const providerFailure = run.error_code === "provider_outage" ||
     run.error_code === "provider_output_exhausted";
   const recoveryCount = Number(run.diagnostics?.integratedExtractionRecoveryCount ?? 0);
+  const creativeArtifact = run.planning_state?.creativeArtifact;
   return run.status === "failed" &&
     run.planning_path === INTEGRATED_BLUEPRINT_PATH &&
     extractionPhase &&
@@ -5779,8 +5783,37 @@ export function isRetryableIntegratedExtractionFailure(run: {
     typeof run.story_blueprint_raw_response === "string" &&
     run.story_blueprint_raw_response.trim().length > 0 &&
     !run.story_blueprint &&
-    Number(run.credit_cost_charged ?? 0) > 0 &&
+    creativeArtifact?.state === "complete" &&
+    typeof creativeArtifact.artifactHash === "string" &&
+    typeof creativeArtifact.providerAttemptKey === "string" &&
+    creativeArtifact.providerAttemptKey.trim().length > 0 &&
     recoveryCount < MAX_INTEGRATED_EXTRACTION_RECOVERIES;
+}
+
+export async function isRecoverableIntegratedExtractionRun(
+  db: any,
+  userID: string,
+  run: Parameters<typeof isRetryableIntegratedExtractionFailure>[0] & { id?: unknown },
+): Promise<boolean> {
+  if (!isRetryableIntegratedExtractionFailure(run)) return false;
+  const artifact = run.planning_state?.creativeArtifact;
+  if (artifact.artifactHash !== await sha256Hex(String(run.story_blueprint_raw_response))) return false;
+  if (!db?.from || typeof run.id !== "string") return false;
+  try {
+    const result = await db.from("generation_provider_attempts")
+      .select("user_id, purpose, action, feature_run_id, status, usage_event_id, settled_charge_credits")
+      .eq("attempt_key", artifact.providerAttemptKey)
+      .maybeSingle();
+    if (result.error || !result.data) return false;
+    const attempt = result.data;
+    return attempt.user_id === userID &&
+      attempt.feature_run_id === run.id &&
+      attempt.purpose === "outline-suggestion" &&
+      attempt.action === "integrated-blueprint-creative" &&
+      (attempt.status === "settled" || typeof attempt.usage_event_id === "string" || Number(attempt.settled_charge_credits ?? 0) > 0);
+  } catch {
+    return false;
+  }
 }
 
 // Supabase Free-plan Edge Functions have a 150s wall-clock limit. Leave
@@ -5792,13 +5825,84 @@ export const OUTLINE_PROVIDER_TIMEOUT_MS = 130_000;
 // budgets. Keep this at the verified 16K provider ceiling; planning scale is
 // controlled by the bounded expansion stages rather than an invalid request.
 export const OUTLINE_OUTPUT_TOKEN_BUDGET = 16_000;
-export const INTEGRATED_EXTRACTION_PROVIDER_MODEL = "gpt-6.1-sol";
+/** Technical extraction is centrally selected and independent of the user's creative model. */
+export const INTEGRATED_EXTRACTION_PROVIDER_MODEL = "gpt-5.4-mini";
+export const INTEGRATED_EXTRACTION_REASONING_EFFORT = undefined;
+export const INTEGRATED_SINGLE_PASS_MAX_INPUT_TOKENS = 12_000;
+export const INTEGRATED_SINGLE_PASS_MAX_REQUEST_BYTES = 36_000;
+export const INTEGRATED_SINGLE_PASS_MAX_SOURCE_SEGMENTS = 1;
+export const INTEGRATED_EXTRACTION_OUTPUT_BUDGET = 12_000;
 export const MAX_INTEGRATED_CREATIVE_ATTEMPTS = 2;
 export const MAX_INTEGRATED_EXTRACTION_ATTEMPTS = 2;
 export const MAX_INTEGRATED_EXTRACTION_RECOVERIES = 1;
 const SUGGESTION_LEASE_MS = 3 * 60 * 1000;
 export const MAX_SUGGESTION_ATTEMPTS = 5;
 export const MAX_SUGGESTION_NO_PROGRESS_MS = 10 * 60 * 1000;
+
+export interface IntegratedExtractionWorkload {
+  estimatedInputTokens: number;
+  serializedRequestBytes: number;
+  sourceSegmentCount: number;
+  schemaBytes: number;
+  outputBudget: number;
+  bounded: boolean;
+  rationale: string[];
+}
+
+/**
+ * Select extraction strategy from the actual technical request shape, not a
+ * raw character threshold. These are conservative engineering guards, not
+ * provider measurements; the rationale is persisted with the run.
+ */
+export function assessIntegratedExtractionWorkload(input: {
+  creativeOutline: string;
+  recipe: unknown;
+  arc: { name: string; description?: string; beats: unknown[] };
+  requestedFormat: string;
+  targetWords: number;
+  extractionModel: GenerationModel;
+  previousRecovery?: boolean;
+}): IntegratedExtractionWorkload {
+  const prompt = integratedBlueprintExtractionPrompt({
+    creativeOutline: input.creativeOutline,
+    recipe: input.recipe,
+    arc: input.arc,
+    requestedFormat: input.requestedFormat,
+    targetWords: input.targetWords,
+  });
+  const responseFormat = {
+    type: "json_schema",
+    json_schema: { name: "story_blueprint", strict: true, schema: BLUEPRINT_OUTPUT_CONTRACT },
+  };
+  const request = {
+    model: input.extractionModel.provider_model,
+    messages: [{ role: "system", content: prompt.system }, { role: "user", content: prompt.user }],
+    response_format: responseFormat,
+    max_completion_tokens: INTEGRATED_EXTRACTION_OUTPUT_BUDGET,
+  };
+  const serializedRequestBytes = new TextEncoder().encode(JSON.stringify(request)).byteLength;
+  const estimatedInputTokens = estimateTokensFromMessages([
+    { content: prompt.system },
+    { content: prompt.user },
+  ]);
+  const sourceSegmentCount = segmentCreativeOutline(input.creativeOutline, 12_000).length;
+  const schemaBytes = new TextEncoder().encode(JSON.stringify(BLUEPRINT_OUTPUT_CONTRACT)).byteLength;
+  const rationale: string[] = [];
+  if (estimatedInputTokens > INTEGRATED_SINGLE_PASS_MAX_INPUT_TOKENS) rationale.push(`input_tokens>${INTEGRATED_SINGLE_PASS_MAX_INPUT_TOKENS}`);
+  if (serializedRequestBytes > INTEGRATED_SINGLE_PASS_MAX_REQUEST_BYTES) rationale.push(`request_bytes>${INTEGRATED_SINGLE_PASS_MAX_REQUEST_BYTES}`);
+  if (sourceSegmentCount > INTEGRATED_SINGLE_PASS_MAX_SOURCE_SEGMENTS) rationale.push(`source_segments>${INTEGRATED_SINGLE_PASS_MAX_SOURCE_SEGMENTS}`);
+  if (schemaBytes > 8_000) rationale.push("structured_schema_complexity");
+  if (input.previousRecovery) rationale.push("previous_extraction_recovery");
+  return {
+    estimatedInputTokens,
+    serializedRequestBytes,
+    sourceSegmentCount,
+    schemaBytes,
+    outputBudget: INTEGRATED_EXTRACTION_OUTPUT_BUDGET,
+    bounded: rationale.length > 0,
+    rationale,
+  };
+}
 
 export class SuggestionWorkerYield extends Error {
   constructor() {
@@ -6508,9 +6612,8 @@ export async function runSuggestionJob(
         providerOptions: {
           responseFormat,
           ...(supportsCustomTemperature(stageModel) ? { temperature: 0.7 } : {}),
-          reasoningEffort: body.reasoningEffort,
+          reasoningEffort: isIntegratedExtraction ? INTEGRATED_EXTRACTION_REASONING_EFFORT : body.reasoningEffort,
           serviceTier: stageServiceTier,
-          ...(isIntegratedExtraction ? { omitOutputLimit: true } : {}),
           cacheMode: stageModel.cacheMode,
           promptCacheKey: stageModel.cacheMode === "none" ? undefined : promptCacheKey,
         },
@@ -6534,11 +6637,8 @@ export async function runSuggestionJob(
             model: stageModel.provider_model,
             serviceTier: stageServiceTier ?? "default",
             responseFormat: responseFormat ? "structured" : "plain_text",
-            // Integrated extraction deliberately omits the provider
-            // completion cap. Keep telemetry aligned with the serialized
-            // request; the billing estimate remains in outputBudget.
-            sendsCompletionLimit: stageServiceTier !== "fast" && !isIntegratedExtraction,
-            outputLimit: isIntegratedExtraction ? null : executionMaxOutputTokens,
+            sendsCompletionLimit: stageServiceTier !== "fast",
+            outputLimit: executionMaxOutputTokens,
             billingOutputBudget: executionMaxOutputTokens,
           },
         },
@@ -6994,13 +7094,30 @@ export async function runSuggestionJob(
           throw new SuggestionWorkerYield();
         }
         if (!creativeContent.trim()) throw new Error("integrated creative outline was empty");
-        // Large creative artifacts use durable, bounded technical extraction.
-        // Each worker slice performs at most one extraction dispatch; global
-        // context and source-range batches checkpoint independently so a
-        // failed batch never regenerates the creative artifact.
-        const boundedExtractionLimit = 48_000;
+        // Technical routing is based on the serialized request shape and
+        // source coverage. Each worker slice performs at most one extraction
+        // dispatch; bounded work checkpoints independently so a failed batch
+        // never regenerates the creative artifact.
         const forceBoundedExtraction = planningState.extractionRecoveryStrategy === "bounded_source_batches";
-        if (forceBoundedExtraction || creativeContent.length > boundedExtractionLimit) {
+        const workload = assessIntegratedExtractionWorkload({
+          creativeOutline: creativeContent,
+          recipe: body.recipe,
+          arc: body.arcTemplate,
+          requestedFormat: requestedStoryMaterialFormat(body),
+          targetWords: integratedTarget,
+          extractionModel: extractionModel!,
+          previousRecovery: forceBoundedExtraction,
+        });
+        const useBoundedExtraction = forceBoundedExtraction || workload.bounded;
+        diagnostics = {
+          ...diagnostics,
+          extractionRouting: {
+            strategy: useBoundedExtraction ? "bounded_source_batches" : "single_pass",
+            ...workload,
+          },
+        };
+        await updateRun({ diagnostics });
+        if (useBoundedExtraction) {
           const sourceHash = await sha256Hex(creativeContent);
           let bounded = planningState.boundedExtraction as BoundedExtractionCheckpoint | undefined;
           if (bounded && !(await validateBoundedExtractionCheckpoint(bounded, creativeContent))) {
@@ -7046,15 +7163,15 @@ export async function runSuggestionJob(
             await updateRun({ planning_state: planningState, diagnostics });
           }
           const segmentByID = new Map(bounded.segments.map((segment) => [segment.id, segment]));
-          if (!bounded.global) {
+          if (!bounded.global && !bounded.globalSkipped) {
             if (bounded.globalAttemptKey && await isSettledProviderAttempt(db, bounded.globalAttemptKey)) {
               diagnostics = { ...diagnostics, stage: "integrated_extraction_global_attempt_reconciled_before_redispatch", reconciledAttemptKey: bounded.globalAttemptKey };
               await updateRun({ diagnostics });
             }
-            // Global extraction receives deterministic excerpts from every
-            // source range so its request stays bounded even for a
-            // novel-length artifact. Section batches still receive the full
-            // source text and preserve every byte for section extraction.
+            // Global extraction receives deterministic excerpts as a
+            // supplemental reconciliation pass. It is never authoritative
+            // for source-local facts: every section batch receives its full
+            // source text and can return all narrative information categories.
             const globalText = bounded.segments.map((segment) => {
               const excerptLimit = 2_000;
               const excerpt = segment.text.length <= excerptLimit
@@ -7847,9 +7964,38 @@ export async function runSuggestionJob(
       );
       return;
     }
-    if (err instanceof OutlineOutputExhaustedError && activeBoundedExtraction?.mode === "sections" && activeBoundedExtraction.batchID && await subdivideExtractionBatch(activeBoundedExtraction.batchID, "provider_output_exhausted")) {
+    const integratedTechnicalRecoveryError = err instanceof OutlineOutputExhaustedError ||
+      (err instanceof ProviderError && (err.errorCode === "provider_timeout" || err.errorCode === "provider_overloaded"));
+    if (integratedTechnicalRecoveryError && activeBoundedExtraction?.mode === "sections" && activeBoundedExtraction.batchID && await subdivideExtractionBatch(
+      activeBoundedExtraction.batchID,
+      err instanceof OutlineOutputExhaustedError ? "provider_output_exhausted" : "provider_timeout",
+    )) {
       await returnSuggestionRunToPending(updateRun, scheduleContinuation, continuationBody, authHeader, diagnostics);
       return;
+    }
+    if (integratedTechnicalRecoveryError && activeBoundedExtraction?.mode === "global") {
+      const bounded = planningState.boundedExtraction as BoundedExtractionCheckpoint | undefined;
+      if (bounded) {
+        planningState = {
+          ...planningState,
+          phase: "extraction_pending",
+          nextAction: "integrated-blueprint-extraction-batch",
+          boundedExtraction: {
+            ...bounded,
+            globalSkipped: true,
+            globalAttemptCount: Number(bounded.globalAttemptCount ?? 0) + 1,
+          },
+        };
+        diagnostics = {
+          ...diagnostics,
+          stage: "integrated_extraction_global_recovered_to_source_local",
+          globalRecovery: "source_local_batches",
+          globalRecoveryReason: err instanceof OutlineOutputExhaustedError ? "provider_output_exhausted" : (err as ProviderError).errorCode,
+        };
+        await updateRun({ planning_state: planningState, diagnostics, error_code: null, error: null, completed_at: null });
+        await returnSuggestionRunToPending(updateRun, scheduleContinuation, continuationBody, authHeader, diagnostics);
+        return;
+      }
     }
     const integratedExtractionTimedOut = body.planningPath === INTEGRATED_BLUEPRINT_PATH &&
       planningState.phase === "extraction_in_progress" &&
@@ -8385,7 +8531,7 @@ Deno.serve(async (req: Request) => {
         409,
       );
     }
-    if (isRetryableIntegratedExtractionFailure(existing)) {
+    if (await isRecoverableIntegratedExtractionRun(db, user.id, existing)) {
       const priorState = existing.planning_state ?? {};
       const recoveredState = priorState.phase === "extraction_in_progress"
         ? {
