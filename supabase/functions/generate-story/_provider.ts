@@ -467,6 +467,8 @@ export interface LLMProviderOptions {
    *  sets this to `cath:proj:${projectId}:v1` so cache entries are reachable
    *  across Nth-of-project generations within the cache TTL window. */
   promptCacheKey?: string;
+  /** Omit the provider output ceiling for stages that require unbounded JSON. */
+  omitOutputLimit?: boolean;
 }
 
 /**
@@ -616,7 +618,9 @@ export class OpenAIProvider implements LLMProvider {
     };
     // GPT-6 Luna Fast has no application-imposed completion cap. Other
     // callers retain their explicit budget for billing and safety.
-    if (options?.serviceTier !== "fast") body.max_output_tokens = maxTokens;
+    if (options?.serviceTier !== "fast" && !options?.omitOutputLimit) {
+      body.max_output_tokens = maxTokens;
+    }
     if (options?.responseFormat) {
       const format = options.responseFormat as {
         type?: string;
@@ -807,7 +811,9 @@ export class OpenAIProvider implements LLMProvider {
     };
     // GPT-6 Luna Fast owns its provider-side output ceiling. Do not send the
     // legacy GPT-5.4 application cap for that tier.
-    if (options.serviceTier !== "fast") body.max_completion_tokens = maxTokens;
+    if (options.serviceTier !== "fast" && !options.omitOutputLimit) {
+      body.max_completion_tokens = maxTokens;
+    }
     if (options.responseFormat) {
       body.response_format = options.responseFormat;
     }

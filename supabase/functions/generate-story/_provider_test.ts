@@ -251,6 +251,30 @@ Deno.test("OpenAIProvider: GPT-6.1 Sol receives low reasoning effort without tem
   }
 });
 
+Deno.test("OpenAIProvider: extraction can omit the provider output ceiling", async () => {
+  const requests: Array<{ body: Record<string, unknown> }> = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_input, init) => {
+    requests.push({ body: JSON.parse(String(init?.body)) });
+    return new Response(JSON.stringify({
+      choices: [{ message: { content: '{"ok":true}' }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 1, completion_tokens: 1 },
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const provider = new OpenAIProvider("test-key", "gpt-6.1-sol", 1_000);
+    await provider.complete(
+      [{ role: "user", content: "extract" }],
+      16_000,
+      undefined,
+      { responseFormat: { type: "json_object" }, omitOutputLimit: true },
+    );
+    assertEquals(requests[0].body.max_completion_tokens, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 Deno.test("OpenAIProvider: selected Sol reasoning effort passes through", async () => {
   installFetchStub(chatCompletionsResponse('{"sections":[]}'));
   try {
