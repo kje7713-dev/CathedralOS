@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertStringIncludes, assertThrows } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { appendCreativeContinuation, assertDistinctBlueprintNarrative, assessAuthoredCharacterCoverage, blueprintContextForSection, canonicalExtractionJSON, hashBoundedExtractionValue, integratedBlueprintBoundedExtractionPrompt, integratedBlueprintContinuationPrompt, integratedBlueprintExtractionPrompt, integratedBlueprintPrompt, mergeBoundedExtractionParts, packageBlueprint, parseStoryBlueprint, projectedBlueprintWords, segmentCreativeOutline, validateBoundedExtractionCheckpoint, BLUEPRINT_OUTPUT_CONTRACT, type StoryBlueprintSection } from "./_integrated_blueprint.ts";
+import { appendCreativeContinuation, assertDistinctBlueprintNarrative, assessAuthoredCharacterCoverage, blueprintContextForSection, canonicalExtractionJSON, hashBoundedExtractionValue, integratedBlueprintBoundedExtractionPrompt, integratedBlueprintContinuationPrompt, integratedBlueprintExtractionPrompt, integratedBlueprintPrompt, mergeBoundedExtractionParts, packageBlueprint, parseStoryBlueprint, projectedBlueprintWords, repairBoundedExtractionCheckpoint, segmentCreativeOutline, validateBoundedExtractionCheckpoint, BOUNDED_EXTRACTION_HASH_VERSION, BLUEPRINT_OUTPUT_CONTRACT, type StoryBlueprintSection } from "./_integrated_blueprint.ts";
 
 function fixture(): any {
   return {
@@ -244,6 +244,23 @@ Deno.test("bounded extraction uses two-pass source-qualified character resolutio
   assertEquals((result.relationships as any[]).map((relationship) => relationship.fromCharacterID), ["c1", "source-b-c1"]);
 });
 
+Deno.test("bounded extraction character relationships are canonicalized once without mutating source records", () => {
+  const batchA = { characters: [{ id: "c1", name: "Mara", relationships: [{ characterID: "c1", nature: "trust", trajectory: "forms" }] }] };
+  const batchB = { characters: [{ id: "c1", name: "Ivo", relationships: [{ characterID: "c1", nature: "trust", trajectory: "breaks" }] }] };
+  const beforeA = structuredClone(batchA);
+  const beforeB = structuredClone(batchB);
+  const result = mergeBoundedExtractionParts(undefined, [
+    { segment: { id: "source-a", ordinal: 0, startOffset: 0, endOffset: 10, text: "first" }, value: batchA },
+    { segment: { id: "source-b", ordinal: 1, startOffset: 10, endOffset: 20, text: "second" }, value: batchB },
+  ]);
+  assertEquals(batchA, beforeA);
+  assertEquals(batchB, beforeB);
+  assertEquals((result.characters as any[]).map((character) => ({ id: character.id, relationships: character.relationships })), [
+    { id: "c1", relationships: [{ characterID: "c1", nature: "trust", trajectory: "forms" }] },
+    { id: "source-b-c1", relationships: [{ characterID: "source-b-c1", nature: "trust", trajectory: "breaks" }] },
+  ]);
+});
+
 Deno.test("bounded extraction merge never fabricates an outcome", () => {
   const result = mergeBoundedExtractionParts(undefined, [{
     segment: { id: "source-a", ordinal: 0, startOffset: 0, endOffset: 10, text: "source" },
@@ -442,6 +459,54 @@ Deno.test("section context fences character knowledge until its acquisition sect
   const after = blueprintContextForSection(blueprint, "s2");
   assertEquals(before.includes("the city watches"), false);
   assertEquals(after.includes("the city watches"), true);
+});
+
+Deno.test("section context keeps unresolved knowledge writer-only and allows only explicit initial knowledge", () => {
+  const raw = fixture();
+  raw.knowledge.characterKnowledge = [
+    { characterID: "mapmaker", knownFacts: ["initial fact"], withheldFacts: [], sourceSectionID: null, acquisitionSectionID: null },
+    { characterID: "mapmaker", knownFacts: ["ambiguous fact"], withheldFacts: [], sourceSectionID: "s1::missing", acquisitionSectionID: "s1::missing" },
+    { characterID: "mapmaker", knownFacts: ["missing fact"], withheldFacts: [], sourceSectionID: "does-not-exist", acquisitionSectionID: "does-not-exist" },
+  ];
+  const context = blueprintContextForSection(parseStoryBlueprint(raw), "s1");
+  assertStringIncludes(context, "initial fact");
+  const establishedLine = context.split("\n").find((line) => line.startsWith("Character knowledge boundaries:")) ?? "";
+  assertEquals(establishedLine.includes("ambiguous fact"), false);
+  assertEquals(establishedLine.includes("missing fact"), false);
+  assertStringIncludes(context, "Unresolved character knowledge (writer-only planning");
+  assertStringIncludes(context, "ambiguous fact");
+  assertStringIncludes(context, "missing fact");
+});
+
+Deno.test("checkpoint repair never reuses valid hashes from incompatible source or schema contracts", async () => {
+  const rawHash = async (value: string) => {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+    return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  };
+  const source = "Mara draws the line.";
+  const sourceHash = await rawHash(source);
+  const segment = { ...segmentCreativeOutline(source, 1_000)[0], sourceHash, segmentHash: await rawHash(source) };
+  const output = { schema: "cathedralos.story_blueprint", version: 1, sections: [{ id: "s1" }] };
+  const outputHash = await hashBoundedExtractionValue(output);
+  const base: any = {
+    sourceHash,
+    schemaVersion: "integrated-bounded-extraction-v2",
+    hashVersion: BOUNDED_EXTRACTION_HASH_VERSION,
+    segments: [segment],
+    global: output,
+    globalOutputHash: outputHash,
+    globalAttemptKey: "global-attempt",
+    batches: [{ id: "batch-1", segmentIDs: [segment.id], ordinal: 0, status: "completed", output, outputHash, attemptKey: "batch-attempt" }],
+  };
+  const incompatibleSchema = await repairBoundedExtractionCheckpoint({ ...base, schemaVersion: "old-schema" }, source, sourceHash, [segment]);
+  assertEquals(incompatibleSchema.global, undefined);
+  assertEquals(incompatibleSchema.batches[0].status, "pending");
+  const differentSource = "Ivo redraws the line.";
+  const differentSourceHash = await rawHash(differentSource);
+  const differentSegments = await Promise.all(segmentCreativeOutline(differentSource, 1_000).map(async (item) => ({ ...item, sourceHash: differentSourceHash, segmentHash: await rawHash(item.text) })));
+  const repairedDifferentSource = await repairBoundedExtractionCheckpoint(base, differentSource, differentSourceHash, differentSegments);
+  assertEquals(repairedDifferentSource.global, undefined);
+  assertEquals(repairedDifferentSource.batches[0].status, "pending");
 });
 
 Deno.test("temporal character knowledge keeps facts eligible at their own acquisition sections", () => {
