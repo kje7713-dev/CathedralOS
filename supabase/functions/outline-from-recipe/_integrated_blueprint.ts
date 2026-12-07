@@ -37,7 +37,7 @@ export interface StoryBlueprintSection {
 }
 
 export interface StoryBlueprintKnowledge {
-  characterKnowledge: Array<{ characterID: string; knownFacts: string[]; withheldFacts: string[]; sourceSectionID?: string; acquisitionSectionID?: string }>;
+  characterKnowledge: Array<{ characterID: string; knownFacts: string[]; withheldFacts: string[]; sourceSectionID: string | null; acquisitionSectionID: string | null }>;
   relationshipDevelopments: Array<{ fromCharacterID: string; toCharacterID: string; development: string; sectionID: string | null }>;
   revelationTiming: Array<{ revelation: string; sectionID: string }>;
 }
@@ -243,27 +243,40 @@ export async function repairBoundedExtractionCheckpoint(
   checkpoint: BoundedExtractionCheckpoint | undefined,
   source: string,
   sourceHash: string,
-  segments: BoundedExtractionSegmentInput[],
+  fallbackSegments: BoundedExtractionSegmentInput[],
 ): Promise<BoundedExtractionCheckpoint> {
+  const usableSegments = async (candidate: BoundedExtractionSegmentInput[]): Promise<boolean> => {
+    const ordered = [...candidate].sort((a, b) => a.ordinal - b.ordinal);
+    if (!ordered.length || ordered[0].startOffset !== 0 || ordered.at(-1)?.endOffset !== source.length) return false;
+    for (let index = 0; index < ordered.length; index++) {
+      const segment = ordered[index];
+      if (segment.sourceHash !== sourceHash || segment.ordinal !== index || segment.text !== source.slice(segment.startOffset, segment.endOffset) ||
+        (index > 0 && segment.startOffset !== ordered[index - 1].endOffset) ||
+        (segment.segmentHash && await extractionHash(segment.text) !== segment.segmentHash)) return false;
+    }
+    return true;
+  };
+  // Keep the persisted subdivision plan when it still identifies exact source
+  // ranges. A damaged output hash must not collapse valid subdivisions back to
+  // the original 12K plan.
+  const segments = checkpoint?.segments && await usableSegments(checkpoint.segments) ? checkpoint.segments : fallbackSegments;
+  const segmentByID = new Map(segments.map((segment) => [segment.id, segment]));
   const priorBatches = checkpoint?.batches ?? [];
-  const priorByID = new Map(priorBatches.map((batch) => [batch.id, batch]));
-  const batches = segments.map((segment, ordinal) => {
-    const id = `${checkpoint?.sourceHash ?? sourceHash}:${segment.id}`;
-    const prior = priorByID.get(id) ?? priorBatches.find((candidate) => candidate.ordinal === ordinal);
-    return { segment, ordinal, prior };
-  });
   const repairedBatches: BoundedExtractionCheckpoint["batches"] = [];
-  for (const { segment, ordinal, prior } of batches) {
-    const valid = Boolean(prior?.output && prior.outputHash && prior.attemptKey &&
+  for (let ordinal = 0; ordinal < segments.length; ordinal++) {
+    const segment = segments[ordinal];
+    const prior = priorBatches.find((candidate) => candidate.segmentIDs.length === 1 && candidate.segmentIDs[0] === segment.id);
+    const priorSegmentsMatch = Boolean(prior && prior.segmentIDs.length > 0 && prior.segmentIDs.every((id) => segmentByID.has(id)));
+    const valid = Boolean(priorSegmentsMatch && prior?.status === "completed" && prior.output && prior.outputHash && prior.attemptKey &&
       await hashBoundedExtractionValue(prior.output) === prior.outputHash);
     repairedBatches.push({
-      id: `${sourceHash}:${segment.id}`,
+      id: priorSegmentsMatch && prior ? prior.id : `${sourceHash}:${segment.id}`,
       segmentIDs: [segment.id],
       ordinal,
       status: valid ? "completed" : "pending",
       ...(valid ? { output: prior!.output, outputHash: prior!.outputHash } : {}),
-      ...(prior?.attemptKey ? { attemptKey: prior.attemptKey } : {}),
-      ...(prior?.attemptCount ? { attemptCount: prior.attemptCount } : {}),
+      ...(priorSegmentsMatch && prior?.attemptKey ? { attemptKey: prior.attemptKey } : {}),
+      ...(priorSegmentsMatch && prior?.attemptCount ? { attemptCount: prior.attemptCount } : {}),
     });
   }
   const globalValid = Boolean(checkpoint?.global && checkpoint.globalOutputHash && checkpoint.globalAttemptKey &&
@@ -431,7 +444,7 @@ export const BLUEPRINT_OUTPUT_CONTRACT = {
     relationships: { type: "array", items: { type: "object", additionalProperties: false, required: ["fromCharacterID", "toCharacterID", "nature", "trajectory"], properties: { fromCharacterID: { type: "string" }, toCharacterID: { type: "string" }, nature: { type: "string" }, trajectory: { type: "string" } } } },
     world: { type: "object", additionalProperties: false, required: ["locations", "institutions", "rules", "importantObjects", "constraints"], properties: Object.fromEntries(["locations", "institutions", "rules", "importantObjects", "constraints"].map((key) => [key, { type: "array", items: { type: "string" } }])) },
     knowledge: { type: "object", additionalProperties: false, required: ["characterKnowledge", "relationshipDevelopments", "revelationTiming"], properties: {
-      characterKnowledge: { type: "array", items: { type: "object", additionalProperties: false, required: ["characterID", "knownFacts", "withheldFacts"], properties: { characterID: { type: "string" }, knownFacts: { type: "array", items: { type: "string" } }, withheldFacts: { type: "array", items: { type: "string" } }, sourceSectionID: { type: "string" }, acquisitionSectionID: { type: "string" } } } },
+      characterKnowledge: { type: "array", items: { type: "object", additionalProperties: false, required: ["characterID", "knownFacts", "withheldFacts", "sourceSectionID", "acquisitionSectionID"], properties: { characterID: { type: "string" }, knownFacts: { type: "array", items: { type: "string" } }, withheldFacts: { type: "array", items: { type: "string" } }, sourceSectionID: { type: ["string", "null"] }, acquisitionSectionID: { type: ["string", "null"] } } } },
       relationshipDevelopments: { type: "array", items: { type: "object", additionalProperties: false, required: ["fromCharacterID", "toCharacterID", "development", "sectionID"], properties: { fromCharacterID: { type: "string" }, toCharacterID: { type: "string" }, development: { type: "string" }, sectionID: { type: ["string", "null"] } } } },
       revelationTiming: { type: "array", items: { type: "object", additionalProperties: false, required: ["revelation", "sectionID"], properties: { revelation: { type: "string" }, sectionID: { type: "string" } } } },
     } },
@@ -643,18 +656,19 @@ export function parseStoryBlueprint(value: unknown): StoryBlueprint {
       normalizationDiagnostics.push(`unresolved character knowledge reference preserved in diagnostics: ${JSON.stringify(item)}`);
       return [];
     }
-    if (knowledgeCharacterIDs.has(characterID)) {
+    const timingKey = `${characterID}|${typeof item.acquisitionSectionID === "string" ? item.acquisitionSectionID : typeof item.sourceSectionID === "string" ? item.sourceSectionID : "untimed"}`;
+    if (knowledgeCharacterIDs.has(timingKey)) {
       normalizationDiagnostics.push(`duplicate character knowledge reference consolidated: ${characterID}`);
       return [];
     }
-    knowledgeCharacterIDs.add(characterID);
-    const sourceSectionID = typeof item.sourceSectionID === "string" && item.sourceSectionID.trim() ? item.sourceSectionID.trim() : undefined;
+    knowledgeCharacterIDs.add(timingKey);
+    const sourceSectionID = typeof item.sourceSectionID === "string" && item.sourceSectionID.trim() ? item.sourceSectionID.trim() : null;
     const acquisitionSectionID = typeof item.acquisitionSectionID === "string" && item.acquisitionSectionID.trim() ? item.acquisitionSectionID.trim() : sourceSectionID;
     if ((sourceSectionID && !sectionIDs.has(sourceSectionID)) || (acquisitionSectionID && !sectionIDs.has(acquisitionSectionID))) {
       normalizationDiagnostics.push(`unresolved character knowledge timing preserved in diagnostics: ${JSON.stringify(item)}`);
       return [];
     }
-    return [{ characterID, knownFacts: assertArray(item.knownFacts, `knowledge character ${index} knownFacts`).map(String), withheldFacts: assertArray(item.withheldFacts, `knowledge character ${index} withheldFacts`).map(String), ...(sourceSectionID ? { sourceSectionID } : {}), ...(acquisitionSectionID ? { acquisitionSectionID } : {}) }];
+    return [{ characterID, knownFacts: assertArray(item.knownFacts, `knowledge character ${index} knownFacts`).map(String), withheldFacts: assertArray(item.withheldFacts, `knowledge character ${index} withheldFacts`).map(String), sourceSectionID, acquisitionSectionID }];
   });
   const relationshipDevelopments = assertArray(knowledge.relationshipDevelopments, "knowledge.relationshipDevelopments").flatMap((raw, index) => {
     const item = raw as Record<string, unknown>;
@@ -780,6 +794,8 @@ export function mergeBoundedExtractionParts(
       fromCharacterID: typeof record.fromCharacterID === "string" ? (maps.character.get(record.fromCharacterID) ?? record.fromCharacterID) : record.fromCharacterID,
       toCharacterID: typeof record.toCharacterID === "string" ? (maps.character.get(record.toCharacterID) ?? record.toCharacterID) : record.toCharacterID,
       sectionID: typeof record.sectionID === "string" ? (maps.section.get(record.sectionID) ?? record.sectionID) : record.sectionID,
+      sourceSectionID: typeof record.sourceSectionID === "string" ? (maps.section.get(record.sourceSectionID) ?? record.sourceSectionID) : record.sourceSectionID ?? null,
+      acquisitionSectionID: typeof record.acquisitionSectionID === "string" ? (maps.section.get(record.acquisitionSectionID) ?? record.acquisitionSectionID) : record.acquisitionSectionID ?? null,
     };
   };
   for (const part of orderedParts) {
@@ -800,22 +816,24 @@ export function mergeBoundedExtractionParts(
     const qualified = value.split("::");
     if (qualified.length === 2) {
       const sourceMatch = orderedParts.find((part) => part.segment.id === qualified[0]);
-      if (sourceMatch) return partMaps.get(sourceMatch.segment.id)!.section.get(qualified[1]) ?? value;
+      if (sourceMatch) return partMaps.get(sourceMatch.segment.id)!.section.get(qualified[1]) ?? null;
     }
     const candidates = sectionIDCandidates.get(value);
-    return candidates?.length === 1 ? candidates[0] : value;
+    return candidates?.length === 1 ? candidates[0] : null;
   };
-  const remapGlobalKnowledge = (value: unknown): unknown => {
+  const remapGlobalKnowledge = (value: unknown, key: string): unknown => {
     if (!Array.isArray(value)) return value;
     return (value as Record<string, unknown>[]).map((record) => ({
       ...record,
-      sectionID: remapCanonicalSectionID(record.sectionID),
+      ...(key !== "characterKnowledge" ? { sectionID: remapCanonicalSectionID(record.sectionID) } : {}),
+      sourceSectionID: typeof record.sourceSectionID === "string" ? remapCanonicalSectionID(record.sourceSectionID) : record.sourceSectionID ?? null,
+      acquisitionSectionID: typeof record.acquisitionSectionID === "string" ? remapCanonicalSectionID(record.acquisitionSectionID) : record.acquisitionSectionID ?? null,
     }));
   };
   const globalKnowledge: Record<string, unknown> = {
-    characterKnowledge: remapGlobalKnowledge(knowledge.characterKnowledge),
-    relationshipDevelopments: remapGlobalKnowledge(knowledge.relationshipDevelopments),
-    revelationTiming: remapGlobalKnowledge(knowledge.revelationTiming),
+    characterKnowledge: remapGlobalKnowledge(knowledge.characterKnowledge, "characterKnowledge"),
+    relationshipDevelopments: remapGlobalKnowledge(knowledge.relationshipDevelopments, "relationshipDevelopments"),
+    revelationTiming: remapGlobalKnowledge(knowledge.revelationTiming, "revelationTiming"),
   };
   const partKnowledge: Record<string, unknown>[] = orderedParts.map((part): Record<string, unknown> | null => {
     const source = part.value.knowledge;
@@ -842,29 +860,22 @@ export function mergeBoundedExtractionParts(
     knowledge: {
       characterKnowledge: (() => {
         const aggregated = new Map<string, Record<string, unknown>>();
-        for (const record of knowledgeArrays("characterKnowledge") as Record<string, unknown>[]) {
+        const addFact = (record: Record<string, unknown>, fact: string, kind: "knownFacts" | "withheldFacts") => {
           const characterID = String(record.characterID ?? "");
-          const prior = aggregated.get(characterID);
-          if (!prior) {
-            aggregated.set(characterID, {
-              ...record,
-              knownFacts: [...new Set(Array.isArray(record.knownFacts) ? record.knownFacts.map(String) : [])],
-              withheldFacts: [...new Set(Array.isArray(record.withheldFacts) ? record.withheldFacts.map(String) : [])],
-            });
-            continue;
-          }
-          prior.knownFacts = [...new Set([
-            ...(Array.isArray(prior.knownFacts) ? prior.knownFacts.map(String) : []),
-            ...(Array.isArray(record.knownFacts) ? record.knownFacts.map(String) : []),
-          ])];
-          prior.withheldFacts = [...new Set([
-            ...(Array.isArray(prior.withheldFacts) ? prior.withheldFacts.map(String) : []),
-            ...(Array.isArray(record.withheldFacts) ? record.withheldFacts.map(String) : []),
-          ])];
-          if (!prior.sourceSectionID && typeof record.sourceSectionID === "string") prior.sourceSectionID = record.sourceSectionID;
-          if (!prior.acquisitionSectionID && typeof record.acquisitionSectionID === "string") prior.acquisitionSectionID = record.acquisitionSectionID;
+          const sourceSectionID = typeof record.sourceSectionID === "string" ? record.sourceSectionID : null;
+          const acquisitionSectionID = typeof record.acquisitionSectionID === "string" ? record.acquisitionSectionID : sourceSectionID;
+          const timingKey = acquisitionSectionID ?? "untimed";
+          const key = `${characterID}|${timingKey}`;
+          const prior = aggregated.get(key) ?? { characterID, knownFacts: [], withheldFacts: [], sourceSectionID, acquisitionSectionID };
+          const facts = prior[kind] as string[];
+          if (!facts.includes(fact)) facts.push(fact);
+          aggregated.set(key, prior);
+        };
+        for (const record of knowledgeArrays("characterKnowledge") as Record<string, unknown>[]) {
+          for (const fact of Array.isArray(record.knownFacts) ? record.knownFacts.map(String) : []) addFact(record, fact, "knownFacts");
+          for (const fact of Array.isArray(record.withheldFacts) ? record.withheldFacts.map(String) : []) addFact(record, fact, "withheldFacts");
         }
-        return [...aggregated.values()];
+        return [...aggregated.values()].filter((record) => (record.knownFacts as string[]).length > 0 || (record.withheldFacts as string[]).length > 0);
       })(),
       relationshipDevelopments: mergeUniqueRecords(knowledgeArrays("relationshipDevelopments") as Record<string, unknown>[], (record) => `${record.fromCharacterID ?? ""}|${record.toCharacterID ?? ""}|${record.sectionID ?? ""}|${record.development ?? ""}`),
       revelationTiming: mergeUniqueRecords(knowledgeArrays("revelationTiming") as Record<string, unknown>[], (record) => `${record.sectionID ?? ""}|${record.revelation ?? ""}`),

@@ -5711,6 +5711,20 @@ export async function isSettledSemanticRepairCheckpoint(
   }
 }
 
+export async function isSettledProviderAttempt(db: any, attemptKey: string | null | undefined): Promise<boolean> {
+  if (!attemptKey || !db?.from) return false;
+  try {
+    const result = await db.from("generation_provider_attempts")
+      .select("status, usage_event_id, settled_charge_credits")
+      .eq("attempt_key", attemptKey)
+      .maybeSingle();
+    if (result.error || !result.data) return false;
+    return result.data.status === "settled" || typeof result.data.usage_event_id === "string" || Number(result.data.settled_charge_credits ?? 0) > 0;
+  } catch {
+    return false;
+  }
+}
+
 export function isRetryableSemanticVerificationFailure(run: {
   status?: unknown;
   error_code?: unknown;
@@ -6285,6 +6299,26 @@ export async function runSuggestionJob(
   // reject one malformed reference. This preserves the expensive response for
   // diagnostics/recovery without treating it as an accepted outline.
   let latestProviderCandidate: Suggestion[] | null = null;
+  let activeBoundedExtraction: { mode: "global" | "sections"; batchID?: string } | null = null;
+  const subdivideExtractionBatch = async (batchID: string, reason: string): Promise<boolean> => {
+    const bounded = planningState.boundedExtraction as BoundedExtractionCheckpoint | undefined;
+    const targetBatch = bounded?.batches.find((batch) => batch.id === batchID);
+    if (!bounded || !targetBatch || targetBatch.segmentIDs.length !== 1) return false;
+    const target = bounded.segments.find((segment) => segment.id === targetBatch.segmentIDs[0]);
+    if (!target || target.endOffset - target.startOffset <= 1_000) return false;
+    const subdivisions = subdivideCreativeSourceSegment(target, Math.max(1_000, Math.floor((target.endOffset - target.startOffset) / 2)));
+    const allSegments = (await Promise.all(bounded.segments
+      .flatMap((segment) => segment.id === target.id ? subdivisions.map((child) => ({ ...child, sourceHash: bounded.sourceHash })) : [segment])
+      .map(async (segment) => ({ ...segment, segmentHash: await sha256Hex(segment.text) }))))
+      .sort((a, b) => a.startOffset - b.startOffset)
+      .map((segment, ordinal) => ({ ...segment, ordinal }));
+    const unaffected = bounded.batches.filter((batch) => batch.id !== targetBatch.id);
+    const replacement = subdivisions.map((segment) => ({ id: `${bounded.sourceHash}:${segment.id}`, segmentIDs: [segment.id], ordinal: segment.ordinal, status: "pending" as const }));
+    planningState = { ...planningState, phase: "extraction_pending", nextAction: "integrated-blueprint-extraction-batch", boundedExtraction: { ...bounded, segments: allSegments, batches: [...unaffected, ...replacement].sort((a, b) => a.ordinal - b.ordinal).map((batch, ordinal) => ({ ...batch, ordinal })) } };
+    diagnostics = { ...diagnostics, stage: "integrated_extraction_batch_subdivided", extractionBatchID: batchID, extractionSubdivisionCount: subdivisions.length, subdivisionReason: reason };
+    await updateRun({ planning_state: planningState, diagnostics });
+    return true;
+  };
   try {
     const modelStore = dependencies.model ? null : new SupabaseGenerationModelStore(db);
     const selectedModelID = recoverablePlanningModelID(body);
@@ -6333,7 +6367,6 @@ export async function runSuggestionJob(
     // checkpointed partial creative artifact. The provider callback below is
     // the durable-before-settlement boundary for both the prefix and suffix.
     let creativeCheckpointPrefix: string | null = null;
-    let activeBoundedExtraction: { mode: "global" | "sections"; batchID?: string } | null = null;
     const billableCall: SuggestionLLMCall = async (
       system,
       user,
@@ -6962,6 +6995,10 @@ export async function runSuggestionJob(
           }
           const segmentByID = new Map(bounded.segments.map((segment) => [segment.id, segment]));
           if (!bounded.global) {
+            if (bounded.globalAttemptKey && await isSettledProviderAttempt(db, bounded.globalAttemptKey)) {
+              diagnostics = { ...diagnostics, stage: "integrated_extraction_global_attempt_reconciled_before_redispatch", reconciledAttemptKey: bounded.globalAttemptKey };
+              await updateRun({ diagnostics });
+            }
             // Global extraction receives deterministic excerpts from every
             // source range so its request stays bounded even for a
             // novel-length artifact. Section batches still receive the full
@@ -7006,6 +7043,10 @@ export async function runSuggestionJob(
           }
           const pendingBatch = bounded.batches.find((batch) => batch.status !== "completed");
           if (pendingBatch) {
+            if (pendingBatch.attemptKey && await isSettledProviderAttempt(db, pendingBatch.attemptKey)) {
+              diagnostics = { ...diagnostics, stage: "integrated_extraction_attempt_reconciled_before_redispatch", extractionBatchID: pendingBatch.id, reconciledAttemptKey: pendingBatch.attemptKey };
+              await updateRun({ diagnostics });
+            }
             const batchSegments = pendingBatch.segmentIDs.map((id) => segmentByID.get(id)).filter(Boolean) as BoundedExtractionCheckpoint["segments"];
             const batchPrompt = integratedBlueprintBoundedExtractionPrompt({
               mode: "sections",
@@ -7022,26 +7063,9 @@ export async function runSuggestionJob(
               { content: batchPrompt.user },
             ]);
             if (inputTokenLimitDetails(estimatedBatchTokens)) {
-              const target = batchSegments[0];
-              if (batchSegments.length !== 1 || target.endOffset - target.startOffset <= 1_000) {
+              if (batchSegments.length !== 1 || batchSegments[0].endOffset - batchSegments[0].startOffset <= 1_000 || !await subdivideExtractionBatch(pendingBatch.id, `input_token_limit:${estimatedBatchTokens}`)) {
                 throw new Error("integrated extraction request exceeds the provider context budget at the minimum technical subdivision");
               }
-              const subdivisions = subdivideCreativeSourceSegment(target, Math.max(1_000, Math.floor((target.endOffset - target.startOffset) / 2)));
-              const allSegments = (await Promise.all(bounded.segments
-                .flatMap((segment) => segment.id === target.id ? subdivisions.map((subdivision) => ({ ...subdivision, sourceHash })) : [segment])
-                .map(async (segment) => ({ ...segment, segmentHash: await sha256Hex(segment.text) }))))
-                .sort((a, b) => a.startOffset - b.startOffset)
-                .map((segment, ordinal) => ({ ...segment, ordinal }));
-              const replacementBatches = subdivisions.map((segment) => ({
-                id: `${sourceHash}:${segment.id}`,
-                segmentIDs: [segment.id],
-                ordinal: segment.ordinal,
-                status: "pending" as const,
-              }));
-              const completedBatches = bounded.batches.filter((batch) => !batch.segmentIDs.includes(target.id));
-              bounded = { ...bounded, segments: allSegments, batches: [...completedBatches, ...replacementBatches].sort((a, b) => a.ordinal - b.ordinal).map((batch, ordinal) => ({ ...batch, ordinal })) };
-              planningState = { ...planningState, phase: "extraction_pending", nextAction: "integrated-blueprint-extraction-batch", boundedExtraction: bounded };
-              await updateRun({ planning_state: planningState, diagnostics: { ...diagnostics, stage: "integrated_extraction_batch_subdivided", extractionBatchID: pendingBatch.id, extractionSubdivisionCount: subdivisions.length, estimatedInputTokens: estimatedBatchTokens } });
               throw new SuggestionWorkerYield();
             }
             activeBoundedExtraction = { mode: "sections", batchID: pendingBatch.id };
@@ -7769,6 +7793,10 @@ export async function runSuggestionJob(
         authHeader,
         diagnostics,
       );
+      return;
+    }
+    if (err instanceof OutlineOutputExhaustedError && activeBoundedExtraction?.mode === "sections" && activeBoundedExtraction.batchID && await subdivideExtractionBatch(activeBoundedExtraction.batchID, "provider_output_exhausted")) {
+      await returnSuggestionRunToPending(updateRun, scheduleContinuation, continuationBody, authHeader, diagnostics);
       return;
     }
     const integratedRetryStage = body.planningPath === INTEGRATED_BLUEPRINT_PATH &&

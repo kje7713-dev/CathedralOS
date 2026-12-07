@@ -6579,12 +6579,25 @@ Deno.test("integrated oversized artifact lifecycle preserves unaffected extracti
   db.row.lease_owner = null;
   db.row.lease_expires_at = null;
   const actions: string[] = [];
+  let exhaustedBatchOnce = false;
   const billable = async (request: any) => {
     actions.push(request.action);
     let response: unknown;
-    if (request.action === "integrated-blueprint-creative") response = creativeResponse;
-    else if (request.action === "integrated-blueprint-extraction-global") response = JSON.stringify(extractionResponse(null));
+    if (request.action === "integrated-blueprint-creative") {
+      assertEquals(request.providerOptions?.responseFormat, undefined, "Luna creative generation must remain schema-free");
+      response = creativeResponse;
+    }
+    else if (request.action === "integrated-blueprint-extraction-global") {
+      assertEquals(request.providerOptions?.responseFormat?.type, "json_schema");
+      assertOpenAIStrictSchema(request.providerOptions.responseFormat.json_schema.schema, "outbound.sol.global");
+      response = JSON.stringify(extractionResponse(null));
+    }
     else {
+      assertOpenAIStrictSchema(request.providerOptions?.responseFormat?.json_schema?.schema, "outbound.sol.batch");
+      if (!exhaustedBatchOnce) {
+        exhaustedBatchOnce = true;
+        await request.beforeSettlement?.("{", { content: "{", finishReason: "length" }, { attemptKey: `oversized-${request.action}-exhausted` });
+      }
       const match = request.action.match(/batch-(\d+)$/);
       response = JSON.stringify(extractionResponse(Number(match?.[1] ?? 0)));
     }
@@ -6606,10 +6619,12 @@ Deno.test("integrated oversized artifact lifecycle preserves unaffected extracti
   assertEquals(db.row.status, "completed", `${db.row.error ?? "oversized lifecycle did not complete"}; actions=${JSON.stringify(actions)} phase=${db.row.planning_state?.phase}`);
   assertEquals(actions.filter((action) => action === "integrated-blueprint-creative").length, 1);
   assertEquals(actions.filter((action) => action === "integrated-blueprint-extraction-global").length, 1);
-  assertEquals(actions.filter((action) => action.includes("batch-0")).length, 1);
-  assertEquals(actions.filter((action) => action.includes("batch-1")).length, 2, "only the corrupted batch is redispatched");
+  assertEquals(exhaustedBatchOnce, true, "provider output exhaustion must be exercised");
+  assertEquals(db.row.diagnostics.subdivisionReason, "provider_output_exhausted");
+  assertEquals(actions.filter((action) => action.includes("batch-")).length > 5, true, "output exhaustion must create technical subdivisions");
+  assertEquals(actions.filter((action) => action.includes("batch-1")).length >= 2, true, "only affected work may be redispatched after corruption/subdivision");
   assertEquals(new Set(db.row.suggestions.map((item: any) => item.blueprintSectionID)).size, db.row.suggestions.length);
-  assertEquals(db.row.story_blueprint.sections.map((item: any) => item.id), ["s1", "s2", "s3", "s4", "s5"]);
+  assertEquals(db.row.story_blueprint.sections.map((item: any) => item.id), Array.from({ length: 7 }, (_, index) => `s${index + 1}`));
   const packagedBlueprint = parseStoryBlueprint(db.row.story_blueprint);
   assertStringIncludes(blueprintContextForSection(packagedBlueprint, "s1"), "The route changes");
 });

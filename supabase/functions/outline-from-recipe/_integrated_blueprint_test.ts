@@ -444,6 +444,28 @@ Deno.test("section context fences character knowledge until its acquisition sect
   assertEquals(after.includes("the city watches"), true);
 });
 
+Deno.test("temporal character knowledge keeps facts eligible at their own acquisition sections", () => {
+  const sourceSection = (id: string, ordinal: number) => ({ id, title: `Section ${id}`, summary: "A section", participatingCharacterIDs: ["mapmaker"], entryCircumstances: "The prior state holds.", dramaticEvent: `Mara acts in ${id}.`, resultingChange: `The story changes in ${id}.`, closingCircumstances: "The next section follows.", narrativeScale: "chapter", pov: "thirdPersonLimited", dramaticFunction: ordinal === 7 ? "resolution" : "escalation", arcBeatID: "setup", recipeRequirementIDs: [], futureKnowledge: null });
+  const global = fixture();
+  global.sections = [];
+  global.knowledge = { characterKnowledge: [], relationshipDevelopments: [], revelationTiming: [] };
+  const result = mergeBoundedExtractionParts(global, [
+    { segment: { id: "source-1", ordinal: 0, startOffset: 0, endOffset: 10, text: "one" }, value: { sections: [sourceSection("s1", 1)], knowledge: { characterKnowledge: [{ characterID: "mapmaker", knownFacts: ["fact one"], withheldFacts: [], sourceSectionID: "s1", acquisitionSectionID: "s1" }] } } },
+    { segment: { id: "source-4", ordinal: 1, startOffset: 10, endOffset: 20, text: "four" }, value: { sections: [sourceSection("s4", 4)], knowledge: { characterKnowledge: [{ characterID: "mapmaker", knownFacts: ["fact four"], withheldFacts: [], sourceSectionID: "s4", acquisitionSectionID: "s4" }] } } },
+    { segment: { id: "source-7", ordinal: 2, startOffset: 20, endOffset: 30, text: "seven" }, value: { sections: [sourceSection("s7", 7)], knowledge: { characterKnowledge: [{ characterID: "mapmaker", knownFacts: ["fact seven"], withheldFacts: [], sourceSectionID: "s7", acquisitionSectionID: "s7" }] } } },
+  ]);
+  const blueprint = parseStoryBlueprint(result);
+  const beforeFour = blueprintContextForSection(blueprint, "s1");
+  const beforeSeven = blueprintContextForSection(blueprint, "s4");
+  const atSeven = blueprintContextForSection(blueprint, "s7");
+  assertEquals(beforeFour.includes("fact one"), true);
+  assertEquals(beforeFour.includes("fact four"), false);
+  assertEquals(beforeSeven.includes("fact one"), true);
+  assertEquals(beforeSeven.includes("fact four"), true);
+  assertEquals(beforeSeven.includes("fact seven"), false);
+  assertEquals(atSeven.includes("fact seven"), true);
+});
+
 Deno.test("authored character coverage requires stable IDs and rejects ambiguous names", () => {
   const blueprint = parseStoryBlueprint(fixture());
   const recipe = {
