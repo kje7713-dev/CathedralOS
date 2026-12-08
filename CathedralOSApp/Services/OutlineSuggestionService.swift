@@ -127,10 +127,12 @@ struct OutlinePlanningEstimate: Codable, Equatable {
 }
 
 struct OutlineSuggestionService {
-    /// The current outline UI uses the integrated one-call blueprint planner.
-    /// Keep this identifier in one place so request construction, recovery,
-    /// and tests cannot silently fall back to legacy_v1.
+    /// New customer requests use the proven legacy planner. Integrated
+    /// planning remains an explicit experimental path for persisted runs and
+    /// controlled experiments; the server also enforces this production gate.
+    static let legacyPlanningPath = "legacy_v1"
     static let integratedPlanningPath = "integrated_blueprint_v1"
+    static let productionPlanningPath = legacyPlanningPath
 
     private let sessionProvider: any SupabaseSessionProvider
     private let session: URLSession
@@ -157,7 +159,7 @@ struct OutlineSuggestionService {
         requestGenerationID: UUID? = nil,
         modelID: String? = nil,
         reasoningEffort: String? = nil,
-        planningPath: String? = nil
+        planningPath: String? = OutlineSuggestionService.productionPlanningPath
     ) throws -> OutlineSuggestionRequest {
         guard let project = recipe.project else {
             throw OutlineSuggestionError.invalidResponse("Recipe has no project")
