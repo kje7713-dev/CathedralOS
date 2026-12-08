@@ -178,11 +178,11 @@ Deno.test("bounded extraction merge remaps cross-batch character and section ref
     },
   ]);
   assertEquals((result.characters as any[]).map((character) => character.id), ["mara-a", "ivo-b"]);
-  assertEquals((result.sections as any[]).map((section) => section.id), ["s1", "source-b-1-s1"]);
+  assertEquals((result.sections as any[]).map((section) => section.id), ["s1", "narrative-2"]);
   assertEquals((result.sections as any[])[1].participatingCharacterIDs, ["mara-a", "ivo-b"]);
   assertEquals((result.relationships as any[])[0].fromCharacterID, "mara-a");
-  assertEquals((result.knowledge as any).relationshipDevelopments[0].sectionID, "source-b-1-s1");
-  assertEquals((result.knowledge as any).revelationTiming[0].sectionID, "source-b-1-s1");
+  assertEquals((result.knowledge as any).relationshipDevelopments[0].sectionID, "narrative-2");
+  assertEquals((result.knowledge as any).revelationTiming[0].sectionID, "narrative-2");
 });
 
 Deno.test("bounded extraction merge preserves batch-local identity and aggregates knowledge", () => {
@@ -292,7 +292,63 @@ Deno.test("bounded extraction resolves an ambiguous global section only with sou
     { segment: { id: "source-b", ordinal: 1, startOffset: 10, endOffset: 20, text: "b" }, value: { sections: [{ id: "s1", title: "Second" }] } },
     { segment: { id: "source-c", ordinal: 2, startOffset: 20, endOffset: 30, text: "c" }, value: { sections: [{ id: "s1", title: "Third" }] } },
   ]);
-  assertEquals((result.knowledge as any).revelationTiming[0].sectionID, "source-c-1-s1");
+  assertEquals((result.knowledge as any).revelationTiming[0].sectionID, "narrative-3");
+});
+
+Deno.test("duplicate local section IDs use source-independent canonical IDs", () => {
+  const result = mergeBoundedExtractionParts(undefined, [
+    { segment: { id: "source-a", ordinal: 0, startOffset: 0, endOffset: 10, text: "a" }, value: { sections: [{ id: "shared", title: "First" }] } },
+    { segment: { id: "source-b", ordinal: 1, startOffset: 10, endOffset: 20, text: "b" }, value: { sections: [{ id: "shared", title: "Second" }] } },
+  ]);
+  assertEquals((result.sections as any).map((section: Record<string, unknown>) => section.id), ["shared", "narrative-2"]);
+  assertEquals(JSON.stringify(result.sections).includes("source-b"), false);
+});
+
+// Regression distilled from persisted production run 2f654d7b-d58c-4213-ad1f-42577f506d42 (outline-from-recipe v228):
+// the saved global/batch outputs used a source-range ID for both a placeholder
+// and the real narrative section.
+Deno.test("production-shaped extraction drops source-range placeholders and resolves the real cross-range revelation", () => {
+  const sourceRangeID = "creative-source-2-11995-16686";
+  const result = mergeBoundedExtractionParts({
+    schema: "cathedralos.story_blueprint", version: 1,
+    identity: { premise: "A hidden truth changes a story", genre: "speculative", tone: "tense", narrativeApproach: "close", intendedExperience: "discovery", endingDirection: "consequence" },
+    characters: [], relationships: [], world: { locations: [], institutions: [], rules: [], importantObjects: [], constraints: [] },
+    knowledge: { characterKnowledge: [], relationshipDevelopments: [], revelationTiming: [{ revelation: "the hidden blueprint truth", sectionID: sourceRangeID }] },
+    outcomes: { transformations: [], revelations: ["the hidden blueprint truth"], irreversibleConsequences: [], finalStates: [], unresolvedThreads: [], climax: "The truth changes the course." },
+  }, [
+    {
+      segment: { id: "creative-source-1-0-11995", ordinal: 0, startOffset: 0, endOffset: 11995, text: "first range" },
+      value: { sections: [{ id: sourceRangeID, title: "Not present in supplied source range.", summary: "Not present in supplied source range.", participatingCharacterIDs: [], entryCircumstances: "Not present in supplied source range.", dramaticEvent: "Not present in supplied source range.", resultingChange: "Not present in supplied source range.", closingCircumstances: "Not present in supplied source range.", narrativeScale: "scene", pov: "thirdPersonLimited", dramaticFunction: "escalation", arcBeatID: "", recipeRequirementIDs: [], futureKnowledge: null }] },
+    },
+    {
+      segment: { id: sourceRangeID, ordinal: 1, startOffset: 11995, endOffset: 16686, text: "second range" },
+      value: { sections: [{ id: sourceRangeID, title: "The Actual Revelation", summary: "The hidden truth becomes actionable.", participatingCharacterIDs: [], entryCircumstances: "The characters have reached the threshold.", dramaticEvent: "The hidden truth is revealed.", resultingChange: "Their available choices narrow.", closingCircumstances: "They act with the new knowledge.", narrativeScale: "chapter", pov: "thirdPersonLimited", dramaticFunction: "reversal", arcBeatID: "", recipeRequirementIDs: [], futureKnowledge: null }] },
+    },
+  ]);
+  const parsed = parseStoryBlueprint(result);
+  assertEquals(parsed.sections.map((section) => section.title), ["The Actual Revelation"]);
+  assertEquals(parsed.sections[0].id, "narrative-2-1");
+  assertEquals(parsed.knowledge.revelationTiming, [{ revelation: "the hidden blueprint truth", sectionID: "narrative-2-1" }]);
+  assertEquals(parsed.knowledge.writerOnlyKnowledge ?? [], []);
+});
+
+Deno.test("unresolved bounded revelation remains writer-only instead of failing packaging", () => {
+  const result = mergeBoundedExtractionParts({
+    schema: "cathedralos.story_blueprint", version: 1,
+    identity: { premise: "An unresolved truth", genre: "speculative", tone: "tense", narrativeApproach: "close", intendedExperience: "uncertainty", endingDirection: "open" },
+    characters: [], relationships: [], world: { locations: [], institutions: [], rules: [], importantObjects: [], constraints: [] },
+    knowledge: { characterKnowledge: [], relationshipDevelopments: [], revelationTiming: [{ revelation: "an unresolved future truth", sectionID: "shared" }] },
+    outcomes: { transformations: [], revelations: [], irreversibleConsequences: [], finalStates: [], unresolvedThreads: [], climax: "The truth remains unresolved." },
+  }, [
+    { segment: { id: "source-a", ordinal: 0, startOffset: 0, endOffset: 10, text: "a" }, value: { sections: [{ id: "shared", title: "First", summary: "First", entryCircumstances: "one", dramaticEvent: "one event", resultingChange: "one change", closingCircumstances: "one end", narrativeScale: "scene", pov: "thirdPersonLimited", dramaticFunction: "setup", arcBeatID: "", recipeRequirementIDs: [], participatingCharacterIDs: [] }] } },
+    { segment: { id: "source-b", ordinal: 1, startOffset: 10, endOffset: 20, text: "b" }, value: { sections: [{ id: "shared", title: "Second", summary: "Second", entryCircumstances: "two", dramaticEvent: "two event", resultingChange: "two change", closingCircumstances: "two end", narrativeScale: "scene", pov: "thirdPersonLimited", dramaticFunction: "escalation", arcBeatID: "", recipeRequirementIDs: [], participatingCharacterIDs: [] }] } },
+  ]);
+  const parsed = parseStoryBlueprint(result);
+  assertEquals(parsed.knowledge.revelationTiming, []);
+  assertEquals(parsed.knowledge.writerOnlyKnowledge, [{ kind: "revelationTiming", revelation: "an unresolved future truth", sourceReference: null, reason: "narrative section timing was unresolved; do not disclose early" }]);
+  const context = blueprintContextForSection(parsed, "shared");
+  assertEquals(context.includes("an unresolved future truth"), false);
+  assertStringIncludes(context, "Writer-only unresolved knowledge: 1 item(s) withheld");
 });
 
 Deno.test("integrated extraction schema uses only the provider strict subset", () => {

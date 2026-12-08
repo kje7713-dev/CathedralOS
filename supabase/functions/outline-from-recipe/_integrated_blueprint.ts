@@ -40,6 +40,8 @@ export interface StoryBlueprintKnowledge {
   characterKnowledge: Array<{ characterID: string; knownFacts: string[]; withheldFacts: string[]; sourceSectionID: string | null; acquisitionSectionID: string | null }>;
   relationshipDevelopments: Array<{ fromCharacterID: string; toCharacterID: string; development: string; sectionID: string | null }>;
   revelationTiming: Array<{ revelation: string; sectionID: string }>;
+  /** Facts whose narrative timing could not be resolved without guessing. */
+  writerOnlyKnowledge?: Array<Record<string, unknown>>;
 }
 
 export interface StoryBlueprint {
@@ -724,14 +726,23 @@ export function parseStoryBlueprint(value: unknown): StoryBlueprint {
     }
     return [{ fromCharacterID, toCharacterID, development: requiredText(item.development, `relationship development ${index}`), sectionID }];
   });
+  const writerOnlyKnowledge: Array<Record<string, unknown>> = Array.isArray((knowledge as Record<string, unknown>).writerOnlyKnowledge)
+    ? (knowledge.writerOnlyKnowledge as Array<Record<string, unknown>>).map((item) => ({ ...item }))
+    : [];
   const revelationTiming = assertArray(knowledge.revelationTiming, "knowledge.revelationTiming").flatMap((raw, index) => {
     const item = raw as Record<string, unknown>;
-    const sectionID = requiredText(item.sectionID, `revelation timing ${index} section`);
-    if (!sectionIDs.has(sectionID)) {
-      normalizationDiagnostics.push(`unresolved revelation timing preserved in diagnostics: ${JSON.stringify(item)}`);
+    const revelation = text(item.revelation);
+    const sectionID = text(item.sectionID);
+    if (!revelation) {
+      normalizationDiagnostics.push(`unresolved revelation without content preserved in diagnostics: ${JSON.stringify(item)}`);
       return [];
     }
-    return [{ revelation: requiredText(item.revelation, `revelation timing ${index}`), sectionID }];
+    if (!sectionID || !sectionIDs.has(sectionID)) {
+      normalizationDiagnostics.push(`unresolved revelation timing preserved in diagnostics: ${JSON.stringify(item)}`);
+      writerOnlyKnowledge.push({ kind: "revelationTiming", revelation, sourceReference: sectionID || null, reason: "narrative section timing was unresolved; do not disclose early" });
+      return [];
+    }
+    return [{ revelation, sectionID }];
   });
   for (const key of ["premise", "genre", "tone", "narrativeApproach", "intendedExperience", "endingDirection"]) {
     requiredText(identity[key], `identity.${key}`);
@@ -743,7 +754,7 @@ export function parseStoryBlueprint(value: unknown): StoryBlueprint {
     characters,
     relationships,
     world: { locations: assertArray(world.locations ?? [], "locations").map(String), institutions: assertArray(world.institutions ?? [], "institutions").map(String), rules: assertArray(world.rules ?? [], "rules").map(String), importantObjects: assertArray(world.importantObjects ?? [], "importantObjects").map(String), constraints: assertArray(world.constraints ?? [], "constraints").map(String) },
-    knowledge: { characterKnowledge, relationshipDevelopments, revelationTiming },
+    knowledge: { characterKnowledge, relationshipDevelopments, revelationTiming, ...(writerOnlyKnowledge.length > 0 ? { writerOnlyKnowledge } : {}) },
     sections,
     outcomes: { transformations: assertArray(outcomes.transformations ?? [], "transformations").map(String), revelations: assertArray(outcomes.revelations ?? [], "revelations").map(String), climax: text(outcomes.climax), irreversibleConsequences: assertArray(outcomes.irreversibleConsequences ?? [], "irreversibleConsequences").map(String), finalStates: assertArray(outcomes.finalStates ?? [], "finalStates").map(String), unresolvedThreads: assertArray(outcomes.unresolvedThreads ?? [], "unresolvedThreads").map(String) },
     normalizationDiagnostics,
@@ -799,6 +810,22 @@ export function mergeBoundedExtractionParts(
     if (typeof character.name === "string" && typeof character.id === "string") characterNames.set(narrativeKey(character.name), character.id);
   }
   const partMaps = new Map<string, { character: Map<string, string>; section: Map<string, string> }>();
+  const isPlaceholderSection = (section: Record<string, unknown>): boolean => {
+    const marker = [section.title, section.summary, section.entryCircumstances, section.dramaticEvent, section.resultingChange, section.closingCircumstances]
+      .filter((value): value is string => typeof value === "string")
+      .join(" ")
+      .toLowerCase();
+    return marker.includes("not present in supplied source range") || marker.includes("not present in the supplied source range");
+  };
+  const canonicalSectionID = (segment: CreativeSourceSegment, index: number, requestedID: string): string => {
+    // A provider sometimes reuses the transport segment ID as a narrative ID.
+    // Keep authored/local IDs stable, but never let a source-range identity
+    // become a persisted narrative section identity.
+    if (requestedID === segment.id || requestedID.startsWith(`${segment.id}-`)) {
+      return `narrative-${segment.ordinal + 1}-${index + 1}`;
+    }
+    return requestedID;
+  };
 
   // Pass one: establish every source-qualified identity before resolving any
   // relationship/knowledge record. This prevents a later local `c1` from
@@ -824,9 +851,14 @@ export function mergeBoundedExtractionParts(
     const partSections = Array.isArray(value.sections) ? value.sections as Record<string, unknown>[] : [];
     for (let index = 0; index < partSections.length; index++) {
       const section = partSections[index];
+      if (isPlaceholderSection(section)) continue;
       const requestedID = typeof section.id === "string" && section.id.trim() ? section.id.trim() : "section";
-      let id = requestedID;
-      if (sectionIDs.has(id)) id = `${part.segment.id}-${index + 1}-${requestedID}`;
+      let id = canonicalSectionID(part.segment, index, requestedID);
+      if (sectionIDs.has(id)) {
+        // Duplicate local IDs are disambiguated by canonical narrative order,
+        // never by the transport/source-range identity.
+        id = `narrative-${sections.length + 1}`;
+      }
       while (sectionIDs.has(id)) id = `${id}-next`;
       sectionIDs.add(id);
       sectionIDMap.set(requestedID, id);
@@ -911,12 +943,13 @@ export function mergeBoundedExtractionParts(
     characterKnowledge: remapGlobalKnowledge(knowledge.characterKnowledge, "characterKnowledge"),
     relationshipDevelopments: remapGlobalKnowledge(knowledge.relationshipDevelopments, "relationshipDevelopments"),
     revelationTiming: remapGlobalKnowledge(knowledge.revelationTiming, "revelationTiming"),
+    writerOnlyKnowledge: Array.isArray(knowledge.writerOnlyKnowledge) ? knowledge.writerOnlyKnowledge : [],
   };
   const partKnowledge: Record<string, unknown>[] = orderedParts.map((part): Record<string, unknown> | null => {
     const source = part.value.knowledge;
     if (!source || typeof source !== "object") return null;
     const value = source as Record<string, unknown>;
-    return Object.fromEntries(["characterKnowledge", "relationshipDevelopments", "revelationTiming"].map((key) => [
+    return Object.fromEntries(["characterKnowledge", "relationshipDevelopments", "revelationTiming", "writerOnlyKnowledge"].map((key) => [
       key,
       Array.isArray(value[key]) ? (value[key] as Record<string, unknown>[]).map((record) => remapPartRecord(part, record)) : [],
     ]));
@@ -956,6 +989,7 @@ export function mergeBoundedExtractionParts(
       })(),
       relationshipDevelopments: mergeUniqueRecords(knowledgeArrays("relationshipDevelopments") as Record<string, unknown>[], (record) => `${record.fromCharacterID ?? ""}|${record.toCharacterID ?? ""}|${record.sectionID ?? ""}|${record.development ?? ""}`),
       revelationTiming: mergeUniqueRecords(knowledgeArrays("revelationTiming") as Record<string, unknown>[], (record) => `${record.sectionID ?? ""}|${record.revelation ?? ""}`),
+      ...(knowledgeArrays("writerOnlyKnowledge").length > 0 ? { writerOnlyKnowledge: knowledgeArrays("writerOnlyKnowledge") as Record<string, unknown>[] } : {}),
     },
     sections,
     outcomes: {
@@ -1208,6 +1242,7 @@ export function blueprintContextForSection(blueprint: StoryBlueprint, sectionID:
     `Relationship network: ${JSON.stringify(blueprint.relationships)}`,
     `Relationship developments: ${JSON.stringify(blueprint.knowledge.relationshipDevelopments)}`,
     `Character knowledge boundaries: ${JSON.stringify(characterKnowledge)}`,
+    `Writer-only unresolved knowledge: ${(blueprint.knowledge.writerOnlyKnowledge ?? []).length} item(s) withheld from section-generation context until narrative timing is resolved.`,
     `Unresolved character knowledge (writer-only planning; do not establish or disclose): ${JSON.stringify(unresolvedCharacterKnowledge)}`,
     `Story-wide transformations: ${blueprint.outcomes.transformations.join("; ") || "none recorded"}`,
     `Planned revelations and timing: ${JSON.stringify(timedRevelations)}`,
