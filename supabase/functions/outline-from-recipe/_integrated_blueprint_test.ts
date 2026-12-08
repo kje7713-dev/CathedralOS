@@ -178,11 +178,11 @@ Deno.test("bounded extraction merge remaps cross-batch character and section ref
     },
   ]);
   assertEquals((result.characters as any[]).map((character) => character.id), ["mara-a", "ivo-b"]);
-  assertEquals((result.sections as any[]).map((section) => section.id), ["s1", "source-b-1-s1"]);
+  assertEquals((result.sections as any[]).map((section) => section.id), ["s1", "narrative-2"]);
   assertEquals((result.sections as any[])[1].participatingCharacterIDs, ["mara-a", "ivo-b"]);
   assertEquals((result.relationships as any[])[0].fromCharacterID, "mara-a");
-  assertEquals((result.knowledge as any).relationshipDevelopments[0].sectionID, "source-b-1-s1");
-  assertEquals((result.knowledge as any).revelationTiming[0].sectionID, "source-b-1-s1");
+  assertEquals((result.knowledge as any).relationshipDevelopments[0].sectionID, "narrative-2");
+  assertEquals((result.knowledge as any).revelationTiming[0].sectionID, "narrative-2");
 });
 
 Deno.test("bounded extraction merge preserves batch-local identity and aggregates knowledge", () => {
@@ -292,7 +292,16 @@ Deno.test("bounded extraction resolves an ambiguous global section only with sou
     { segment: { id: "source-b", ordinal: 1, startOffset: 10, endOffset: 20, text: "b" }, value: { sections: [{ id: "s1", title: "Second" }] } },
     { segment: { id: "source-c", ordinal: 2, startOffset: 20, endOffset: 30, text: "c" }, value: { sections: [{ id: "s1", title: "Third" }] } },
   ]);
-  assertEquals((result.knowledge as any).revelationTiming[0].sectionID, "source-c-1-s1");
+  assertEquals((result.knowledge as any).revelationTiming[0].sectionID, "narrative-3");
+});
+
+Deno.test("duplicate local section IDs use source-independent canonical IDs", () => {
+  const result = mergeBoundedExtractionParts(undefined, [
+    { segment: { id: "source-a", ordinal: 0, startOffset: 0, endOffset: 10, text: "a" }, value: { sections: [{ id: "shared", title: "First" }] } },
+    { segment: { id: "source-b", ordinal: 1, startOffset: 10, endOffset: 20, text: "b" }, value: { sections: [{ id: "shared", title: "Second" }] } },
+  ]);
+  assertEquals((result.sections as any).map((section: Record<string, unknown>) => section.id), ["shared", "narrative-2"]);
+  assertEquals(JSON.stringify(result.sections).includes("source-b"), false);
 });
 
 // Regression distilled from persisted production run 2f654d7b-d58c-4213-ad1f-42577f506d42 (outline-from-recipe v228):

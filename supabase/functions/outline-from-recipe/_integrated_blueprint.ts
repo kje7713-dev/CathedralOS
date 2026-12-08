@@ -854,7 +854,11 @@ export function mergeBoundedExtractionParts(
       if (isPlaceholderSection(section)) continue;
       const requestedID = typeof section.id === "string" && section.id.trim() ? section.id.trim() : "section";
       let id = canonicalSectionID(part.segment, index, requestedID);
-      if (sectionIDs.has(id)) id = `${part.segment.id}-${index + 1}-${requestedID}`;
+      if (sectionIDs.has(id)) {
+        // Duplicate local IDs are disambiguated by canonical narrative order,
+        // never by the transport/source-range identity.
+        id = `narrative-${sections.length + 1}`;
+      }
       while (sectionIDs.has(id)) id = `${id}-next`;
       sectionIDs.add(id);
       sectionIDMap.set(requestedID, id);
