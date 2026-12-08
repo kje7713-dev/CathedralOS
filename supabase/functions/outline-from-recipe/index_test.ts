@@ -21,6 +21,21 @@ Deno.test("Suggest Sections defaults missing model selection to GPT-6 Luna", () 
   assertEquals(canonicalizeNewPlanningRequest({ modelID: "gpt-6-luna" } as any).modelID, "gpt-6-luna");
 });
 
+Deno.test("production routing defaults new integrated requests to legacy_v1", () => {
+  const env = { get: (name: string) => name === INTEGRATED_PLANNING_ENABLE_ENV ? undefined : undefined };
+  assertEquals(integratedPlanningEnabled(env), false);
+  assertEquals(effectivePlanningPath("integrated_blueprint_v1", false), LEGACY_PLANNING_PATH);
+  assertEquals(effectivePlanningPath(undefined, false), LEGACY_PLANNING_PATH);
+  assertEquals(applyProductionPlanningPath({ planningPath: "integrated_blueprint_v1" } as any, false).planningPath, LEGACY_PLANNING_PATH);
+});
+
+Deno.test("integrated planning remains available only behind explicit production configuration", () => {
+  const env = { get: (name: string) => name === INTEGRATED_PLANNING_ENABLE_ENV ? "true" : undefined };
+  assertEquals(integratedPlanningEnabled(env), true);
+  assertEquals(effectivePlanningPath("integrated_blueprint_v1", true), "integrated_blueprint_v1");
+  assertEquals(applyProductionPlanningPath({ planningPath: "legacy_v1" } as any, true).planningPath, "legacy_v1");
+});
+
 Deno.test("integrated completion validation sums explicit allocated targets", () => {
   const sections = [
     { container: "scene", plannedWordRange: { targetWords: 70_000 } },
@@ -218,6 +233,11 @@ import {
   returnSuggestionRunToPending,
   continuationHeaders,
   canonicalizeNewPlanningRequest,
+  applyProductionPlanningPath,
+  effectivePlanningPath,
+  integratedPlanningEnabled,
+  INTEGRATED_PLANNING_ENABLE_ENV,
+  LEGACY_PLANNING_PATH,
   LEGACY_PLANNING_MODEL_ID,
   recoverPendingSuggestionRun,
   runSuggestionJob,

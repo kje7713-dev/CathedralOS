@@ -802,7 +802,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             suggestions = result.suggestions
             suggestionSourceRecipe = result.sourceRecipe
             suggestionBlueprint = result.storyBlueprint
-            suggestionPlanningPath = result.storyBlueprint == nil ? nil : "integrated_blueprint_v1"
+            suggestionPlanningPath = result.planningPath
             suggestionRunID = result.runID
             recoverableSuggestions = result
             recoverableSuggestionFailureCode = completed.failureCode
@@ -871,6 +871,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         guard let material = try? AuthoritativeProjectMaterial.resolve(project: project, in: modelContext) else {
             return nil
         }
+        let planningPath = suggestionRunMetadataForRecovery()?.request.planningPath ?? OutlineSuggestionService.productionPlanningPath
         return try? OutlineSuggestionService().makeRequest(
             recipe: recipe,
             arc: arc,
@@ -882,7 +883,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             requestGenerationID: currentSuggestionGenerationID(),
             modelID: usePreferredModel ? (modelID ?? OutlineSectionsModelCatalog.defaultID) : modelID,
             reasoningEffort: reasoningEffort,
-            planningPath: OutlineSuggestionService.integratedPlanningPath
+            planningPath: planningPath
         ).idempotencyKey
     }
 
@@ -940,7 +941,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 requestGenerationID: currentSuggestionGenerationID(),
                 modelID: suggestionRunMetadataForRecovery()?.request.modelID,
                 reasoningEffort: suggestionRunMetadataForRecovery()?.request.reasoningEffort,
-                planningPath: OutlineSuggestionService.integratedPlanningPath
+                planningPath: suggestionRunMetadataForRecovery()?.request.planningPath ?? OutlineSuggestionService.productionPlanningPath
             )
             // 3 + 4. recover only a completed run whose idempotency key
             //    matches that exact request. `findRun` is best-effort and
@@ -1052,7 +1053,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 requestGenerationID: currentSuggestionGenerationID(),
                 modelID: modelID,
                 reasoningEffort: reasoningEffort,
-                planningPath: OutlineSuggestionService.integratedPlanningPath
+                planningPath: OutlineSuggestionService.productionPlanningPath
             )
             suggestionsError = nil
             suggestionsNotice = nil

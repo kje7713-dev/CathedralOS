@@ -118,6 +118,34 @@ const OPENAI_API_URL = "https://api.openai.com/v1/chat/completions";
 // Persisted runs with an explicit modelID retain that identity during recovery.
 export const LEGACY_PLANNING_MODEL_ID = "gpt-6-luna";
 const OPENAI_MODEL = LEGACY_PLANNING_MODEL_ID;
+export const LEGACY_PLANNING_PATH = "legacy_v1";
+export const INTEGRATED_PLANNING_ENABLE_ENV = "STORYDONKEY_ENABLE_INTEGRATED_BLUEPRINT";
+
+export function integratedPlanningEnabled(
+  env: { get(name: string): string | undefined } = Deno.env,
+): boolean {
+  return env.get(INTEGRATED_PLANNING_ENABLE_ENV)?.trim().toLowerCase() === "true";
+}
+
+/**
+ * Select the path for a new request. Persisted runs are resolved before this
+ * function is applied so an existing integrated run is never reinterpreted
+ * as legacy during recovery.
+ */
+export function effectivePlanningPath(
+  requestedPath: string | undefined,
+  integratedEnabled = integratedPlanningEnabled(),
+): string {
+  if (requestedPath === INTEGRATED_BLUEPRINT_PATH && !integratedEnabled) return LEGACY_PLANNING_PATH;
+  return requestedPath ?? LEGACY_PLANNING_PATH;
+}
+
+export function applyProductionPlanningPath(
+  body: OutlineFromRecipeRequest,
+  integratedEnabled = integratedPlanningEnabled(),
+): OutlineFromRecipeRequest {
+  return { ...body, planningPath: effectivePlanningPath(body.planningPath, integratedEnabled) };
+}
 
 /** Maps every physical outline action to one logical billing/cache stage. */
 export function outlineLogicalStageFamily(action: string): string {
@@ -8460,6 +8488,9 @@ Deno.serve(async (req: Request) => {
   // canonical model pricing, but never create a run, provider attempt, usage
   // event, ledger entry, or rate-limit log.
   if (body.estimate_only === true) {
+    // Estimates must use the same production route as execution. Persisted
+    // runs are handled below before routing so recovery keeps their identity.
+    body = applyProductionPlanningPath(body);
     const selectedModel = await new SupabaseGenerationModelStore(db).getEnabledModelById(
       body.modelID?.trim() || LEGACY_PLANNING_MODEL_ID,
     );
@@ -8717,8 +8748,12 @@ Deno.serve(async (req: Request) => {
   // PR 7: only NEW logical requests reach checkRateLimit. Reconnects were
   // handled by the resolve-existing path above; this is a fresh
   // outline-from-recipe request with a brand-new idempotency key.
+  // Apply the production route only after the existing-run lookup. This
+  // preserves the identity and planning path of an older TestFlight run while
+  // ensuring every new request fingerprints and persists the effective path.
+  identityResolution = await resolvePlanningRequestIdentity(applyProductionPlanningPath(canonicalBody));
+  ({ canonicalBody, identity, lookupKeys } = identityResolution);
   body = canonicalBody;
-  identity = identityResolution.canonicalIdentity;
   // Rebase exact, unchanged default text from older iOS builds for NEW
   // runs only, before billing. Preserve project edits, deleted beats, and
   // original idempotency identity for matching reconnects to earlier runs.

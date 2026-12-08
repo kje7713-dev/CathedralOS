@@ -20,7 +20,7 @@ final class OutlineSuggestionIdentityContractTests: XCTestCase {
         outlineID: UUID? = UUID(uuidString: "11111111-1111-1111-1111-111111111111"),
         projectLineageID: UUID? = UUID(uuidString: "22222222-2222-2222-2222-222222222222"),
         requestedFormat: String? = "novel",
-        planningPath: String? = OutlineSuggestionService.integratedPlanningPath
+        planningPath: String? = OutlineSuggestionService.productionPlanningPath
     ) -> OutlineSuggestionRequest {
         let projectPayload = PromptPackExportPayload.ProjectPayload(
             id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
@@ -95,14 +95,14 @@ final class OutlineSuggestionIdentityContractTests: XCTestCase {
             "Wire JSON must include requestedFormat so outline-from-recipe can choose prompt scale pre-billable")
     }
 
-    func testIntegratedOutlineRequestSelectsIntegratedPlanningPath() throws {
+    func testNewOutlineRequestSelectsLegacyPlanningPath() throws {
         let request = makeSampleRequest()
         let data = try JSONEncoder().encode(request)
         let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(
             json["planningPath"] as? String,
-            OutlineSuggestionService.integratedPlanningPath,
-            "The Make the outline request must explicitly select the integrated blueprint pipeline"
+            OutlineSuggestionService.productionPlanningPath,
+            "New customer outline requests must explicitly select the legacy pipeline"
         )
     }
 
