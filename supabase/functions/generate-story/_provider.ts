@@ -426,6 +426,12 @@ export interface LLMResponse {
   totalTokens?: number;
   /** Additional tool / function-call cost in USD. 0 for most chat models. */
   toolCostUsd?: number;
+  /** Provider-reported reasoning tokens, when separately exposed. */
+  reasoningTokens?: number;
+  /** Provider-reported cost, when available for reconciliation. */
+  providerCostUsd?: number;
+  /** Original provider cost unit, retained for internal reconciliation. */
+  providerCostTicks?: number;
 }
 
 /**
@@ -548,6 +554,31 @@ export interface LLMProvider {
     providerModel?: string,
     options?: LLMProviderOptions,
   ): Promise<LLMResponse>;
+}
+
+export interface ProviderFactoryOptions {
+  openaiKey?: string;
+  xaiKey?: string;
+  timeoutMs?: number;
+}
+
+/** Resolve a provider from the authoritative server catalog provider field. */
+export function buildProviderForModel(
+  model: { provider: string; provider_model: string },
+  options: ProviderFactoryOptions = {},
+): LLMProvider {
+  const timeoutMs = options.timeoutMs ?? PROVIDER_TIMEOUT_MS;
+  if (model.provider === "openai") {
+    const key = options.openaiKey ?? Deno.env.get("OPENAI_API_KEY");
+    if (!key) throw new ProviderError("OPENAI_API_KEY is not set", "provider_authentication_failed");
+    return new OpenAIProvider(key, model.provider_model, timeoutMs);
+  }
+  if (model.provider === "xai") {
+    const key = options.xaiKey ?? Deno.env.get("XAI_API_KEY");
+    if (!key) throw new ProviderError("XAI_API_KEY is not set", "provider_authentication_failed");
+    return new XAIProvider(key, model.provider_model, timeoutMs);
+  }
+  throw new ProviderError(`Unsupported provider: ${model.provider}`, "invalid_request");
 }
 
 // ---------------------------------------------------------------------------
@@ -935,6 +966,121 @@ export class OpenAIProvider implements LLMProvider {
         "unknown",
         true,
       );
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+// xAI Responses API adapter. This deliberately does not reuse OpenAI request
+// serialization: xAI has different cache/service-tier/tool semantics.
+export class XAIProvider implements LLMProvider {
+  constructor(
+    private readonly apiKey: string,
+    private readonly model: string,
+    private readonly timeoutMs: number = PROVIDER_TIMEOUT_MS,
+    private readonly fetchImpl: typeof fetch = fetch,
+  ) {}
+
+  /** xAI documents cost_in_usd_ticks as 10,000,000,000 ticks per USD. */
+  static readonly COST_TICKS_PER_USD = 10_000_000_000;
+
+  static normalizeCostInUsdTicks(value: unknown): { usd?: number; ticks?: number } {
+    if (value === undefined || value === null) return {};
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+      throw new ProviderError("xAI returned an invalid cost_in_usd_ticks value", "unknown");
+    }
+    return { usd: value / XAIProvider.COST_TICKS_PER_USD, ticks: value };
+  }
+
+  static buildRequestBody(
+    messages: LLMMessage[],
+    maxTokens: number,
+    model: string,
+    options?: LLMProviderOptions,
+  ): Record<string, unknown> {
+    const input = messages.map((message) => ({
+      role: message.role,
+      content: Array.isArray(message.content)
+        ? message.content.map((block) => ({ type: "input_text", text: block.text }))
+        : message.content,
+    }));
+    const body: Record<string, unknown> = {
+      model,
+      input,
+      store: false,
+      // xAI documents search as enabled by default for some Responses flows.
+      // Explicitly disable it: StoryDonkey never opts into separately billed tools.
+      search_parameters: { mode: "off" },
+    };
+    if (!options?.omitOutputLimit && maxTokens > 0) body.max_output_tokens = maxTokens;
+    if (options?.reasoningEffort) body.reasoning = { effort: options.reasoningEffort };
+    if (options?.responseFormat) {
+      const format = options.responseFormat as Record<string, unknown>;
+      const schema = format.json_schema as Record<string, unknown> | undefined;
+      body.text = {
+        format: schema
+          ? { type: "json_schema", name: schema.name, schema: schema.schema, strict: schema.strict }
+          : format,
+      };
+    }
+    return body;
+  }
+
+  async complete(messages: LLMMessage[], maxTokens: number, providerModel?: string, options?: LLMProviderOptions): Promise<LLMResponse> {
+    const model = providerModel ?? this.model;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    try {
+      const response = await this.fetchImpl("https://api.x.ai/v1/responses", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.apiKey}` },
+        body: JSON.stringify(XAIProvider.buildRequestBody(messages, maxTokens, model, options)),
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        const raw = await response.text();
+        let code: string | undefined;
+        let message = raw || "Unknown xAI error";
+        try {
+          const parsed = JSON.parse(raw) as { error?: { code?: string; type?: string; message?: string } };
+          code = parsed.error?.code ?? parsed.error?.type;
+          message = parsed.error?.message ?? message;
+        } catch { /* retain text */ }
+        const upstream = { code, message, status: response.status, requestID: response.headers.get("x-request-id") ?? undefined, endpoint: "responses" };
+        const errorCode: ProviderErrorCode = response.status === 401 || response.status === 403
+          ? "provider_authentication_failed"
+          : response.status === 402 ? "provider_billing_unavailable"
+          : response.status === 404 ? "model_unavailable"
+          : response.status === 408 || response.status === 429 ? "provider_rate_limited"
+          : response.status >= 500 ? "provider_overloaded" : "invalid_request";
+        if (errorCode === "provider_billing_unavailable") throw new ProviderBillingUnavailableError(upstream, `xAI error: ${message}`);
+        throw new ProviderError(`xAI error (status=${response.status}, code=${code ?? "unknown"}, message=${message})`, errorCode, errorCode === "provider_overloaded" || errorCode === "provider_rate_limited", upstream);
+      }
+      const json = await response.json() as Record<string, unknown>;
+      const usage = json.usage as Record<string, unknown> | undefined;
+      const outputDetails = usage?.output_tokens_details as Record<string, unknown> | undefined;
+      const inputDetails = usage?.input_tokens_details as Record<string, unknown> | undefined;
+      const cost = XAIProvider.normalizeCostInUsdTicks(usage?.cost_in_usd_ticks);
+      return {
+        content: extractResponseText(json),
+        modelName: typeof json.model === "string" ? json.model : model,
+        finishReason: extractResponsesFinishReason(json),
+        inputTokens: typeof usage?.input_tokens === "number" ? usage.input_tokens : undefined,
+        cachedInputTokens: typeof inputDetails?.cached_tokens === "number" ? inputDetails.cached_tokens : undefined,
+        outputTokens: typeof usage?.output_tokens === "number" ? usage.output_tokens : undefined,
+        reasoningTokens: typeof outputDetails?.reasoning_tokens === "number" ? outputDetails.reasoning_tokens : undefined,
+        totalTokens: typeof usage?.total_tokens === "number" ? usage.total_tokens : undefined,
+        providerCostUsd: cost.usd,
+        providerCostTicks: cost.ticks,
+        toolCostUsd: 0,
+      };
+    } catch (error) {
+      if (error instanceof ProviderError) throw error;
+      if (error instanceof Error && error.name === "AbortError") {
+        throw new ProviderError(`xAI request timed out after ${this.timeoutMs}ms`, "provider_timeout");
+      }
+      throw new ProviderError(`xAI response error: ${error instanceof Error ? error.message : String(error)}`, "unknown", true);
     } finally {
       clearTimeout(timer);
     }

@@ -69,6 +69,7 @@ import {
 } from "../_shared/internal-run-auth.ts";
 import {
   buildProviderFromEnv,
+  buildProviderForModel,
   LLMContentBlock,
   LLMProvider,
   PROVIDER_TIMEOUT_MS,
@@ -3333,7 +3334,7 @@ async function handler(
 
   let llm: LLMProvider;
   try {
-    llm = provider ?? buildProviderFromEnv();
+    llm = provider ?? buildProviderForModel(selectedModel);
   } catch (err) {
     const msg = err instanceof Error
       ? err.message
@@ -3539,6 +3540,7 @@ async function handler(
         providerOptions: {
           cacheMode: selectedModel.cacheMode,
           promptCacheKey,
+          reasoningEffort: selectedModel.provider === "xai" ? "low" : undefined,
           responseFormat: undefined,
           responseFormatTarget: undefined,
         },

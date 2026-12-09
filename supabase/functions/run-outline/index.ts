@@ -764,7 +764,7 @@ async function handleStatus(req: Request, url: URL): Promise<Response> {
   const runQuery = adminClient
     .from("chapter_runs")
     .select(
-      "id, outline_id, start_parent_section_id, status, sections, credits_reserved, credits_actual, error, created_at, updated_at, completed_at",
+      "id, outline_id, start_parent_section_id, model, status, sections, credits_reserved, credits_actual, error, created_at, updated_at, completed_at",
     )
     .eq("user_id", userData.user.id);
   let run: Record<string, unknown> | null = null;
@@ -853,6 +853,7 @@ async function handleStatus(req: Request, url: URL): Promise<Response> {
       status: run.status,
       outline_id: run.outline_id,
       start_parent_section_id: run.start_parent_section_id,
+      model: run.model ?? null,
       sections_done,
       sections_total: sections.length,
       sections_failed,

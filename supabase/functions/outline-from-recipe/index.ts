@@ -17,7 +17,7 @@ import {
   getProviderBillingUnavailableUpstream,
   isCompleteProviderResponse,
   isProviderBillingUnavailable,
-  OpenAIProvider,
+  buildProviderForModel,
   ProviderError,
   supportsCustomTemperature,
 } from "../generate-story/_provider.ts";
@@ -86,6 +86,7 @@ import {
 //
 // Secrets required (set via `supabase secrets set`):
 //   OPENAI_API_KEY            — OpenAI secret key
+//   XAI_API_KEY               — optional xAI key for eligible Grok models
 //   OPENAI_MODEL_DEFAULT      — legacy override; Suggest Sections defaults to GPT-5.4 Mini
 //   SUPABASE_URL              — Supabase project URL (auto-injected)
 //   SUPABASE_ANON_KEY         — Supabase anon key (auto-injected)
@@ -109,7 +110,7 @@ import {
 //   400 invalid_request — malformed body
 //   401 not_authenticated — missing or invalid JWT
 //   429 rate_limited — Retry-After header set
-//   500 not_configured — server-side OPENAI_API_KEY missing
+//   500 not_configured — no configured generation provider
 //   502 provider_error / invalid_response — LLM call failed or returned bad JSON
 // =============================================================================
 
@@ -1088,7 +1089,7 @@ export interface IntegratedStageExecutionConfig {
 
 /** One effective stage policy shared by estimation and live dispatch. */
 export function integratedStageExecutionConfig(model: GenerationModel): IntegratedStageExecutionConfig {
-  const serviceTier = model.provider_model === "gpt-6-luna" ? "fast" as const : undefined;
+  const serviceTier = model.provider !== "xai" && model.provider_model === "gpt-6-luna" ? "fast" as const : undefined;
   return {
     model,
     serviceTier,
@@ -2332,8 +2333,8 @@ export function validateRequest(req: unknown): string | null {
   if (
     r.reasoningEffort !== undefined &&
     (typeof r.modelID !== "string" ||
-      !["gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra"].includes(r.modelID.trim().toLowerCase()))
-  ) return "reasoningEffort is only supported for GPT-6 Luna, GPT-6.1 Sol, or GPT-6 Astra";
+      !["gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra", "grok-4.3", "grok-4.7"].includes(r.modelID.trim().toLowerCase()))
+  ) return "reasoningEffort is not supported for the selected model";
   if (r.idempotencyKey !== undefined && (typeof r.idempotencyKey !== "string" || r.idempotencyKey.trim() === "" || r.idempotencyKey.length > 512)) return "idempotencyKey must be a non-empty string of at most 512 characters";
   if (r.storyMaterialEnrichment) {
     try {
@@ -6319,7 +6320,7 @@ export type SuggestionWorkerStarter = (
   runId: string,
   body: OutlineFromRecipeRequest,
   userId: string,
-  openaiKey: string,
+  generationCredential: string,
   attemptCount: number,
   authHeader: string,
 ) => Promise<void>;
@@ -6327,12 +6328,12 @@ export type SuggestionWorkerStarter = (
 export async function recoverPendingSuggestionRun(
   run: any,
   userId: string,
-  openaiKey: string | undefined,
+  generationCredential: string | undefined,
   authHeader: string,
   startWorker: SuggestionWorkerStarter,
   db?: any,
 ): Promise<boolean> {
-  if (run?.status !== "pending" || !run.request_json || !openaiKey) return false;
+  if (run?.status !== "pending" || !run.request_json || !generationCredential) return false;
   const body = db
     ? await recoverPersistedPlanningBody(db, run)
     : run.request_json as OutlineFromRecipeRequest;
@@ -6340,7 +6341,7 @@ export async function recoverPendingSuggestionRun(
     run.id,
     body,
     userId,
-    openaiKey,
+    generationCredential,
     run.attempt_count ?? 0,
     authHeader,
   );
@@ -6388,7 +6389,7 @@ export async function runSuggestionJob(
   runId: string,
   body: OutlineFromRecipeRequest,
   userId: string,
-  openaiKey: string,
+  generationCredential: string,
   priorAttemptCount = 0,
   authHeader = "",
   dependencies: SuggestionWorkerDependencies = {},
@@ -6524,10 +6525,11 @@ export async function runSuggestionJob(
     const providerCache = new Map<string, any>();
     const providerForModel = (stageModel: GenerationModel) => {
       if (dependencies.provider) return dependencies.provider;
-      const cached = providerCache.get(stageModel.provider_model);
+      const cacheKey = `${stageModel.provider}:${stageModel.provider_model}`;
+      const cached = providerCache.get(cacheKey);
       if (cached) return cached;
-      const created = new OpenAIProvider(openaiKey, stageModel.provider_model, OUTLINE_PROVIDER_TIMEOUT_MS);
-      providerCache.set(stageModel.provider_model, created);
+      const created = buildProviderForModel(stageModel, { openaiKey: Deno.env.get("OPENAI_API_KEY") ?? undefined, xaiKey: Deno.env.get("XAI_API_KEY") ?? undefined, timeoutMs: OUTLINE_PROVIDER_TIMEOUT_MS });
+      providerCache.set(cacheKey, created);
       return created;
     };
     const billableLLM = dependencies.billableLLM ?? runBillableLLM;
@@ -6640,7 +6642,9 @@ export async function runSuggestionJob(
         providerOptions: {
           responseFormat,
           ...(supportsCustomTemperature(stageModel) ? { temperature: 0.7 } : {}),
-          reasoningEffort: isIntegratedExtraction ? INTEGRATED_EXTRACTION_REASONING_EFFORT : body.reasoningEffort,
+          reasoningEffort: isIntegratedExtraction
+            ? INTEGRATED_EXTRACTION_REASONING_EFFORT
+            : (stageModel.provider === "xai" ? body.reasoningEffort ?? "low" : body.reasoningEffort),
           serviceTier: stageServiceTier,
           cacheMode: stageModel.cacheMode,
           promptCacheKey: stageModel.cacheMode === "none" ? undefined : promptCacheKey,
@@ -7785,7 +7789,7 @@ export async function runSuggestionJob(
     // Establish and durably checkpoint the causal spine before deterministic
     // allocation. Legacy settled allocation checkpoints remain resumable.
     if (!causalContract && !persistedAllocation) {
-      causalContract = await planCausalArchitecture(body, openaiKey, billableCall, recipeObligations);
+      causalContract = await planCausalArchitecture(body, generationCredential, billableCall, recipeObligations);
       storyArchitecture = causalContract!.architecture;
       planningState = { ...planningState, phase: "causal_architecture_complete", nextAction: "outline-plan", causalArchitecture: causalContract, storyArchitecture };
       diagnostics = markMeaningfulProgress({ ...diagnostics, stage: "causal_architecture_complete", storyArchitecture }, `causal_architecture_validated:${stableJSONStringify(causalContract)}`);
@@ -7814,7 +7818,7 @@ export async function runSuggestionJob(
       try {
         allocation = await planSectionAllocation(
           body,
-          openaiKey,
+          generationCredential,
           billableCall,
           recipeObligations,
           { retryOnly, deferRetry: !retryOnly, causalContract },
@@ -8317,8 +8321,8 @@ export async function recoverWatchdogRun(
     }
   }
   if (run.status !== "pending") return corsResponse(JSON.stringify(suggestionRunResponse(run)), { status: 200 });
-  const openaiKey = dependencies.openaiKey ?? Deno.env.get("OPENAI_API_KEY");
-  if (!openaiKey) return errorResponse("not_configured", "OPENAI_API_KEY missing", 500);
+  const generationCredential = dependencies.openaiKey ?? Deno.env.get("OPENAI_API_KEY") ?? Deno.env.get("XAI_API_KEY") ?? "";
+  if (!generationCredential) return errorResponse("not_configured", "No generation provider is configured", 500);
   const recoveredBody = await recoverPersistedPlanningBody(db, run);
   const secret = readSupabaseSecretKey(Deno.env.get("SUPABASE_SECRET_KEYS")) || Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
   const authHeader = dependencies.authHeader ?? `Bearer ${secret}`;
@@ -8326,7 +8330,7 @@ export async function recoverWatchdogRun(
     // @ts-ignore - EdgeRuntime is globally available in Supabase Edge Runtime
     EdgeRuntime.waitUntil(runSuggestionJob(runID, workerBody, userID, key, attemptCount, workerAuthHeader));
   });
-  await startWorker(run.id, recoveredBody, run.user_id, openaiKey, run.attempt_count ?? 0, authHeader);
+  await startWorker(run.id, recoveredBody, run.user_id, generationCredential, run.attempt_count ?? 0, authHeader);
   return corsResponse(JSON.stringify({ run_id: run.id, status: "pending", watchdog: true }), { status: 202 });
 }
 
@@ -8413,7 +8417,7 @@ Deno.serve(async (req: Request) => {
       }
     }
     if (recoveredRun.status === "pending") {
-      const recoveryKey = Deno.env.get("OPENAI_API_KEY");
+      const recoveryKey = Deno.env.get("OPENAI_API_KEY") ?? Deno.env.get("XAI_API_KEY");
       // @ts-ignore - EdgeRuntime is globally available in Supabase Edge Runtime
       EdgeRuntime.waitUntil(recoverPendingSuggestionRun(
         recoveredRun,
@@ -8522,10 +8526,8 @@ Deno.serve(async (req: Request) => {
     }
   }
 
-  const openaiKey = Deno.env.get("OPENAI_API_KEY");
-  if (!openaiKey) {
-    return errorResponse("not_configured", "OPENAI_API_KEY missing", 500);
-  }
+  const generationCredential = Deno.env.get("OPENAI_API_KEY") ?? Deno.env.get("XAI_API_KEY") ?? "";
+  if (!generationCredential) return errorResponse("not_configured", "No generation provider is configured", 500);
   // PR 7: calculate both identities BEFORE checkRateLimit so reconnects
   // can short-circuit without consuming a rate-limit slot or logging.
   // Existing historical rows may use the pre-model fingerprint; new rows
@@ -8592,7 +8594,7 @@ Deno.serve(async (req: Request) => {
       if (retryError) return errorResponse("db_error", retryError.message ?? "Could not recover integrated extraction", 500);
       const recoveredBody = await recoverPersistedPlanningBody(db, existing);
       // @ts-ignore - EdgeRuntime is globally available in Supabase Edge Runtime
-      EdgeRuntime.waitUntil(runSuggestionJob(existing.id, recoveredBody, user.id, openaiKey, existing.attempt_count ?? 0, authHeader));
+      EdgeRuntime.waitUntil(runSuggestionJob(existing.id, recoveredBody, user.id, generationCredential, existing.attempt_count ?? 0, authHeader));
       return corsResponse(JSON.stringify({
         ...suggestionRunResponse(existing),
         status: "pending",
@@ -8616,7 +8618,7 @@ Deno.serve(async (req: Request) => {
       if (retryError) return errorResponse("db_error", retryError.message ?? "Could not retry semantic verification", 500);
       const recoveredBody = await recoverPersistedPlanningBody(db, existing);
       // @ts-ignore - EdgeRuntime is globally available in Supabase Edge Runtime
-      EdgeRuntime.waitUntil(runSuggestionJob(existing.id, recoveredBody, user.id, openaiKey, existing.attempt_count ?? 0, authHeader));
+      EdgeRuntime.waitUntil(runSuggestionJob(existing.id, recoveredBody, user.id, generationCredential, existing.attempt_count ?? 0, authHeader));
       return corsResponse(JSON.stringify({ ...suggestionRunResponse(existing), status: "pending", errorCode: null, error: null, diagnostics: recoveredDiagnostics }), { status: 200 });
     }
     if (isRetryableSemanticRepairFailure(existing)) {
@@ -8638,7 +8640,7 @@ Deno.serve(async (req: Request) => {
       if (retryError) return errorResponse("db_error", retryError.message ?? "Could not recover failed semantic repair", 500);
       const recoveredBody = await recoverPersistedPlanningBody(db, existing);
       // @ts-ignore - EdgeRuntime is globally available in Supabase Edge Runtime
-      EdgeRuntime.waitUntil(runSuggestionJob(existing.id, recoveredBody, user.id, openaiKey, existing.attempt_count ?? 0, authHeader));
+      EdgeRuntime.waitUntil(runSuggestionJob(existing.id, recoveredBody, user.id, generationCredential, existing.attempt_count ?? 0, authHeader));
       return corsResponse(JSON.stringify({ ...suggestionRunResponse(existing), status: "pending", errorCode: null, error: null, diagnostics: recoveredDiagnostics }), { status: 200 });
     }
     if (isRetryableStoryMaterialFailure(existing)) {
@@ -8657,7 +8659,7 @@ Deno.serve(async (req: Request) => {
       if (retryError) return errorResponse("db_error", retryError.message ?? "Could not retry failed suggestion run", 500);
       const recoveredBody = await recoverPersistedPlanningBody(db, existing);
       // @ts-ignore - EdgeRuntime is globally available in Supabase Edge Runtime
-      EdgeRuntime.waitUntil(runSuggestionJob(existing.id, recoveredBody, user.id, openaiKey, existing.attempt_count ?? 0, authHeader));
+      EdgeRuntime.waitUntil(runSuggestionJob(existing.id, recoveredBody, user.id, generationCredential, existing.attempt_count ?? 0, authHeader));
       return corsResponse(
         JSON.stringify({
           run_id: existing.id,
@@ -8691,7 +8693,7 @@ Deno.serve(async (req: Request) => {
       if (retryError) return errorResponse("db_error", retryError.message ?? "Could not resume after adding credits", 500);
       const recoveredBody = await recoverPersistedPlanningBody(db, existing);
       // @ts-ignore - EdgeRuntime is globally available in Supabase Edge Runtime
-      EdgeRuntime.waitUntil(runSuggestionJob(existing.id, recoveredBody, user.id, openaiKey, existing.attempt_count ?? 0, authHeader));
+      EdgeRuntime.waitUntil(runSuggestionJob(existing.id, recoveredBody, user.id, generationCredential, existing.attempt_count ?? 0, authHeader));
       return corsResponse(JSON.stringify({ ...suggestionRunResponse(existing), status: "pending", errorCode: null, error: null }), { status: 200 });
     }
     if (isRetryableExpansionFailure(existing)) {
@@ -8707,7 +8709,7 @@ Deno.serve(async (req: Request) => {
       if (retryError) return errorResponse("db_error", retryError.message ?? "Could not resume expansion", 500);
       const recoveredBody = await recoverPersistedPlanningBody(db, existing);
       // @ts-ignore - EdgeRuntime is globally available in Supabase Edge Runtime
-      EdgeRuntime.waitUntil(runSuggestionJob(existing.id, recoveredBody, user.id, openaiKey, existing.attempt_count ?? 0, authHeader));
+      EdgeRuntime.waitUntil(runSuggestionJob(existing.id, recoveredBody, user.id, generationCredential, existing.attempt_count ?? 0, authHeader));
       return corsResponse(JSON.stringify({ ...suggestionRunResponse(existing), status: "pending", errorCode: null, error: null }), { status: 200 });
     }
     if (!existing) {
@@ -8735,7 +8737,7 @@ Deno.serve(async (req: Request) => {
       // slot or request-log entry. The pending claim makes this race-safe.
       const recoveredBody = await recoverPersistedPlanningBody(db, existing);
       // @ts-ignore - EdgeRuntime is globally available in Supabase Edge Runtime
-      EdgeRuntime.waitUntil(runSuggestionJob(existing.id, recoveredBody, user.id, openaiKey, existing.attempt_count ?? 0, authHeader));
+      EdgeRuntime.waitUntil(runSuggestionJob(existing.id, recoveredBody, user.id, generationCredential, existing.attempt_count ?? 0, authHeader));
     }
     // Reconnect: return existing run status. Skip checkRateLimit + logRequest
     // so a stray reconnect does NOT consume a rate-limit slot or produce
@@ -8880,7 +8882,7 @@ Deno.serve(async (req: Request) => {
     // @ts-ignore - EdgeRuntime is globally available in Supabase Edge Runtime
     const recoveredBody = await recoverPersistedPlanningBody(db, run);
     // @ts-ignore - EdgeRuntime is globally available in Supabase Edge Runtime
-    EdgeRuntime.waitUntil(runSuggestionJob(run.id, recoveredBody, user.id, openaiKey, run.attempt_count ?? 0, authHeader));
+    EdgeRuntime.waitUntil(runSuggestionJob(run.id, recoveredBody, user.id, generationCredential, run.attempt_count ?? 0, authHeader));
   }
   return corsResponse(
     JSON.stringify({

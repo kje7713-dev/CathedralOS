@@ -14,7 +14,7 @@ enum OutlineSectionsModelCatalog {
     static let preferenceKey = "cathedralos.outline.selectedModelID"
     static let reasoningPreferenceKey = "cathedralos.outline.selectedReasoningEffort"
     static let reasoningEfforts = ["low", "medium", "high"]
-    static let reasoningModelIDs: Set<String> = ["gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra"]
+    static let reasoningModelIDs: Set<String> = ["gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra", "grok-4.3", "grok-4.7"]
 
     static func supportsReasoning(for modelID: String) -> Bool {
         reasoningModelIDs.contains(modelID)
@@ -37,16 +37,19 @@ enum OutlineSectionsModelCatalog {
         ("gpt-6-luna", "Economy", "GPT-6 Luna", "Fast, economical planning for high-volume outlines."),
         ("gpt-6.1-sol", "Balanced", "GPT-6.1 Sol", "Strong planning quality at a middle cost for most novels."),
         ("gpt-6-astra", "Premium", "GPT-6 Astra", "Highest-capability planning for complex story architecture."),
+        ("grok-4.3", "Experimental", "Grok 4.3", "xAI planning; available only when the server reports the model eligible."),
+        ("grok-4.7", "Experimental", "Grok 4.7", "xAI planning; available only when the server reports the model eligible."),
     ]
 
     static func options(catalogModels: [GenerationModelOption]) -> [Option] {
         definitions.map { definition in
-            Option(
+            let serverModel = catalogModels.first(where: { $0.id == definition.id })
+            return Option(
                 id: definition.id,
                 tier: definition.tier,
                 displayName: definition.name,
                 description: definition.description,
-                catalogModel: catalogModels.first(where: { $0.id == definition.id })
+                catalogModel: serverModel?.supportsOutline == false ? nil : serverModel
             )
         }
     }
@@ -1569,6 +1572,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 status: response.status,
                 outline_id: outlineID.uuidString,
                 start_parent_section_id: section.id.uuidString,
+                model: model,
                 sections_done: 0,
                 sections_total: response.sections?.count,
                 sections_failed: 0,

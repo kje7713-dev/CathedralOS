@@ -3,6 +3,11 @@ import { getCreditCost, type LengthMode } from "./_credits.ts";
 export const DEFAULT_GENERATION_MODEL_ID = "gpt-4o-mini";
 /** Provider-economics ceiling: Cathedral stays below OpenAI's long-context tier. */
 export const MAX_BILLABLE_INPUT_TOKENS = 270_000;
+export const XAI_API_BASE_URL = "https://api.x.ai/v1";
+/** Conservative guard until tiered xAI pricing is modeled end-to-end. */
+export const XAI_MAX_BILLABLE_INPUT_TOKENS = 190_000;
+export const XAI_DISCOVERY_TIMEOUT_MS = 5_000;
+export const XAI_DISCOVERY_CACHE_TTL_MS = 60_000;
 
 export interface GenerationModel {
   id: string;
@@ -44,6 +49,8 @@ export interface GenerationModel {
    *                prompt_cache_breakpoint (GPT-5.6+ only).
    */
   cacheMode: "none" | "implicit" | "explicit";
+  context_window_tokens?: number | null;
+  long_context_threshold_tokens?: number | null;
 }
 
 export type PublicGenerationModel = Pick<
@@ -56,7 +63,7 @@ export type PublicGenerationModel = Pick<
   | "minimum_charge_credits"
   | "max_output_tokens"
   | "sort_order"
->;
+> & { provider?: string; provider_model?: string; reasoning_efforts?: string[]; default_reasoning_effort?: string; supports_outline?: boolean; supports_prose?: boolean; context_window_tokens?: number | null; long_context_threshold_tokens?: number | null };
 
 export interface GenerationModelStore {
   getEnabledModelById(modelId: string): Promise<GenerationModel | null>;
@@ -201,6 +208,8 @@ export function mapModelRow(row: Record<string, unknown>): GenerationModel {
       ? new Date(0).toISOString()
       : String(row.pricing_effective_at),
     cacheMode,
+    context_window_tokens: row.context_window_tokens == null ? null : Math.max(1, Math.round(toNumber(row.context_window_tokens, 1))),
+    long_context_threshold_tokens: row.long_context_threshold_tokens == null ? null : Math.max(1, Math.round(toNumber(row.long_context_threshold_tokens, 1))),
   };
 }
 
@@ -241,7 +250,58 @@ export async function getEnabledPricedModelByProviderModel(
 
 export class SupabaseGenerationModelStore implements GenerationModelStore {
   // deno-lint-ignore no-explicit-any
-  constructor(private readonly db: any) {}
+  private xaiAvailability?: { expiresAt: number; models: Set<string> };
+  private xaiDiscovery?: Promise<Set<string>>;
+  constructor(
+    private readonly db: any,
+    private readonly fetchImpl: typeof fetch = fetch,
+    private readonly xaiApiKey: string | undefined = Deno.env.get("XAI_API_KEY") ?? undefined,
+  ) {}
+
+  private async availableXAIModels(): Promise<Set<string>> {
+    if (!this.xaiApiKey) return new Set();
+    if (this.xaiAvailability && this.xaiAvailability.expiresAt > Date.now()) return this.xaiAvailability.models;
+    if (this.xaiDiscovery) return await this.xaiDiscovery;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), XAI_DISCOVERY_TIMEOUT_MS);
+    this.xaiDiscovery = this.fetchImpl(`${XAI_API_BASE_URL}/models`, {
+      headers: { Authorization: `Bearer ${this.xaiApiKey}` }, signal: controller.signal,
+    }).then(async (response) => {
+      if (!response.ok) {
+        // Credential failures are safely cached briefly; transient transport
+        // failures are not cached so a later request can recover.
+        if (response.status === 401 || response.status === 403) {
+          const empty = new Set<string>();
+          this.xaiAvailability = { expiresAt: Date.now() + XAI_DISCOVERY_CACHE_TTL_MS, models: empty };
+          return empty;
+        }
+        throw new Error(`xAI discovery failed: ${response.status}`);
+      }
+      const json = await response.json() as { data?: Array<{ id?: string }> };
+      if (!Array.isArray(json.data)) throw new Error("xAI discovery response malformed");
+      const models = new Set(json.data.map((row) => row?.id).filter((id): id is string => typeof id === "string" && id.length > 0));
+      this.xaiAvailability = { expiresAt: Date.now() + XAI_DISCOVERY_CACHE_TTL_MS, models };
+      return models;
+    }).catch(() => new Set<string>()).finally(() => {
+      clearTimeout(timeout);
+      this.xaiDiscovery = undefined;
+    });
+    return await this.xaiDiscovery;
+  }
+
+  private async isRuntimeEligible(model: GenerationModel): Promise<boolean> {
+    if (model.provider !== "xai") return model.provider_available === true;
+    return (await this.availableXAIModels()).has(model.provider_model);
+  }
+
+  private static structurallyBillable(model: GenerationModel): boolean {
+    // xAI rows are intentionally seeded provider_available=false so direct
+    // table reads remain fail-closed; the runtime Models API is the authority
+    // once XAI_API_KEY is present.
+    return isBillableGenerationModel(model.provider === "xai"
+      ? { ...model, provider_available: true }
+      : model);
+  }
 
   async getEnabledModelById(modelId: string): Promise<GenerationModel | null> {
     const { data, error } = await this.db.from("generation_models").select("*")
@@ -250,7 +310,7 @@ export class SupabaseGenerationModelStore implements GenerationModelStore {
       .maybeSingle();
     if (error || !data) return null;
     const model = mapModelRow(data as Record<string, unknown>);
-    return isBillableGenerationModel(model) ? model : null;
+    return SupabaseGenerationModelStore.structurallyBillable(model) && await this.isRuntimeEligible(model) ? model : null;
   }
 
   async listEnabledModels(): Promise<PublicGenerationModel[]> {
@@ -259,9 +319,12 @@ export class SupabaseGenerationModelStore implements GenerationModelStore {
       .order("sort_order", { ascending: true })
       .order("id", { ascending: true });
     if (error || !data) return [];
-    return (data as Record<string, unknown>[]).map(mapModelRow)
-      .filter(isBillableGenerationModel)
-      .map((model) => {
+    const eligible: GenerationModel[] = [];
+    for (const row of data as Record<string, unknown>[]) {
+      const model = mapModelRow(row);
+      if (SupabaseGenerationModelStore.structurallyBillable(model) && await this.isRuntimeEligible(model)) eligible.push(model);
+    }
+    return eligible.map((model) => {
         // The model picker is also consumed by Generate's budget labels.
         // Publish rates from the same canonical snapshot used by preflight
         // and settlement; never expose the legacy catalog rate columns as
@@ -276,6 +339,14 @@ export class SupabaseGenerationModelStore implements GenerationModelStore {
           minimum_charge_credits: pricing.minimumChargeCredits,
           max_output_tokens: model.max_output_tokens,
           sort_order: model.sort_order,
+          provider: model.provider,
+          provider_model: model.provider_model,
+          reasoning_efforts: model.provider === "xai" ? ["low", "medium", "high"] : undefined,
+          default_reasoning_effort: model.provider === "xai" ? "low" : undefined,
+          supports_outline: model.model_kind === "text_generation",
+          supports_prose: model.model_kind === "text_generation",
+          context_window_tokens: model.context_window_tokens,
+          long_context_threshold_tokens: model.long_context_threshold_tokens,
         };
       });
   }

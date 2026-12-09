@@ -87,6 +87,7 @@ struct RunOutlineKickoffResponse: Codable {
     let created_at: String?
     let updated_at: String?
     let completed_at: String?
+    let model: String?
 }
 
 /// Response from GET /functions/v1/run-outline?run_id=<uuid> (status poll).
@@ -95,6 +96,7 @@ struct RunOutlineStatus: Codable {
     let status: String
     let outline_id: String?
     let start_parent_section_id: String?
+    let model: String?
     let sections_done: Int?
     let sections_total: Int?
     let sections_failed: Int?
