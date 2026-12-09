@@ -72,7 +72,8 @@ Deno.test("XAIProvider deadline covers response-body consumption", async () => {
       start(controller) {
         const onAbort = () => controller.error(new DOMException("deadline", "AbortError"));
         signal.addEventListener("abort", onAbort, { once: true });
-        setTimeout(() => controller.enqueue(new TextEncoder().encode("{}")), 100);
+        const delayedChunk = setTimeout(() => controller.enqueue(new TextEncoder().encode("{}")), 100);
+        signal.addEventListener("abort", () => clearTimeout(delayedChunk), { once: true });
       },
     });
     return new Response(body, { status: 200, headers: { "content-type": "application/json" } });
@@ -88,7 +89,8 @@ Deno.test("XAIProvider deadline covers error-body consumption", async () => {
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
         signal.addEventListener("abort", () => controller.error(new DOMException("deadline", "AbortError")), { once: true });
-        setTimeout(() => controller.enqueue(new TextEncoder().encode("{\"error\":{\"message\":\"late\"}}")), 100);
+        const delayedChunk = setTimeout(() => controller.enqueue(new TextEncoder().encode("{\"error\":{\"message\":\"late\"}}")), 100);
+        signal.addEventListener("abort", () => clearTimeout(delayedChunk), { once: true });
       },
     });
     return new Response(body, { status: 500, headers: { "content-type": "application/json" } });
