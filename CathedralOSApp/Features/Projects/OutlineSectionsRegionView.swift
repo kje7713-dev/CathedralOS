@@ -248,6 +248,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
     }
     private let runOutlineService = RunOutlineService()
     @State private var showingSuggestionSheet = false
+    @State private var showingOutlineModelSheet = false
     @State private var suggestions: [OutlineSuggestion] = []
     @State private var suggestionSourceRecipe: PromptPackExportPayload?
     @State private var suggestionsLoading = false
@@ -566,6 +567,21 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 project: project,
                 modelContext: modelContext,
                 onProjectRefreshed: onProjectRefreshed
+            )
+        }
+        .sheet(isPresented: $showingOutlineModelSheet) {
+            OutlinePlanningModelSheet(
+                rememberedModelID: preferredOutlineModelID,
+                rememberedReasoningEffort: preferredOutlineReasoningEffort,
+                onConfirm: { modelID, reasoningEffort in
+                    preferredOutlineModelID = modelID
+                    if let reasoningEffort {
+                        preferredOutlineReasoningEffort = reasoningEffort
+                    }
+                    showingOutlineModelSheet = false
+                    await loadSuggestions(modelID: modelID, reasoningEffort: reasoningEffort)
+                },
+                onCancel: { showingOutlineModelSheet = false }
             )
         }
     }
@@ -1007,7 +1023,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
     }
 
     private func prepareOutlinePlanning() {
-        Task { await loadSuggestions(modelID: OutlineSectionsModelCatalog.defaultID) }
+        showingOutlineModelSheet = true
     }
 
     private func loadSuggestions(modelID: String, reasoningEffort: String? = nil) async {
@@ -1936,6 +1952,123 @@ struct OutlineSectionRow: View {
     }
 }
 
+
+// MARK: - Fresh outline model selection
+
+struct OutlinePlanningModelSheet: View {
+    let rememberedModelID: String
+    let rememberedReasoningEffort: String
+    let onConfirm: (String, String?) async -> Void
+    let onCancel: () -> Void
+
+    private let generationModelService: any GenerationModelServiceProtocol = BackendGenerationModelService()
+    @State private var generationModels: [GenerationModelOption] = []
+    @State private var selectedModelID: String?
+    @State private var selectedReasoningEffort: String?
+    @State private var loadError: String?
+    @State private var isLoading = true
+    @State private var isStarting = false
+
+    private var availableOptions: [OutlineSectionsModelCatalog.Option] {
+        OutlineSectionsModelCatalog.options(catalogModels: generationModels)
+            .filter(\.isAvailable)
+    }
+
+    private var selectedOption: OutlineSectionsModelCatalog.Option? {
+        availableOptions.first(where: { $0.id == selectedModelID })
+    }
+
+    private var reasoningEfforts: [String] {
+        selectedOption?.catalogModel?.reasoningEfforts
+            ?? (selectedModelID.map { OutlineSectionsModelCatalog.supportsReasoning(for: $0) } == true
+                ? OutlineSectionsModelCatalog.reasoningEfforts
+                : [])
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CathedralTheme.Spacing.base) {
+            Text("Choose outline model")
+                .font(CathedralTheme.Typography.headline(20, weight: .semibold))
+            Text("Luna remains the default. Choose another eligible model for this new outline run.")
+                .font(CathedralTheme.Typography.body(14))
+                .foregroundStyle(CathedralTheme.Colors.secondaryText)
+
+            if isLoading {
+                ProgressView("Loading available models…")
+            } else if let loadError {
+                Text(loadError)
+                    .font(CathedralTheme.Typography.caption())
+                    .foregroundStyle(CathedralTheme.Colors.destructive)
+            } else if availableOptions.isEmpty {
+                Text("No approved outline model is currently available. Try again after the server catalog refreshes.")
+                    .font(CathedralTheme.Typography.caption())
+                    .foregroundStyle(CathedralTheme.Colors.destructive)
+            } else {
+                Picker("Model", selection: $selectedModelID) {
+                    ForEach(availableOptions) { option in
+                        Text("\(option.displayName) · \(option.tier)").tag(Optional(option.id))
+                    }
+                }
+                .pickerStyle(.menu)
+
+                if reasoningEfforts.count > 1 {
+                    Picker("Reasoning", selection: $selectedReasoningEffort) {
+                        ForEach(reasoningEfforts, id: \.self) { effort in
+                            Text(effort.capitalized).tag(Optional(effort))
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+            }
+
+            HStack {
+                Button("Cancel", role: .cancel) { onCancel() }
+                    .buttonStyle(.bordered)
+                Spacer()
+                Button {
+                    guard let selectedModelID else { return }
+                    isStarting = true
+                    Task {
+                        await onConfirm(selectedModelID, selectedReasoningEffort)
+                        isStarting = false
+                    }
+                } label: {
+                    if isStarting { ProgressView() } else { Text("Continue") }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isLoading || isStarting || selectedModelID == nil)
+            }
+        }
+        .padding(CathedralTheme.Spacing.lg)
+        .presentationDetents([.medium])
+        .presentationDragIndicator(.visible)
+        .task { await loadModels() }
+        .onChange(of: selectedModelID) { _, _ in
+            let defaultEffort = selectedOption?.catalogModel?.defaultReasoningEffort
+                ?? (OutlineSectionsModelCatalog.supportsReasoning(for: selectedModelID ?? "") ? rememberedReasoningEffort : nil)
+            selectedReasoningEffort = reasoningEfforts.contains(defaultEffort ?? "") ? defaultEffort : reasoningEfforts.first
+        }
+    }
+
+    @MainActor
+    private func loadModels() async {
+        do {
+            generationModels = try await generationModelService.fetchEnabledModels()
+            let preferred = availableOptions.contains(where: { $0.id == rememberedModelID })
+                ? rememberedModelID
+                : OutlineSectionsModelCatalog.defaultID
+            selectedModelID = availableOptions.contains(where: { $0.id == preferred })
+                ? preferred
+                : availableOptions.first?.id
+            let defaultEffort = selectedOption?.catalogModel?.defaultReasoningEffort
+                ?? (OutlineSectionsModelCatalog.supportsReasoning(for: selectedModelID ?? "") ? rememberedReasoningEffort : nil)
+            selectedReasoningEffort = reasoningEfforts.contains(defaultEffort ?? "") ? defaultEffort : reasoningEfforts.first
+        } catch {
+            loadError = error.localizedDescription
+        }
+        isLoading = false
+    }
+}
 
 // MARK: - Day 4 UI: kickoff confirmation sheet + progress banner
 

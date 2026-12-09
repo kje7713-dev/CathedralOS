@@ -2188,8 +2188,11 @@ export function recoverablePlanningModelID(
 export function canonicalizeNewPlanningRequest(
   body: OutlineFromRecipeRequest,
 ): OutlineFromRecipeRequest {
-  // Suggest Sections is intentionally Luna Fast. Ignore stale client model
-  // preferences so an older app cannot route planner work to GPT-5.4 mini.
+  // Preserve an explicitly selected model. Older clients may omit modelID;
+  // keep the historical Luna default only for those requests.
+  if (typeof body.modelID === "string" && body.modelID.trim()) {
+    return { ...body, modelID: body.modelID.trim() };
+  }
   return { ...body, modelID: LEGACY_PLANNING_MODEL_ID };
 }
 

@@ -32,6 +32,31 @@ final class MockCheckingAuthService: AuthService {
     func signOut() async throws {}
 }
 
+final class OutlinePlanningModelPickerTests: XCTestCase {
+    func testOutlineCatalogExposesEligibleGrokModelsAndKeepsLunaDefault() {
+        let grok43 = GenerationModelOption(
+            id: "grok-4.3",
+            displayName: "Grok 4.3",
+            description: "xAI",
+            inputCreditRate: 1,
+            outputCreditRate: 1,
+            minimumChargeCredits: 0.25,
+            maxOutputTokens: nil,
+            sortOrder: 65,
+            provider: "xai",
+            providerModel: "grok-4.3",
+            reasoningEfforts: ["low", "medium", "high"],
+            defaultReasoningEffort: "low",
+            supportsOutline: true,
+            supportsProse: true
+        )
+
+        let options = OutlineSectionsModelCatalog.options(catalogModels: [grok43])
+        XCTAssertEqual(OutlineSectionsModelCatalog.defaultID, "gpt-6-luna")
+        XCTAssertNotNil(options.first(where: { $0.id == "grok-4.3" })?.catalogModel)
+    }
+}
+
 // MARK: - Helpers
 
 private func makeProject(
