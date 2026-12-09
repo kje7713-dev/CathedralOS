@@ -44,7 +44,7 @@ enum OutlineSectionsModelCatalog {
     static func options(catalogModels: [GenerationModelOption]) -> [Option] {
         definitions.map { definition in
             let serverModel = catalogModels.first(where: { $0.id == definition.id })
-            Option(
+            return Option(
                 id: definition.id,
                 tier: definition.tier,
                 displayName: definition.name,
