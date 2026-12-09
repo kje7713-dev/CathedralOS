@@ -149,7 +149,8 @@ export async function handler(
   // generate-story Edge Function is confirmed present and reachable.
   // -------------------------------------------------------------------------
 
-  const generationFunctionConfigured = openaiKeyPresent && supabaseURLPresent &&
+  const generationProviderConfigured = openaiKeyPresent || xaiKeyPresent;
+  const generationFunctionConfigured = generationProviderConfigured && supabaseURLPresent &&
     serviceRoleKeyPresent && dbReachable;
 
   const healthPayload = {

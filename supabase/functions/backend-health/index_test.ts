@@ -39,6 +39,7 @@ function setAllEnvVars() {
 /** Clears the three env vars controlled by the health check tests. */
 function clearEnvVars() {
   Deno.env.delete("OPENAI_API_KEY");
+  Deno.env.delete("XAI_API_KEY");
   Deno.env.delete("SUPABASE_URL");
   Deno.env.delete("SUPABASE_SERVICE_ROLE_KEY");
   Deno.env.delete("OPENAI_MODEL_DEFAULT");
@@ -151,6 +152,26 @@ Deno.test("handler: missing OPENAI_API_KEY returns degraded", async () => {
     false,
   );
   assertEquals(body.generationFunctionConfigured, false);
+  clearEnvVars();
+});
+
+Deno.test("handler: xAI-only generation configuration returns ok", async () => {
+  setAllEnvVars();
+  Deno.env.delete("OPENAI_API_KEY");
+  Deno.env.set("XAI_API_KEY", "fake-xai-key");
+
+  const res = await handler(makeGetRequest(), makePingFetch({ ok: true }));
+  const body = await res.json() as Record<string, unknown>;
+  assertEquals(body.status, "ok");
+  assertEquals(
+    (body.checks as Record<string, unknown>).openaiKeyConfigured,
+    false,
+  );
+  assertEquals(
+    (body.checks as Record<string, unknown>).xaiKeyConfigured,
+    true,
+  );
+  assertEquals(body.generationFunctionConfigured, true);
   clearEnvVars();
 });
 
