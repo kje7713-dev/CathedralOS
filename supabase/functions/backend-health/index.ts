@@ -71,6 +71,7 @@ export async function handler(
   // -------------------------------------------------------------------------
 
   const openaiKeyPresent = Boolean(Deno.env.get("OPENAI_API_KEY"));
+  const xaiKeyPresent = Boolean(Deno.env.get("XAI_API_KEY"));
   const supabaseURLPresent = Boolean(Deno.env.get("SUPABASE_URL"));
   const serviceRoleKeyPresent = Boolean(
     Deno.env.get("SUPABASE_SERVICE_ROLE_KEY"),
@@ -156,6 +157,7 @@ export async function handler(
     timestamp: new Date().toISOString(),
     checks: {
       openaiKeyConfigured: openaiKeyPresent,
+      xaiKeyConfigured: xaiKeyPresent,
       openaiModel,
       supabaseURLConfigured: supabaseURLPresent,
       serviceRoleKeyConfigured: serviceRoleKeyPresent,

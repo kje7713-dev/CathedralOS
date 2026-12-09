@@ -25,6 +25,7 @@ import {
   computeProviderCogsCents,
   estimateTokensFromMessages,
   inputTokenLimitDetails,
+  XAI_MAX_BILLABLE_INPUT_TOKENS,
   type GenerationModel,
   type GenerationUsage,
   snapshotPricing,
@@ -57,6 +58,8 @@ export interface BillableProviderResult {
   cacheWriteInputTokens: number | null;
   finishReason: string | undefined;
   toolCostUsd: number;
+  reasoningTokens?: number | null;
+  providerCostUsd?: number | null;
 }
 
 export type ProviderAttemptMetadataRecorder = (
@@ -283,6 +286,8 @@ function providerAttemptResponseMetadata(
       cacheWriteInputTokens: providerResult.cacheWriteInputTokens,
       finishReason: providerResult.finishReason ?? null,
       toolCostUsd: providerResult.toolCostUsd,
+      ...(providerResult.reasoningTokens != null ? { reasoningTokens: providerResult.reasoningTokens } : {}),
+      ...(providerResult.providerCostUsd != null ? { providerCostUsd: providerResult.providerCostUsd } : {}),
     };
   } else {
     (metadata as Record<string, unknown>).providerResponse = {
@@ -293,6 +298,8 @@ function providerAttemptResponseMetadata(
       cacheWriteInputTokens: providerResult.cacheWriteInputTokens,
       finishReason: providerResult.finishReason ?? null,
       toolCostUsd: providerResult.toolCostUsd,
+      ...(providerResult.reasoningTokens != null ? { reasoningTokens: providerResult.reasoningTokens } : {}),
+      ...(providerResult.providerCostUsd != null ? { providerCostUsd: providerResult.providerCostUsd } : {}),
     };
   }
   return metadata;
@@ -425,7 +432,11 @@ export async function runBillableLLM<T>(
       Math.max(0, preflightUsage.cachedInputTokens) +
       Math.max(0, preflightUsage.cacheWriteInputTokens)
     : estimateTokensFromMessages(req.messages);
-  const inputLimit = inputTokenLimitDetails(estimatedInputTokens);
+  const inputLimit = req.model.provider === "xai"
+    ? (estimatedInputTokens > XAI_MAX_BILLABLE_INPUT_TOKENS
+      ? { estimatedInputTokens: Math.ceil(estimatedInputTokens), limit: XAI_MAX_BILLABLE_INPUT_TOKENS }
+      : null)
+    : inputTokenLimitDetails(estimatedInputTokens);
   if (inputLimit) {
     throw new BillableLLMError(
       "input_token_limit_exceeded",
@@ -558,6 +569,8 @@ export async function runBillableLLM<T>(
     cacheWriteInputTokens: llmResponse.cacheWriteInputTokens ?? null,
     finishReason: llmResponse.finishReason,
     toolCostUsd: llmResponse.toolCostUsd ?? 0,
+    reasoningTokens: llmResponse.reasoningTokens ?? null,
+    providerCostUsd: llmResponse.providerCostUsd ?? null,
   };
   const totalProviderInput = Math.max(0, providerResult.inputTokens ?? 0);
   const providerCached = Math.max(0, providerResult.cachedInputTokens ?? 0);

@@ -9,6 +9,12 @@ struct GenerationModelOption: Codable, Equatable, Identifiable {
     let minimumChargeCredits: Double
     let maxOutputTokens: Int?
     let sortOrder: Int
+    let provider: String?
+    let providerModel: String?
+    let reasoningEfforts: [String]?
+    let defaultReasoningEffort: String?
+    let supportsOutline: Bool?
+    let supportsProse: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -19,6 +25,12 @@ struct GenerationModelOption: Codable, Equatable, Identifiable {
         case minimumChargeCredits = "minimum_charge_credits"
         case maxOutputTokens = "max_output_tokens"
         case sortOrder = "sort_order"
+        case provider
+        case providerModel = "provider_model"
+        case reasoningEfforts = "reasoning_efforts"
+        case defaultReasoningEffort = "default_reasoning_effort"
+        case supportsOutline = "supports_outline"
+        case supportsProse = "supports_prose"
     }
 
     var relativeCostLabel: String {

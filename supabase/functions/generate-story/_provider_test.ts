@@ -15,12 +15,42 @@ import {
 } from "https://deno.land/std@0.208.0/assert/mod.ts";
 import {
   OpenAIProvider,
+  XAIProvider,
   PROVIDER_TIMEOUT_MS,
   isCompleteProviderResponse,
   extractResponsesFinishReason,
   reasoningEffortForModel,
   supportsCustomTemperature,
 } from "./_provider.ts";
+
+Deno.test("XAIProvider serializes Responses requests without OpenAI-only fields", async () => {
+  let request: Request | undefined;
+  const provider = new XAIProvider("xai-test-key", "grok-4.3", 1000, async (input, init) => {
+    request = new Request(input, init);
+    return new Response(JSON.stringify({
+      status: "completed", model: "grok-4.3", output_text: "{\"ok\":true}",
+      usage: { input_tokens: 12, output_tokens: 8, total_tokens: 20, input_tokens_details: { cached_tokens: 2 }, output_tokens_details: { reasoning_tokens: 3 } },
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  });
+  const result = await provider.complete(
+    [{ role: "system", content: "system" }, { role: "user", content: "user" }],
+    800,
+    "grok-4.3",
+    { reasoningEffort: "low", responseFormat: { type: "json_schema", json_schema: { name: "result", strict: true, schema: { type: "object" } } }, serviceTier: "fast", cacheMode: "explicit", temperature: 0.7 },
+  );
+  const body = JSON.parse(await request!.text());
+  assertEquals(request!.url, "https://api.x.ai/v1/responses");
+  assertEquals(request!.headers.get("authorization"), "Bearer xai-test-key");
+  assertEquals(body.store, false);
+  assertEquals(body.search_parameters, { mode: "off" });
+  assertEquals(body.max_output_tokens, 800);
+  assertEquals(body.reasoning, { effort: "low" });
+  assertEquals(body.text.format.type, "json_schema");
+  assertEquals(body.service_tier, undefined);
+  assertEquals(body.prompt_cache_options, undefined);
+  assertEquals(result.reasoningTokens, 3);
+  assertEquals(result.cachedInputTokens, 2);
+});
 
 Deno.test("isCompleteProviderResponse: token-limited and interrupted responses are not complete artifacts", () => {
   assertEquals(isCompleteProviderResponse(undefined), false);

@@ -17,7 +17,7 @@ import {
   getProviderBillingUnavailableUpstream,
   isCompleteProviderResponse,
   isProviderBillingUnavailable,
-  OpenAIProvider,
+  buildProviderForModel,
   ProviderError,
   supportsCustomTemperature,
 } from "../generate-story/_provider.ts";
@@ -86,6 +86,7 @@ import {
 //
 // Secrets required (set via `supabase secrets set`):
 //   OPENAI_API_KEY            — OpenAI secret key
+//   XAI_API_KEY               — optional xAI key for eligible Grok models
 //   OPENAI_MODEL_DEFAULT      — legacy override; Suggest Sections defaults to GPT-5.4 Mini
 //   SUPABASE_URL              — Supabase project URL (auto-injected)
 //   SUPABASE_ANON_KEY         — Supabase anon key (auto-injected)
@@ -109,7 +110,7 @@ import {
 //   400 invalid_request — malformed body
 //   401 not_authenticated — missing or invalid JWT
 //   429 rate_limited — Retry-After header set
-//   500 not_configured — server-side OPENAI_API_KEY missing
+//   500 not_configured — no configured generation provider
 //   502 provider_error / invalid_response — LLM call failed or returned bad JSON
 // =============================================================================
 
@@ -1088,7 +1089,7 @@ export interface IntegratedStageExecutionConfig {
 
 /** One effective stage policy shared by estimation and live dispatch. */
 export function integratedStageExecutionConfig(model: GenerationModel): IntegratedStageExecutionConfig {
-  const serviceTier = model.provider_model === "gpt-6-luna" ? "fast" as const : undefined;
+  const serviceTier = model.provider !== "xai" && model.provider_model === "gpt-6-luna" ? "fast" as const : undefined;
   return {
     model,
     serviceTier,
@@ -2332,8 +2333,8 @@ export function validateRequest(req: unknown): string | null {
   if (
     r.reasoningEffort !== undefined &&
     (typeof r.modelID !== "string" ||
-      !["gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra"].includes(r.modelID.trim().toLowerCase()))
-  ) return "reasoningEffort is only supported for GPT-6 Luna, GPT-6.1 Sol, or GPT-6 Astra";
+      !["gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra", "grok-4.3", "grok-4.7"].includes(r.modelID.trim().toLowerCase()))
+  ) return "reasoningEffort is not supported for the selected model";
   if (r.idempotencyKey !== undefined && (typeof r.idempotencyKey !== "string" || r.idempotencyKey.trim() === "" || r.idempotencyKey.length > 512)) return "idempotencyKey must be a non-empty string of at most 512 characters";
   if (r.storyMaterialEnrichment) {
     try {
@@ -6524,10 +6525,11 @@ export async function runSuggestionJob(
     const providerCache = new Map<string, any>();
     const providerForModel = (stageModel: GenerationModel) => {
       if (dependencies.provider) return dependencies.provider;
-      const cached = providerCache.get(stageModel.provider_model);
+      const cacheKey = `${stageModel.provider}:${stageModel.provider_model}`;
+      const cached = providerCache.get(cacheKey);
       if (cached) return cached;
-      const created = new OpenAIProvider(openaiKey, stageModel.provider_model, OUTLINE_PROVIDER_TIMEOUT_MS);
-      providerCache.set(stageModel.provider_model, created);
+      const created = buildProviderForModel(stageModel, { openaiKey: Deno.env.get("OPENAI_API_KEY") ?? undefined, xaiKey: Deno.env.get("XAI_API_KEY") ?? undefined, timeoutMs: OUTLINE_PROVIDER_TIMEOUT_MS });
+      providerCache.set(cacheKey, created);
       return created;
     };
     const billableLLM = dependencies.billableLLM ?? runBillableLLM;
@@ -6640,7 +6642,9 @@ export async function runSuggestionJob(
         providerOptions: {
           responseFormat,
           ...(supportsCustomTemperature(stageModel) ? { temperature: 0.7 } : {}),
-          reasoningEffort: isIntegratedExtraction ? INTEGRATED_EXTRACTION_REASONING_EFFORT : body.reasoningEffort,
+          reasoningEffort: isIntegratedExtraction
+            ? INTEGRATED_EXTRACTION_REASONING_EFFORT
+            : (stageModel.provider === "xai" ? body.reasoningEffort ?? "low" : body.reasoningEffort),
           serviceTier: stageServiceTier,
           cacheMode: stageModel.cacheMode,
           promptCacheKey: stageModel.cacheMode === "none" ? undefined : promptCacheKey,
@@ -8317,8 +8321,8 @@ export async function recoverWatchdogRun(
     }
   }
   if (run.status !== "pending") return corsResponse(JSON.stringify(suggestionRunResponse(run)), { status: 200 });
-  const openaiKey = dependencies.openaiKey ?? Deno.env.get("OPENAI_API_KEY");
-  if (!openaiKey) return errorResponse("not_configured", "OPENAI_API_KEY missing", 500);
+  const openaiKey = dependencies.openaiKey ?? Deno.env.get("OPENAI_API_KEY") ?? Deno.env.get("XAI_API_KEY") ?? "";
+  if (!openaiKey) return errorResponse("not_configured", "No generation provider is configured", 500);
   const recoveredBody = await recoverPersistedPlanningBody(db, run);
   const secret = readSupabaseSecretKey(Deno.env.get("SUPABASE_SECRET_KEYS")) || Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
   const authHeader = dependencies.authHeader ?? `Bearer ${secret}`;
@@ -8413,7 +8417,7 @@ Deno.serve(async (req: Request) => {
       }
     }
     if (recoveredRun.status === "pending") {
-      const recoveryKey = Deno.env.get("OPENAI_API_KEY");
+      const recoveryKey = Deno.env.get("OPENAI_API_KEY") ?? Deno.env.get("XAI_API_KEY");
       // @ts-ignore - EdgeRuntime is globally available in Supabase Edge Runtime
       EdgeRuntime.waitUntil(recoverPendingSuggestionRun(
         recoveredRun,
@@ -8522,10 +8526,8 @@ Deno.serve(async (req: Request) => {
     }
   }
 
-  const openaiKey = Deno.env.get("OPENAI_API_KEY");
-  if (!openaiKey) {
-    return errorResponse("not_configured", "OPENAI_API_KEY missing", 500);
-  }
+  const openaiKey = Deno.env.get("OPENAI_API_KEY") ?? Deno.env.get("XAI_API_KEY") ?? "";
+  if (!openaiKey) return errorResponse("not_configured", "No generation provider is configured", 500);
   // PR 7: calculate both identities BEFORE checkRateLimit so reconnects
   // can short-circuit without consuming a rate-limit slot or logging.
   // Existing historical rows may use the pre-model fingerprint; new rows
