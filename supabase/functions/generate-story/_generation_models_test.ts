@@ -39,3 +39,26 @@ Deno.test("xAI catalog remains unavailable without a key", async () => {
   const store = new SupabaseGenerationModelStore(dbFor(grokRow), fetchImpl, undefined);
   assertEquals(await store.getEnabledModelById("grok-4.3"), null);
 });
+
+Deno.test("xAI discovery is shared, bounded by cache, and recovers after malformed data", async () => {
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls++;
+    if (calls === 1) return new Response(JSON.stringify({ nope: true }), { status: 200 });
+    return new Response(JSON.stringify({ data: [{ id: "grok-4.3" }] }), { status: 200 });
+  };
+  const store = new SupabaseGenerationModelStore(dbFor(grokRow), fetchImpl, "test-key");
+  assertEquals(await store.getEnabledModelById("grok-4.3"), null);
+  assertEquals((await store.getEnabledModelById("grok-4.3"))?.id, "grok-4.3");
+  assertEquals(calls, 2);
+});
+
+Deno.test("xAI discovery does not issue a request for a missing key", async () => {
+  let calls = 0;
+  const store = new SupabaseGenerationModelStore(dbFor(grokRow), async () => {
+    calls++;
+    return new Response(JSON.stringify({ data: [{ id: "grok-4.3" }] }), { status: 200 });
+  }, undefined);
+  await store.listEnabledModels();
+  assertEquals(calls, 0);
+});

@@ -430,6 +430,8 @@ export interface LLMResponse {
   reasoningTokens?: number;
   /** Provider-reported cost, when available for reconciliation. */
   providerCostUsd?: number;
+  /** Original provider cost unit, retained for internal reconciliation. */
+  providerCostTicks?: number;
 }
 
 /**
@@ -980,6 +982,17 @@ export class XAIProvider implements LLMProvider {
     private readonly fetchImpl: typeof fetch = fetch,
   ) {}
 
+  /** xAI documents cost_in_usd_ticks as 10,000,000,000 ticks per USD. */
+  static readonly COST_TICKS_PER_USD = 10_000_000_000;
+
+  static normalizeCostInUsdTicks(value: unknown): { usd?: number; ticks?: number } {
+    if (value === undefined || value === null) return {};
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+      throw new ProviderError("xAI returned an invalid cost_in_usd_ticks value", "unknown");
+    }
+    return { usd: value / XAIProvider.COST_TICKS_PER_USD, ticks: value };
+  }
+
   static buildRequestBody(
     messages: LLMMessage[],
     maxTokens: number,
@@ -1018,47 +1031,37 @@ export class XAIProvider implements LLMProvider {
     const model = providerModel ?? this.model;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-    let response: Response;
     try {
-      response = await this.fetchImpl("https://api.x.ai/v1/responses", {
+      const response = await this.fetchImpl("https://api.x.ai/v1/responses", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.apiKey}` },
         body: JSON.stringify(XAIProvider.buildRequestBody(messages, maxTokens, model, options)),
         signal: controller.signal,
       });
-    } catch (error) {
-      if (error instanceof Error && error.name === "AbortError") {
-        throw new ProviderError(`xAI request timed out after ${this.timeoutMs}ms`, "provider_timeout");
+      if (!response.ok) {
+        const raw = await response.text();
+        let code: string | undefined;
+        let message = raw || "Unknown xAI error";
+        try {
+          const parsed = JSON.parse(raw) as { error?: { code?: string; type?: string; message?: string } };
+          code = parsed.error?.code ?? parsed.error?.type;
+          message = parsed.error?.message ?? message;
+        } catch { /* retain text */ }
+        const upstream = { code, message, status: response.status, requestID: response.headers.get("x-request-id") ?? undefined, endpoint: "responses" };
+        const errorCode: ProviderErrorCode = response.status === 401 || response.status === 403
+          ? "provider_authentication_failed"
+          : response.status === 402 ? "provider_billing_unavailable"
+          : response.status === 404 ? "model_unavailable"
+          : response.status === 408 || response.status === 429 ? "provider_rate_limited"
+          : response.status >= 500 ? "provider_overloaded" : "invalid_request";
+        if (errorCode === "provider_billing_unavailable") throw new ProviderBillingUnavailableError(upstream, `xAI error: ${message}`);
+        throw new ProviderError(`xAI error (status=${response.status}, code=${code ?? "unknown"}, message=${message})`, errorCode, errorCode === "provider_overloaded" || errorCode === "provider_rate_limited", upstream);
       }
-      throw new ProviderError(`xAI network error: ${error instanceof Error ? error.message : String(error)}`, "unknown", true);
-    } finally {
-      clearTimeout(timer);
-    }
-    if (!response.ok) {
-      const raw = await response.text();
-      let code: string | undefined;
-      let message = raw || "Unknown xAI error";
-      try {
-        const parsed = JSON.parse(raw) as { error?: { code?: string; type?: string; message?: string } };
-        code = parsed.error?.code ?? parsed.error?.type;
-        message = parsed.error?.message ?? message;
-      } catch { /* retain text */ }
-      const upstream = { code, message, status: response.status, requestID: response.headers.get("x-request-id") ?? undefined, endpoint: "responses" };
-      const errorCode: ProviderErrorCode = response.status === 401 || response.status === 403
-        ? "provider_authentication_failed"
-        : response.status === 402 ? "provider_billing_unavailable"
-        : response.status === 404 ? "model_unavailable"
-        : response.status === 408 || response.status === 429 ? "provider_rate_limited"
-        : response.status >= 500 ? "provider_overloaded" : "invalid_request";
-      if (errorCode === "provider_billing_unavailable") throw new ProviderBillingUnavailableError(upstream, `xAI error: ${message}`);
-      throw new ProviderError(`xAI error (status=${response.status}, code=${code ?? "unknown"}, message=${message})`, errorCode, errorCode === "provider_overloaded" || errorCode === "provider_rate_limited", upstream);
-    }
-    try {
       const json = await response.json() as Record<string, unknown>;
       const usage = json.usage as Record<string, unknown> | undefined;
       const outputDetails = usage?.output_tokens_details as Record<string, unknown> | undefined;
       const inputDetails = usage?.input_tokens_details as Record<string, unknown> | undefined;
-      const cost = typeof usage?.cost_in_usd_ticks === "number" ? usage.cost_in_usd_ticks / 10_000_000 : undefined;
+      const cost = XAIProvider.normalizeCostInUsdTicks(usage?.cost_in_usd_ticks);
       return {
         content: extractResponseText(json),
         modelName: typeof json.model === "string" ? json.model : model,
@@ -1068,11 +1071,18 @@ export class XAIProvider implements LLMProvider {
         outputTokens: typeof usage?.output_tokens === "number" ? usage.output_tokens : undefined,
         reasoningTokens: typeof outputDetails?.reasoning_tokens === "number" ? outputDetails.reasoning_tokens : undefined,
         totalTokens: typeof usage?.total_tokens === "number" ? usage.total_tokens : undefined,
-        providerCostUsd: cost,
+        providerCostUsd: cost.usd,
+        providerCostTicks: cost.ticks,
         toolCostUsd: 0,
       };
     } catch (error) {
+      if (error instanceof ProviderError) throw error;
+      if (error instanceof Error && error.name === "AbortError") {
+        throw new ProviderError(`xAI request timed out after ${this.timeoutMs}ms`, "provider_timeout");
+      }
       throw new ProviderError(`xAI response error: ${error instanceof Error ? error.message : String(error)}`, "unknown", true);
+    } finally {
+      clearTimeout(timer);
     }
   }
 }

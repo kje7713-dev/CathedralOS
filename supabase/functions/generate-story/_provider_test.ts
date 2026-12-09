@@ -23,6 +23,19 @@ import {
   supportsCustomTemperature,
 } from "./_provider.ts";
 
+Deno.test("xAI cost ticks normalize documented nano-dollar units without conflation", () => {
+  assertEquals(XAIProvider.normalizeCostInUsdTicks(100_000_000).usd, 0.01);
+  assertEquals(XAIProvider.normalizeCostInUsdTicks(1_000_000_000).usd, 0.1);
+  assertEquals(XAIProvider.normalizeCostInUsdTicks(10_000_000_000).usd, 1);
+  assertEquals(XAIProvider.normalizeCostInUsdTicks(0), { usd: 0, ticks: 0 });
+  assertEquals(XAIProvider.normalizeCostInUsdTicks(undefined), {});
+  for (const value of [-1, Number.NaN, Number.POSITIVE_INFINITY, 1.5]) {
+    let failed = false;
+    try { XAIProvider.normalizeCostInUsdTicks(value); } catch { failed = true; }
+    assertEquals(failed, true);
+  }
+});
+
 Deno.test("XAIProvider serializes Responses requests without OpenAI-only fields", async () => {
   let request: Request | undefined;
   const provider = new XAIProvider("xai-test-key", "grok-4.3", 1000, async (input, init) => {
@@ -50,6 +63,39 @@ Deno.test("XAIProvider serializes Responses requests without OpenAI-only fields"
   assertEquals(body.prompt_cache_options, undefined);
   assertEquals(result.reasoningTokens, 3);
   assertEquals(result.cachedInputTokens, 2);
+});
+
+Deno.test("XAIProvider deadline covers response-body consumption", async () => {
+  const provider = new XAIProvider("key", "grok-4.3", 10, async (_input, init) => {
+    const signal = init?.signal as AbortSignal;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const onAbort = () => controller.error(new DOMException("deadline", "AbortError"));
+        signal.addEventListener("abort", onAbort, { once: true });
+        setTimeout(() => controller.enqueue(new TextEncoder().encode("{}")), 100);
+      },
+    });
+    return new Response(body, { status: 200, headers: { "content-type": "application/json" } });
+  });
+  let error: unknown;
+  try { await provider.complete([{ role: "user", content: "slow body" }], 10); } catch (caught) { error = caught; }
+  assertEquals((error as { errorCode?: string })?.errorCode, "provider_timeout");
+});
+
+Deno.test("XAIProvider deadline covers error-body consumption", async () => {
+  const provider = new XAIProvider("key", "grok-4.3", 10, async (_input, init) => {
+    const signal = init?.signal as AbortSignal;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        signal.addEventListener("abort", () => controller.error(new DOMException("deadline", "AbortError")), { once: true });
+        setTimeout(() => controller.enqueue(new TextEncoder().encode("{\"error\":{\"message\":\"late\"}}")), 100);
+      },
+    });
+    return new Response(body, { status: 500, headers: { "content-type": "application/json" } });
+  });
+  let error: unknown;
+  try { await provider.complete([{ role: "user", content: "slow error" }], 10); } catch (caught) { error = caught; }
+  assertEquals((error as { errorCode?: string })?.errorCode, "provider_timeout");
 });
 
 Deno.test("isCompleteProviderResponse: token-limited and interrupted responses are not complete artifacts", () => {

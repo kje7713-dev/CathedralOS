@@ -2245,7 +2245,10 @@ struct ProjectDetailView: View {
                     ?? models.first?.id
                     ?? "gpt-5.6-luna"
             } else if !models.contains(where: { $0.id == selectedModelId }) {
-                selectedModelId = models.first?.id ?? "gpt-5.6-luna"
+                // Preserve a persisted model identity when the provider is
+                // temporarily unavailable; never silently reinterpret an
+                // existing preference as another provider/model.
+                generationModelError = "Saved model \(selectedModelId) is currently unavailable. Choose another model to continue."
             }
         } catch {
             generationModels = []

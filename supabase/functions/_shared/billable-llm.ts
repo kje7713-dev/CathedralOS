@@ -60,6 +60,7 @@ export interface BillableProviderResult {
   toolCostUsd: number;
   reasoningTokens?: number | null;
   providerCostUsd?: number | null;
+  providerCostTicks?: number | null;
 }
 
 export type ProviderAttemptMetadataRecorder = (
@@ -234,6 +235,9 @@ function providerAttemptRequestMetadata(
   return {
     ...(req.providerAttemptMetadata ?? {}),
     request: {
+      provider: req.model.provider,
+      catalogModelId: req.model.id,
+      providerModel: req.model.provider_model,
       messageCount: req.messages.length,
       messageBytes: new TextEncoder().encode(JSON.stringify(req.messages)).byteLength,
       maxOutputTokens: req.maxOutputTokens,
@@ -288,6 +292,7 @@ function providerAttemptResponseMetadata(
       toolCostUsd: providerResult.toolCostUsd,
       ...(providerResult.reasoningTokens != null ? { reasoningTokens: providerResult.reasoningTokens } : {}),
       ...(providerResult.providerCostUsd != null ? { providerCostUsd: providerResult.providerCostUsd } : {}),
+      ...(providerResult.providerCostTicks != null ? { providerCostTicks: providerResult.providerCostTicks } : {}),
     };
   } else {
     (metadata as Record<string, unknown>).providerResponse = {
@@ -300,6 +305,7 @@ function providerAttemptResponseMetadata(
       toolCostUsd: providerResult.toolCostUsd,
       ...(providerResult.reasoningTokens != null ? { reasoningTokens: providerResult.reasoningTokens } : {}),
       ...(providerResult.providerCostUsd != null ? { providerCostUsd: providerResult.providerCostUsd } : {}),
+      ...(providerResult.providerCostTicks != null ? { providerCostTicks: providerResult.providerCostTicks } : {}),
     };
   }
   return metadata;
@@ -571,12 +577,23 @@ export async function runBillableLLM<T>(
     toolCostUsd: llmResponse.toolCostUsd ?? 0,
     reasoningTokens: llmResponse.reasoningTokens ?? null,
     providerCostUsd: llmResponse.providerCostUsd ?? null,
+    providerCostTicks: llmResponse.providerCostTicks ?? null,
   };
   const totalProviderInput = Math.max(0, providerResult.inputTokens ?? 0);
   const providerCached = Math.max(0, providerResult.cachedInputTokens ?? 0);
   const providerCacheWrite = Math.max(0, providerResult.cacheWriteInputTokens ?? 0);
+  // xAI's Responses usage.output_tokens is documented as completion plus
+  // reasoning tokens. Charge that aggregate exactly once; reasoningTokens is
+  // diagnostic metadata only and is never added a second time.
   const providerCogsSnapshot = computeProviderCogsCents({ uncachedInputTokens: Math.max(0, totalProviderInput - providerCached - providerCacheWrite), cachedInputTokens: providerCached, cacheWriteInputTokens: providerCacheWrite, outputTokens: Math.max(0, providerResult.outputTokens ?? 0), toolCostUsd: providerResult.toolCostUsd }, pricing);
-  await updateProviderAttempt(deps.adminClient, attemptID, { status: "provider_succeeded", provider_completed_at: new Date().toISOString(), model_name: providerResult.modelName, input_tokens: providerResult.inputTokens, output_tokens: providerResult.outputTokens, cached_input_tokens: providerResult.cachedInputTokens, cache_write_input_tokens: providerResult.cacheWriteInputTokens, provider_cogs_cents: providerCogsSnapshot.providerCogsCents, metadata: providerAttemptResponseMetadata(req, providerResult) });
+  const calculatedCogsUsd = providerCogsSnapshot.providerCogsCents / 100;
+  const reportedCostDiscrepancyUsd = providerResult.providerCostUsd == null
+    ? null
+    : providerResult.providerCostUsd - calculatedCogsUsd;
+  if (reportedCostDiscrepancyUsd != null && Math.abs(reportedCostDiscrepancyUsd) > 0.01) {
+    console.error(`[billable-llm] provider cost discrepancy model=${providerResult.modelName} reported=${providerResult.providerCostUsd} calculated=${calculatedCogsUsd}`);
+  }
+  await updateProviderAttempt(deps.adminClient, attemptID, { status: "provider_succeeded", provider_completed_at: new Date().toISOString(), model_name: providerResult.modelName, input_tokens: providerResult.inputTokens, output_tokens: providerResult.outputTokens, cached_input_tokens: providerResult.cachedInputTokens, cache_write_input_tokens: providerResult.cacheWriteInputTokens, provider_cogs_cents: providerCogsSnapshot.providerCogsCents, metadata: { ...providerAttemptResponseMetadata(req, providerResult), providerCostReconciliation: { reportedCostUsd: providerResult.providerCostUsd ?? null, calculatedCogsUsd, discrepancyUsd: reportedCostDiscrepancyUsd } } });
   const preCallbackUsage: GenerationUsage = {
     uncachedInputTokens: Math.max(0, totalProviderInput - providerCached - providerCacheWrite),
     cachedInputTokens: providerCached,
