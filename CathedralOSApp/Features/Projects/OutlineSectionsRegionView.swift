@@ -586,7 +586,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                     rememberedModelID: preferredOutlineModelID,
                     rememberedReasoningEffort: preferredOutlineReasoningEffort,
                     onConfirm: { modelID, reasoningEffort in
-                        DiagnosticLog.write("outline-picker-confirm modelID=\(modelID) reasoningEffort=\(reasoningEffort ?? \"nil\")")
+                        DiagnosticLog.write("outline-picker-confirm modelID=\(modelID) reasoningEffort=\(reasoningEffort ?? "nil")")
                         preferredOutlineModelID = modelID
                         if let reasoningEffort {
                             preferredOutlineReasoningEffort = reasoningEffort
@@ -1088,7 +1088,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 reasoningEffort: reasoningEffort,
                 planningPath: OutlineSuggestionService.productionPlanningPath
             )
-            DiagnosticLog.write("outline-request-encoded modelID=\(request.modelID ?? \"nil\") reasoningEffort=\(request.reasoningEffort ?? \"nil\")")
+            DiagnosticLog.write("outline-request-encoded modelID=\(request.modelID ?? "nil") reasoningEffort=\(request.reasoningEffort ?? "nil")")
             suggestionsError = nil
             suggestionsNotice = nil
             suggestionsLoading = true
