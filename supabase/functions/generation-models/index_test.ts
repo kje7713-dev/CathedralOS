@@ -78,6 +78,8 @@ Deno.test("generation-models: reports partial xAI discovery without hiding OpenA
   assertEquals(body.status, "partial");
   assertEquals(body.models[0].id, "gpt-4o-mini");
   assertEquals(body.providerAvailability.xai.correlationID, "corr-test");
+  assertEquals(body.providerAvailability.xai.failureCategory, "authentication_failed");
+  assertEquals(body.providerAvailability.xai.httpStatus, 401);
 });
 
 Deno.test("generation-models: diagnostics expose sanitized eligibility and deployment metadata", async () => {
