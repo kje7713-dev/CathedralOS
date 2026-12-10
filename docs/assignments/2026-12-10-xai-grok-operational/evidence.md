@@ -31,7 +31,7 @@ This file records evidence for the manifest. Live gates are not claimed complete
 | XAI-036 | `*_generation_models_test.ts` now covers 401, 403, 429 retry, 500 retry, network, timeout, malformed JSON, unexpected schema, concurrency deduplication, credential rotation, successful two-model discovery, missing credential, and malformed recovery; focused tests pass 15/15. | PASS |
 | XAI-037 | Production `SupabaseGenerationModelStore` test resolves exact `xai`/`grok-4.3`, preserves `provider_available=false`, and verifies `pricing_state=verified`; existing provider/billing suites cover adapter and settlement safeguards. | PASS |
 | XAI-038 | TEST + CI; iOS selection/request/recovery coverage passed on the prior implementation head; no local Xcode available. | PASS |
-| XAI-039 | Exact-head CI for `65c9db5f` is pending after this test-coverage commit; do not mark complete until the hosted runs terminally pass. | BLOCKED |
+| XAI-039 | Exact-head CI for the current checked-out PR head is pending; do not mark complete until the hosted runs terminally pass. | BLOCKED |
 | XAI-040/XAI-041 | PR + updated smoke doc; diff scope reviewed; no deployment/merge/live generation. | PASS |
 | XAI-042 | PR #905 URL, current head, changed-file list, per-ID manifest/evidence matrix, focused tests, and operational gate statuses are recorded here and in the manifest. Function versions are recorded from the deployed inspection notes. | PASS |
 | XAI-043/XAI-044/XAI-045/XAI-046 | BLOCKER; live gates not executed, as documented in smoke-test doc and PR. | BLOCKED |
