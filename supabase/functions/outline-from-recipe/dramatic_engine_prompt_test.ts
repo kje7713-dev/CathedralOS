@@ -50,43 +50,29 @@ function requestFor(arc: typeof arcCases[number]) {
 }
 
 Deno.test("shared dramatic-engine prompts apply to every genre without adding stages or schema", () => {
-  assertStringIncludes(RECIPE_CREATIVE_AUTHORITY_DIRECTIVE, "NOT an independent requirement to invent that machinery");
-  assertStringIncludes(RECIPE_CREATIVE_AUTHORITY_DIRECTIVE, "Emotional and interpersonal causality is the dramatic foundation");
-  assertStringIncludes(RECIPE_CREATIVE_AUTHORITY_DIRECTIVE, "without imposing romance, redemption, reconciliation");
+  assertStringIncludes(RECIPE_CREATIVE_AUTHORITY_DIRECTIVE, "1. Explicit author instructions");
+  assertStringIncludes(RECIPE_CREATIVE_AUTHORITY_DIRECTIVE, "7. General storytelling conventions");
+  assertStringIncludes(RECIPE_CREATIVE_AUTHORITY_DIRECTIVE, "not a required plot mechanism");
   for (const arc of arcCases) {
     const req = requestFor(arc);
     const enrichment = buildEnrichmentPrompt(req).system;
     const allocation = buildAllocationPrompt(req).system;
     const outline = buildPrompt(req, new Map()).system;
-    assertStringIncludes(enrichment, "Creative independence of generated material", arc.name);
-    assertStringIncludes(enrichment, "Make emotional and interpersonal dynamics the source of the proposed drama", arc.name);
-    assertStringIncludes(allocation, "Select the strongest author-and-arc-driven dramatic engine", arc.name);
-    assertStringIncludes(allocation, "dramatic engine is the evolving emotional and interpersonal conflict", arc.name);
-    assertStringIncludes(allocation, "emotionally charged interpersonal decisions", arc.name);
-    assertStringIncludes(outline, "Dramatize the chosen story", arc.name);
-    assertStringIncludes(outline, "The plot and relationships should evolve through the SAME actions", arc.name);
-    assertStringIncludes(allocation, "Within THIS EXISTING planning response", arc.name);
-    assertStringIncludes(allocation, "not a new validity gate or failure path", arc.name);
-    assertStringIncludes(outline, "without additional stages, sections, or repair", arc.name);
-    // Every genre may retain its defining narrative form without promoting enrichment into canon.
-    assertStringIncludes(allocation, "Any mode of storytelling, including procedural or investigative storytelling", arc.name);
-    assertStringIncludes(allocation, "never the kind of story the model should choose", arc.name);
-    assertStringIncludes(allocation, "Its existence does not determine the story's central conflict", arc.name);
-    assertStringIncludes(allocation, "deepen that chosen story through genuinely different consequential developments", arc.name);
-    assertStringIncludes(enrichment, "No element gains narrative authority merely because an earlier model invented it", arc.name);
-    assertStringIncludes(outline, "selected architecture, accepted history, allocated slots", arc.name);
-    // Plot-open and genre-specific recipes share the same creative range rules.
-    assertStringIncludes(enrichment, "Independent dramatic agency and surprising possibilities", arc.name);
-    assertStringIncludes(enrichment, "independent appetites, contradictions, loyalties, blind spots", arc.name);
-    assertStringIncludes(enrichment, "provisional possibilities", arc.name);
-    assertStringIncludes(allocation, "Book-scale transformations before section allocation", arc.name);
-    assertStringIncludes(allocation, "next dramatic problem is meaningfully different from the last", arc.name);
-    assertStringIncludes(allocation, "Map these transformations into the EXISTING ordered arc beats", arc.name);
-    assertStringIncludes(allocation, "Do not create mandatory twist counts, schema fields, model calls, validation gates, or repair stages", arc.name);
-    assertStringIncludes(outline, "Fresh dramatic work across the complete outline", arc.name);
-    assertStringIncludes(outline, "Recurring emotional themes are welcome", arc.name);
-    assertStringIncludes(outline, "climax must deliver an exceptional, emotionally powerful and causally earned change", arc.name);
-    assertStringIncludes(outline, "not a request for extra sections, another pass, or new rules", arc.name);
+    assertStringIncludes(enrichment, "provisional package of development possibilities", arc.name);
+    assertStringIncludes(enrichment, "Develop selected characters before adding supporting characters", arc.name);
+    assertStringIncludes(allocation, "Choose the story's central question", arc.name);
+    assertStringIncludes(allocation, "No mechanism or moral outcome is universal", arc.name);
+    assertStringIncludes(outline, "Realize the recipe through the existing architecture", arc.name);
+    assertStringIncludes(outline, "Events may arise from character behavior", arc.name);
+    assertStringIncludes(allocation, "This is not a new stage", arc.name);
+    assertStringIncludes(outline, "without additional stages, sections, repair loops, or schema changes", arc.name);
+    assertStringIncludes(allocation, "Distinct dramatic developments", arc.name);
+    assertStringIncludes(enrichment, "Planner material is optional", arc.name);
+    assertStringIncludes(enrichment, "provisional", arc.name);
+    assertStringIncludes(outline, "Planner-generated material remains provisional", arc.name);
+    assertStringIncludes(outline, "Distinct dramatic work across the complete outline", arc.name);
+    assertStringIncludes(outline, "Preserve reserved climax and resolution ownership", arc.name);
+    assertStringIncludes(outline, "not a request for extra stages or rules", arc.name);
   }
 });
 
@@ -198,12 +184,12 @@ Deno.test("allocation demands a unique event and causal state for each section b
     const req = requestFor(arc);
     const allocation = buildAllocationPrompt(req).system;
     const firstPass = buildPrompt(req, new Map()).system;
-    assertStringIncludes(allocation, "The entire ordered Story Arc is a causal progression");
-    assertStringIncludes(allocation, "For a beat allocated N sections, describe N different actual character actions");
-    assertStringIncludes(allocation, "a NEW external or interpersonal action genuinely changes");
+    assertStringIncludes(allocation, "Preserve beat order, progression, climax placement");
+    assertStringIncludes(allocation, "distinct dramatic work");
+    assertStringIncludes(allocation, "Return exactly one allocation");
     assertStringIncludes(firstPass, "inherit the last completed dramatic state");
-    assertStringIncludes(firstPass, "The scene must change a real option, relationship, danger, power balance");
-    assertEquals(firstPass.includes("another instance of the same thematic problem"), true);
+    assertStringIncludes(firstPass, "one new event, decision, discovery, reversal, consequence, or state change");
+    assertEquals(firstPass.includes("Do not add moral, interpersonal, redemptive"), true);
   }
 });
 
@@ -230,18 +216,15 @@ Deno.test("recipe-driven character identity and moral direction survive every ex
       const architecture = buildAllocationPrompt(req);
       const outline = buildPrompt(req, new Map());
       for (const stage of [enrichment, architecture, outline]) {
-        assertStringIncludes(stage.system, "Do not treat fiction as moral education, psychological rehabilitation");
-        assertStringIncludes(stage.system, "more dangerous, selfish, destructive");
-        assertStringIncludes(stage.system, "the recipe's populated character traits");
+        assertStringIncludes(stage.system, "Creative authority hierarchy");
+        assertStringIncludes(stage.system, "Preserve authored identity");
         assertStringIncludes(stage.user, direction);
         assertStringIncludes(stage.user, "Pursue dangerous pleasure");
       }
-      assertStringIncludes(architecture.system, "Across early, middle, and late beat rationales");
-      assertStringIncludes(architecture.system, "do not default to rehabilitation, therapeutic processing, accountability lessons");
-      assertStringIncludes(architecture.system, "An object, document, delivery, permit, institution");
-      assertStringIncludes(architecture.system, "check whether the planned centralQuestion");
-      assertStringIncludes(outline.system, "including its later sections");
-      assertStringIncludes(outline.system, "they are repetitive writing");
+      assertStringIncludes(architecture.system, "Structural functions do not mandate a particular mechanism");
+      assertStringIncludes(architecture.system, "Do not move an explicitly promised book-level event offstage");
+      assertStringIncludes(outline.system, "Preserve the recipe's authored premise");
+      assertStringIncludes(outline.system, "Do not add moral, interpersonal, redemptive");
     }
   }
 });

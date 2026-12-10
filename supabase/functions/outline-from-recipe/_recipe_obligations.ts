@@ -39,6 +39,7 @@ function meaningful(value: unknown): boolean {
 
 export function deriveRecipeObligations(recipe: Record<string, unknown>, premiseComponents: PremiseComponent[] = []): RecipeObligation[] {
   const obligations: RecipeObligation[] = [];
+  const deferredSelectedCharacterInclusions: Array<{ name: string; source: string }> = [];
   const add = (
     classification: RecipeObligationClass,
     statement: string,
@@ -74,7 +75,13 @@ export function deriveRecipeObligations(recipe: Record<string, unknown>, premise
     const signals = characterArcKeys
       .map((key) => meaningful(c[key]) ? `${key}: ${compact(c[key], 500)}` : "")
       .filter(Boolean).join("; ");
-    if (signals) add("character_arc", `Give ${name} a materially relevant arc grounded in the supplied character facts (${signals}).`, `selectedCharacters.${name}`, true);
+    if (signals) {
+      add("character_arc", `Include and materially use selected character ${name}, preserving the canonical identity and grounding the character's development in the supplied facts (${signals}). Unspecified traits may be developed as appropriate; do not replace this authored character with an invented equivalent.`, `selectedCharacters.${name}`, true);
+    } else {
+      // Append these new obligations after the legacy set below. That keeps
+      // persisted R1..Rn IDs stable for paid checkpoints and accepted outlines.
+      deferredSelectedCharacterInclusions.push({ name, source: `selectedCharacters.${name}` });
+    }
   }
 
   const relationships = Array.isArray(recipe.selectedRelationships) ? recipe.selectedRelationships : [];
@@ -112,6 +119,13 @@ export function deriveRecipeObligations(recipe: Record<string, unknown>, premise
     add("hard_premise",
       `Preserve this distinct AUTHOR-AUTHORED premise commitment at its proper scope: ${component.requirement.trim()} [source: "${component.sourceQuote.trim()}"]. For a book-level obligation, dramatize the promised event. For a larger multi-book promise, establish, foreshadow or meaningfully develop the thread without pretending an unrelated local success is the final payoff. Do not impose a premature procedural showdown solely to discharge an eventual series outcome.`,
       `project.summary.component.${index + 1}`, true);
+  });
+
+  // Name-only selections were previously omitted. Append their new inclusion
+  // obligations after all legacy and extracted premise obligations so adding
+  // this coverage cannot renumber any persisted requirement IDs.
+  deferredSelectedCharacterInclusions.forEach(({ name, source }) => {
+    add("character_arc", `Include and materially use selected character ${name}, preserving the canonical name and identity. Give the character a meaningful narrative function appropriate to its intended prominence; unspecified traits, motivations, and behavior may be developed without requiring equal screen time or an identical arc. Do not replace this authored character with an invented functional equivalent.`, source, true);
   });
 
   return obligations;
