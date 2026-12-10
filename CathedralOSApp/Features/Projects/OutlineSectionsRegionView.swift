@@ -2012,7 +2012,11 @@ struct OutlinePlanningModelSheet: View {
         case "permission_denied": return "The configured xAI credential cannot access Grok."
         case "rate_limited": return "Grok discovery is temporarily rate-limited. Try again shortly."
         case "endpoint_not_found": return "The xAI discovery endpoint is unavailable."
-        default: return "Grok availability could not be verified. Try refreshing."
+        default:
+            if let xaiCorrelationID {
+                return "Grok availability could not be verified (reference \(xaiCorrelationID)). Try refreshing."
+            }
+            return "Grok availability could not be verified. Try refreshing."
         }
     }
 

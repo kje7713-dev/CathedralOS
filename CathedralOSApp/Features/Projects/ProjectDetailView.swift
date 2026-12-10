@@ -1629,6 +1629,11 @@ struct ProjectDetailView: View {
                 Text("OpenAI remains available. Grok status: \(xaiStatus.replacingOccurrences(of: "_", with: " ")).")
                     .font(CathedralTheme.Typography.caption())
                     .foregroundStyle(CathedralTheme.Colors.secondaryText)
+                if let correlationID = catalog.xaiCorrelationID {
+                    Text("Reference: \(correlationID)")
+                        .font(CathedralTheme.Typography.caption())
+                        .foregroundStyle(CathedralTheme.Colors.tertiaryText)
+                }
             }
         }
     }
