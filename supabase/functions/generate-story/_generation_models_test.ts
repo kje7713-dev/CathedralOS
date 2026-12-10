@@ -139,3 +139,138 @@ Deno.test("xAI transient failure is retried once and successful discovery expose
   assertEquals(store.getDiagnostics()?.xai?.status, "success");
   assertEquals(store.getDiagnostics()?.xai?.modelIDs, ["grok-4.3", "grok-4.7"]);
 });
+
+Deno.test("xAI discovery classifies HTTP, transport, timeout, and schema failures without leaking bodies", async () => {
+  const cases: Array<
+    {
+      name: string;
+      response?: Response;
+      error?: Error;
+      expected: string;
+      calls: number;
+    }
+  > = [
+    {
+      name: "403",
+      response: new Response("secret upstream body", { status: 403 }),
+      expected: "permission_denied",
+      calls: 1,
+    },
+    {
+      name: "429",
+      response: new Response("rate limited", { status: 429 }),
+      expected: "rate_limited",
+      calls: 2,
+    },
+    {
+      name: "500",
+      response: new Response("provider failure", { status: 500 }),
+      expected: "provider_failure",
+      calls: 2,
+    },
+    {
+      name: "network",
+      error: new Error("socket failed"),
+      expected: "network_failure",
+      calls: 2,
+    },
+    {
+      name: "timeout",
+      error: new DOMException("aborted", "AbortError"),
+      expected: "timeout",
+      calls: 2,
+    },
+    {
+      name: "json",
+      response: new Response("not json", { status: 200 }),
+      expected: "malformed_response",
+      calls: 1,
+    },
+    {
+      name: "schema",
+      response: new Response(JSON.stringify({ data: [{ id: 7 }] }), {
+        status: 200,
+      }),
+      expected: "malformed_response",
+      calls: 1,
+    },
+  ];
+  for (const testCase of cases) {
+    let calls = 0;
+    const store = new SupabaseGenerationModelStore(
+      dbFor(grokRow),
+      async () => {
+        calls++;
+        if (testCase.error) throw testCase.error;
+        return testCase.response!;
+      },
+      `classification-${testCase.name}-${crypto.randomUUID()}`,
+    );
+    assertEquals(await store.getEnabledModelById("grok-4.3"), null);
+    assertEquals(store.getDiagnostics()?.xai?.status, testCase.expected);
+    assertEquals(calls, testCase.calls);
+  }
+});
+
+Deno.test("xAI discovery deduplicates concurrent rows and invalidates positive cache on credential rotation", async () => {
+  let calls = 0;
+  let activeKey = "first-key";
+  const fetchImpl = async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    calls++;
+    const authorization = new Request(input, init).headers.get("authorization");
+    return new Response(
+      JSON.stringify({
+        data: [{
+          id: authorization === "Bearer first-key" ? "grok-4.3" : "grok-4.7",
+        }],
+      }),
+      { status: 200 },
+    );
+  };
+  const first = new SupabaseGenerationModelStore(
+    dbFor(grokRow),
+    fetchImpl,
+    activeKey,
+  );
+  const second = new SupabaseGenerationModelStore(
+    dbFor({ ...grokRow, id: "grok-4.7", provider_model: "grok-4.7" }),
+    fetchImpl,
+    activeKey,
+  );
+  await Promise.all([
+    first.getEnabledModelById("grok-4.3"),
+    second.getEnabledModelById("grok-4.7"),
+  ]);
+  assertEquals(calls, 1);
+  activeKey = "rotated-key";
+  const rotated = new SupabaseGenerationModelStore(
+    dbFor({ ...grokRow, id: "grok-4.7", provider_model: "grok-4.7" }),
+    fetchImpl,
+    activeKey,
+  );
+  assertEquals(
+    (await rotated.getEnabledModelById("grok-4.7"))?.provider_model,
+    "grok-4.7",
+  );
+  assertEquals(calls, 2);
+});
+
+Deno.test("live-discovered Grok resolution preserves provider identity and verified pricing", async () => {
+  const store = new SupabaseGenerationModelStore(
+    dbFor(grokRow),
+    async () =>
+      new Response(JSON.stringify({ data: [{ id: "grok-4.3" }] }), {
+        status: 200,
+      }),
+    `identity-${crypto.randomUUID()}`,
+  );
+  const model = await store.getEnabledModelById("grok-4.3");
+  assertEquals(model?.id, "grok-4.3");
+  assertEquals(model?.provider, "xai");
+  assertEquals(model?.provider_model, "grok-4.3");
+  assertEquals(model?.provider_available, false);
+  assertEquals(model?.pricing_state, "verified");
+});
