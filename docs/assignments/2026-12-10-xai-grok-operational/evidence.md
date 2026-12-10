@@ -7,7 +7,7 @@ This file records evidence for the manifest. Live gates are not claimed complete
 - `PR`: PR #905, exact head `3ebfbd3b`.
 - `SRC`: changed source in this PR: `_generation_models.ts`, `generation-models/index.ts`, `backend-health/index.ts`, `GenerationModelService.swift`, `OutlineSectionsRegionView.swift`.
 - `TEST`: focused discovery/capability/provider suite: 17 passed, 0 failed; completion-gate tests: 4 passed; changed Edge Function `deno check` passed.
-- `CI`: exact-head hosted CI for the new corrective commit is not yet run; prior PR checks are not accepted as current-head evidence.
+- `CI`: exact-head hosted CI for the new corrective commit is running; Deno and Release Guards have passed, iOS Build remains queued/running. Prior-head checks are not accepted as current-head evidence.
 - `REVIEW`: independent exact-head review found no blocking correctness/scope/security findings.
 - `OPS`: deployed versions and DB/source inspection were performed before coding; observed deployed versions were generation-models v68, outline-from-recipe v230, backend-health v22, generate-story v175, and run-outline v120. Secret presence was observed without retrieving its value. No live xAI control-plane response was obtained.
 - `BLOCKER`: no authorized tool currently exposes a server-side authenticated invocation using the configured secret without retrieving/exposing the secret; deployment and live inference are separately unauthorized.
@@ -43,7 +43,7 @@ This file records evidence for the manifest. Live gates are not claimed complete
 - Base `d31c4f79`: `deno test --no-check -A supabase/functions/generate-story/index_test.ts` → 132 passed / 63 failed.
 - Corrected worktree before commit: same command → 132 passed / 63 failed.
 - The 63 failures are unchanged legacy prompt/type assertions; no new failure appeared in this affected suite.
-- Current focused discovery/capability tests: 17 passed / 0 failed.
+- Current focused discovery/capability tests: 17 passed / 0 failed; provider adapter tests: 51 passed / 0 failed (including Grok 4.7 identity).
 - Current completion-gate tests: 4 passed / 0 failed; the gate itself exits 1 because unresolved rows remain.
 
 ## Current implementation

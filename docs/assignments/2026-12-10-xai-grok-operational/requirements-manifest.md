@@ -12,7 +12,7 @@
 | XAI-004 | Execute `/me` with configured credential. | Sanitized live status/duration/category recorded. | BLOCKED | evidence.md#XAI-004 |
 | XAI-005 | Execute `/models` with configured credential. | Sanitized live status and exact returned IDs recorded. | BLOCKED | evidence.md#XAI-005 |
 | XAI-006 | Execute `/language-models` and applicable model-detail requests. | Sanitized responses and applicability recorded. | BLOCKED | evidence.md#XAI-006 |
-| XAI-007 | Distinguish all runtime failure categories. | Typed mapping and live evidence for actual category; unsupported categories covered by tests. | PASS | evidence.md#XAI-007 |
+| XAI-007 | Distinguish all runtime failure categories. | Typed mapping and live evidence for actual category; unsupported categories covered by tests. | BLOCKED | evidence.md#XAI-007 |
 | XAI-008 | Preserve credential secrecy. | No key/header/raw body/account identifier in code, logs, artifacts, or report. | PASS | evidence.md#XAI-008 |
 | XAI-009 | Provide typed discovery result. | Result contains status, IDs, timestamp, HTTP status, category, duration, correlation. | PASS | evidence.md#XAI-009 |
 | XAI-010 | Remove silent discovery failure. | No empty-set catch; failed discovery remains distinguishable. | PASS | evidence.md#XAI-010 |
@@ -36,7 +36,7 @@
 | XAI-028 | Preserve remembered/explicit Grok; no Luna substitution. | Picker code/test/CI demonstrate identity preservation. | PASS | evidence.md#XAI-028 |
 | XAI-029 | Block paid submission until selected model verified. | Existing kickoff guard and iOS tests/CI pass. | PASS | evidence.md#XAI-029 |
 | XAI-030 | Show availability/refresh and preserve reasoning. | UI code retains unavailable ID, offers refresh, preserves effort. | PASS | evidence.md#XAI-030 |
-| XAI-031 | Prevent stale catalog response overwriting explicit choice. | `hasUserSelectedModel` prevents async load from applying after user interaction; exact-head iOS CI passes. | PASS | evidence.md#XAI-031 |
+| XAI-031 | Prevent stale catalog response overwriting explicit choice. | `hasUserSelectedModel` prevents async load from applying after user interaction; exact-head iOS CI passes. | BLOCKED | evidence.md#XAI-031 |
 | XAI-032 | Apply no-fallback behavior to outline and prose. | Both picker paths verified. | PASS | evidence.md#XAI-032 |
 | XAI-033 | Verify exact identity end-to-end/no fallback. | Provider request/persisted attempt/settlement evidence for live Grok run. | BLOCKED | evidence.md#XAI-033 |
 | XAI-034 | Verify xAI adapter request contract separately for both models. | Adapter tests/docs evidence for endpoint, reasoning, schema, limits, usage. | PASS | evidence.md#XAI-034 |
