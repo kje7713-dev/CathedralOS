@@ -10,6 +10,8 @@ export const XAI_MAX_BILLABLE_INPUT_TOKENS = 190_000;
 // normal xAI control-plane response a little more room than the old 5s limit.
 export const XAI_DISCOVERY_TIMEOUT_MS = 5_000;
 export const XAI_DISCOVERY_MAX_ATTEMPTS = 2;
+/** Absolute budget for one catalog evaluation, including body reads and backoff. */
+export const XAI_DISCOVERY_DEADLINE_MS = 9_500;
 export const XAI_DISCOVERY_CACHE_TTL_MS = 60_000;
 
 export type XAIAvailabilityStatus =
@@ -21,7 +23,11 @@ export type XAIAvailabilityStatus =
   | "provider_failure"
   | "network_failure"
   | "timeout"
-  | "malformed_response";
+  | "deadline_exceeded"
+  | "permanent_request_failure"
+  | "endpoint_not_found"
+  | "malformed_response"
+  | "incompatible_response";
 
 export interface XAIAvailability {
   status: XAIAvailabilityStatus;
@@ -370,10 +376,17 @@ export class SupabaseGenerationModelStore implements GenerationModelStore {
   }
 
   private async isRuntimeEligible(model: GenerationModel): Promise<boolean> {
+    return this.isRuntimeEligibleWithDiscovery(model);
+  }
+
+  private async isRuntimeEligibleWithDiscovery(
+    model: GenerationModel,
+    discovery?: XAIAvailability,
+  ): Promise<boolean> {
     if (model.provider !== "xai") return model.provider_available === true;
-    const discovery = await this.availableXAIModels();
-    return discovery.status === "success" &&
-      discovery.modelIDs.includes(model.provider_model);
+    const result = discovery ?? await this.availableXAIModels();
+    return result.status === "success" &&
+      result.modelIDs.includes(model.provider_model);
   }
 
   private static structurallyBillable(model: GenerationModel): boolean {
@@ -420,11 +433,17 @@ export class SupabaseGenerationModelStore implements GenerationModelStore {
     }
     this.lastDiagnostics = { databaseStatus: "ok" };
     const eligible: GenerationModel[] = [];
-    for (const row of data as Record<string, unknown>[]) {
-      const model = mapModelRow(row);
+    const structurallyEligible = (data as Record<string, unknown>[])
+      .map((row) => mapModelRow(row))
+      .filter((model) => SupabaseGenerationModelStore.structurallyBillable(model));
+    const requiresXAI = structurallyEligible.some((model) => model.provider === "xai");
+    // Resolve discovery once for this catalog evaluation and share the immutable
+    // result across every xAI row. Calling availableXAIModels per row can start
+    // a second request after the first promise is removed from the in-flight map.
+    const discovery = requiresXAI ? await this.availableXAIModels() : undefined;
+    for (const model of structurallyEligible) {
       if (
-        SupabaseGenerationModelStore.structurallyBillable(model) &&
-        await this.isRuntimeEligible(model)
+        await this.isRuntimeEligibleWithDiscovery(model, discovery)
       ) eligible.push(model);
     }
     return eligible.map((model) => {
@@ -461,6 +480,9 @@ function classifyXAIStatus(status: number): XAIAvailabilityStatus {
   if (status === 401) return "authentication_failed";
   if (status === 403) return "permission_denied";
   if (status === 429) return "rate_limited";
+  if (status === 404) return "endpoint_not_found";
+  if (status === 408) return "timeout";
+  if (status >= 400 && status < 500) return "permanent_request_failure";
   if (status >= 500) return "provider_failure";
   return "network_failure";
 }
@@ -475,21 +497,30 @@ async function discoverXAIModels(
   apiKey: string,
 ): Promise<XAIAvailability> {
   const startedAt = performance.now();
+  const deadlineAt = startedAt + XAI_DISCOVERY_DEADLINE_MS;
   const correlationID = crypto.randomUUID();
   let attempts = 0;
   let lastFailure: XAIAvailability | null = null;
   for (let attempt = 1; attempt <= XAI_DISCOVERY_MAX_ATTEMPTS; attempt++) {
     attempts = attempt;
+    const remainingMs = Math.max(0, deadlineAt - performance.now());
+    if (remainingMs <= 0) break;
     const controller = new AbortController();
+    const attemptTimeoutMs = Math.min(XAI_DISCOVERY_TIMEOUT_MS, remainingMs);
     const timeout = setTimeout(
       () => controller.abort(),
-      XAI_DISCOVERY_TIMEOUT_MS,
+      attemptTimeoutMs,
     );
     try {
-      const response = await fetchImpl(`${XAI_API_BASE_URL}/models`, {
-        headers: { Authorization: `Bearer ${apiKey}` },
-        signal: controller.signal,
-      });
+      const response = await Promise.race([
+        fetchImpl(`${XAI_API_BASE_URL}/models`, {
+          headers: { Authorization: `Bearer ${apiKey}` },
+          signal: controller.signal,
+        }),
+        new Promise<Response>((_, reject) => {
+          setTimeout(() => reject(new DOMException("deadline", "AbortError")), remainingMs);
+        }),
+      ]);
       if (!response.ok) {
         const status = classifyXAIStatus(response.status);
         lastFailure = {
@@ -507,15 +538,26 @@ async function discoverXAIModels(
       } else {
         let json: unknown;
         try {
-          json = await response.json();
-        } catch {
+          const bodyRemainingMs = Math.max(1, deadlineAt - performance.now());
+          json = await Promise.race([
+            response.json(),
+            new Promise<never>((_, reject) => {
+              setTimeout(() => reject(new DOMException("deadline", "AbortError")), bodyRemainingMs);
+            }),
+          ]);
+        } catch (error) {
+          const timeoutStatus = performance.now() >= deadlineAt
+            ? "deadline_exceeded"
+            : error instanceof DOMException && error.name === "AbortError"
+            ? "timeout"
+            : "malformed_response";
           return {
-            status: "malformed_response",
+            status: timeoutStatus,
             modelIDs: [],
             checkedAt: new Date().toISOString(),
             correlationID,
             httpStatus: response.status,
-            failureCategory: "malformed_response",
+            failureCategory: timeoutStatus,
             durationMs: Math.round(performance.now() - startedAt),
             cacheHit: false,
             attempts,
@@ -527,23 +569,27 @@ async function discoverXAIModels(
           data.some((row) =>
             !row || typeof row !== "object" ||
             typeof (row as { id?: unknown }).id !== "string"
-          )
+          ) ||
+          data.some((row) => (row as { id: string }).id.trim().length === 0)
         ) {
           return {
-            status: "malformed_response",
+            status: "incompatible_response",
             modelIDs: [],
             checkedAt: new Date().toISOString(),
             correlationID,
             httpStatus: response.status,
-            failureCategory: "malformed_response",
+            failureCategory: "incompatible_response",
             durationMs: Math.round(performance.now() - startedAt),
             cacheHit: false,
             attempts,
           };
         }
+        const modelIDs = data.map((row) => (row as { id: string }).id);
         return {
           status: "success",
-          modelIDs: data.map((row) => (row as { id: string }).id),
+          // Preserve provider spelling and case. Eligibility is exact-ID
+          // based; aliases are never inferred locally.
+          modelIDs,
           checkedAt: new Date().toISOString(),
           correlationID,
           httpStatus: response.status,
@@ -554,10 +600,11 @@ async function discoverXAIModels(
         };
       }
     } catch (error) {
-      const status: XAIAvailabilityStatus =
-        error instanceof DOMException && error.name === "AbortError"
-          ? "timeout"
-          : "network_failure";
+      const status: XAIAvailabilityStatus = performance.now() >= deadlineAt
+        ? "deadline_exceeded"
+        : error instanceof DOMException && error.name === "AbortError"
+        ? "timeout"
+        : "network_failure";
       lastFailure = {
         status,
         modelIDs: [],
@@ -573,8 +620,25 @@ async function discoverXAIModels(
       clearTimeout(timeout);
     }
     if (attempt < XAI_DISCOVERY_MAX_ATTEMPTS) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      const delayMs = Math.min(100, Math.max(0, deadlineAt - performance.now()));
+      if (delayMs <= 0) break;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
+  }
+  if (performance.now() >= deadlineAt) {
+    return lastFailure && lastFailure.status === "deadline_exceeded"
+      ? lastFailure
+      : {
+        status: "deadline_exceeded",
+        modelIDs: [],
+        checkedAt: new Date().toISOString(),
+        correlationID,
+        httpStatus: lastFailure?.httpStatus ?? null,
+        failureCategory: "deadline_exceeded",
+        durationMs: Math.round(performance.now() - startedAt),
+        cacheHit: false,
+        attempts,
+      };
   }
   return lastFailure ?? {
     status: "network_failure",

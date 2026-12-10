@@ -48,6 +48,11 @@ struct GenerationModelCatalog: Equatable {
     let models: [GenerationModelOption]
     let xaiStatus: String?
     let xaiCorrelationID: String?
+    let xaiFailureCategory: String?
+    let xaiHTTPStatus: Int?
+    let xaiEligibleModelIDs: [String]
+    let functionVersion: String?
+    let databaseStatus: String?
 }
 
 private struct GenerationModelListResponse: Codable {
@@ -61,10 +66,23 @@ private struct GenerationModelListResponse: Codable {
     struct XAIAvailability: Codable {
         let status: String
         let correlationID: String?
+        let failureCategory: String?
+        let httpStatus: Int?
+        let eligibleModelIDs: [String]?
+        let functionVersion: String?
         enum CodingKeys: String, CodingKey {
             case status
             case correlationID = "correlationID"
+            case failureCategory
+            case httpStatus
+            case eligibleModelIDs
+            case functionVersion
         }
+    }
+    let diagnostics: Diagnostics?
+
+    struct Diagnostics: Codable {
+        let databaseStatus: String?
     }
 }
 
@@ -75,7 +93,7 @@ protocol GenerationModelServiceProtocol: AnyObject {
 
 extension GenerationModelServiceProtocol {
     func fetchCatalog() async throws -> GenerationModelCatalog {
-        GenerationModelCatalog(status: "complete", models: try await fetchEnabledModels(), xaiStatus: nil, xaiCorrelationID: nil)
+        GenerationModelCatalog(status: "complete", models: try await fetchEnabledModels(), xaiStatus: nil, xaiCorrelationID: nil, xaiFailureCategory: nil, xaiHTTPStatus: nil, xaiEligibleModelIDs: [], functionVersion: nil, databaseStatus: nil)
     }
 }
 
@@ -182,7 +200,12 @@ final class BackendGenerationModelService: GenerationModelServiceProtocol {
                 status: decoded.status,
                 models: models,
                 xaiStatus: decoded.providerAvailability?.xai?.status,
-                xaiCorrelationID: decoded.providerAvailability?.xai?.correlationID
+                xaiCorrelationID: decoded.providerAvailability?.xai?.correlationID,
+                xaiFailureCategory: decoded.providerAvailability?.xai?.failureCategory,
+                xaiHTTPStatus: decoded.providerAvailability?.xai?.httpStatus,
+                xaiEligibleModelIDs: decoded.providerAvailability?.xai?.eligibleModelIDs ?? [],
+                functionVersion: decoded.providerAvailability?.xai?.functionVersion,
+                databaseStatus: decoded.diagnostics?.databaseStatus
             )
         } catch {
             throw GenerationModelServiceError.decodingError(error)

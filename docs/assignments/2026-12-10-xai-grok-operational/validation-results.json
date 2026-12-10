@@ -1,0 +1,677 @@
+{
+  "assignment": "2026-12-10-xai-grok-operational",
+  "results": [
+    {
+      "id": "XAI-001",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-001"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-002",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-002"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-003",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-003"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-004",
+      "status": "BLOCKED",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "blocker",
+          "ref": "evidence.md#XAI-004"
+        }
+      ],
+      "summary": "Requirement not verified on the current non-deployed, non-live state.",
+      "blocker": "Live provider/deployment authorization or additional implementation coverage is not yet available.",
+      "operational": true
+    },
+    {
+      "id": "XAI-005",
+      "status": "BLOCKED",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "blocker",
+          "ref": "evidence.md#XAI-005"
+        }
+      ],
+      "summary": "Requirement not verified on the current non-deployed, non-live state.",
+      "blocker": "Live provider/deployment authorization or additional implementation coverage is not yet available.",
+      "operational": true
+    },
+    {
+      "id": "XAI-006",
+      "status": "BLOCKED",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "blocker",
+          "ref": "evidence.md#XAI-006"
+        }
+      ],
+      "summary": "Requirement not verified on the current non-deployed, non-live state.",
+      "blocker": "Live provider/deployment authorization or additional implementation coverage is not yet available.",
+      "operational": true
+    },
+    {
+      "id": "XAI-007",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-007"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-008",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-008"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-009",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-009"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-010",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-010"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-011",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-011"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-012",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-012"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-013",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-013"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-014",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-014"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-015",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-015"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-016",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-016"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-017",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-017"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-018",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-018"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-019",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-019"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-020",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-020"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-021",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-021"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-022",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-022"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-023",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-023"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-024",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-024"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-025",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-025"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-026",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-026"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-027",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-027"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-028",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-028"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-029",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-029"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-030",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-030"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-031",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-031"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-032",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-032"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-033",
+      "status": "BLOCKED",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "blocker",
+          "ref": "evidence.md#XAI-033"
+        }
+      ],
+      "summary": "Requirement not verified on the current non-deployed, non-live state.",
+      "blocker": "Live provider/deployment authorization or additional implementation coverage is not yet available.",
+      "operational": true
+    },
+    {
+      "id": "XAI-034",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-034"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-035",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-035"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-036",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-036"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-037",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-037"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-038",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-038"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-039",
+      "status": "BLOCKED",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "blocker",
+          "ref": "evidence.md#XAI-039"
+        }
+      ],
+      "summary": "Requirement not verified on the current non-deployed, non-live state.",
+      "blocker": "Live provider/deployment authorization or additional implementation coverage is not yet available.",
+      "operational": false
+    },
+    {
+      "id": "XAI-040",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-040"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-041",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-041"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-042",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-042"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-043",
+      "status": "BLOCKED",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "blocker",
+          "ref": "evidence.md#XAI-043"
+        }
+      ],
+      "summary": "Requirement not verified on the current non-deployed, non-live state.",
+      "blocker": "Live provider/deployment authorization or additional implementation coverage is not yet available.",
+      "operational": true
+    },
+    {
+      "id": "XAI-044",
+      "status": "BLOCKED",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "blocker",
+          "ref": "evidence.md#XAI-044"
+        }
+      ],
+      "summary": "Requirement not verified on the current non-deployed, non-live state.",
+      "blocker": "Live provider/deployment authorization or additional implementation coverage is not yet available.",
+      "operational": true
+    },
+    {
+      "id": "XAI-045",
+      "status": "BLOCKED",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "blocker",
+          "ref": "evidence.md#XAI-045"
+        }
+      ],
+      "summary": "Requirement not verified on the current non-deployed, non-live state.",
+      "blocker": "Live provider/deployment authorization or additional implementation coverage is not yet available.",
+      "operational": true
+    },
+    {
+      "id": "XAI-046",
+      "status": "BLOCKED",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "blocker",
+          "ref": "evidence.md#XAI-046"
+        }
+      ],
+      "summary": "Requirement not verified on the current non-deployed, non-live state.",
+      "blocker": "Live provider/deployment authorization or additional implementation coverage is not yet available.",
+      "operational": true
+    },
+    {
+      "id": "XAI-047",
+      "status": "PASS",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "source",
+          "ref": "evidence.md#XAI-047"
+        }
+      ],
+      "summary": "Existing source and test evidence retained; live or missing acceptance remains unresolved.",
+      "blocker": null,
+      "operational": false
+    },
+    {
+      "id": "XAI-048",
+      "status": "BLOCKED",
+      "implementation_commit": "a50d0bbbc135e663bb47033c0d7806fda5d45fa7",
+      "evidence": [
+        {
+          "class": "blocker",
+          "ref": "evidence.md#XAI-048"
+        }
+      ],
+      "summary": "Requirement not verified on the current non-deployed, non-live state.",
+      "blocker": "Live provider/deployment authorization or additional implementation coverage is not yet available.",
+      "operational": true
+    }
+  ]
+}

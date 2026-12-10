@@ -27,13 +27,17 @@ const grokRow = {
 };
 
 function dbFor(row: Record<string, unknown>) {
+  return dbForRows([row]);
+}
+
+function dbForRows(rows: Record<string, unknown>[]) {
   const query: any = {
     select: () => query,
     eq: () => query,
     order: () => query,
-    maybeSingle: async () => ({ data: row, error: null }),
+    maybeSingle: async () => ({ data: rows[0] ?? null, error: null }),
     then: (resolve: (value: unknown) => unknown) =>
-      Promise.resolve({ data: [row], error: null }).then(resolve),
+      Promise.resolve({ data: rows, error: null }).then(resolve),
   };
   return { from: () => query };
 }
@@ -105,6 +109,24 @@ Deno.test("xAI discovery does not issue a request for a missing key", async () =
   assertEquals(calls, 0);
 });
 
+Deno.test("catalog evaluation performs one discovery operation for all xAI rows", async () => {
+  let calls = 0;
+  const rows = [
+    grokRow,
+    { ...grokRow, id: "grok-4.7", provider_model: "grok-4.7", sort_order: 66 },
+  ];
+  const store = new SupabaseGenerationModelStore(
+    dbForRows(rows),
+    async () => {
+      calls++;
+      return new Response(JSON.stringify({ data: [{ id: "grok-4.3" }, { id: "grok-4.7" }] }), { status: 200 });
+    },
+    `catalog-one-operation-${crypto.randomUUID()}`,
+  );
+  assertEquals((await store.listEnabledModels()).map((model) => model.id), ["grok-4.3", "grok-4.7"]);
+  assertEquals(calls, 1);
+});
+
 Deno.test("xAI discovery distinguishes authentication failure from an empty catalog", async () => {
   const store = new SupabaseGenerationModelStore(
     dbFor(grokRow),
@@ -162,6 +184,24 @@ Deno.test("xAI discovery classifies HTTP, transport, timeout, and schema failure
     }
   > = [
     {
+      name: "400",
+      response: new Response("bad request", { status: 400 }),
+      expected: "permanent_request_failure",
+      calls: 1,
+    },
+    {
+      name: "408",
+      response: new Response("request timeout", { status: 408 }),
+      expected: "timeout",
+      calls: 2,
+    },
+    {
+      name: "404",
+      response: new Response("missing endpoint", { status: 404 }),
+      expected: "endpoint_not_found",
+      calls: 1,
+    },
+    {
       name: "403",
       response: new Response("secret upstream body", { status: 403 }),
       expected: "permission_denied",
@@ -202,7 +242,15 @@ Deno.test("xAI discovery classifies HTTP, transport, timeout, and schema failure
       response: new Response(JSON.stringify({ data: [{ id: 7 }] }), {
         status: 200,
       }),
-      expected: "malformed_response",
+      expected: "incompatible_response",
+      calls: 1,
+    },
+    {
+      name: "empty-model-id",
+      response: new Response(JSON.stringify({ data: [{ id: "  " }] }), {
+        status: 200,
+      }),
+      expected: "incompatible_response",
       calls: 1,
     },
   ];

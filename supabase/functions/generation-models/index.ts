@@ -134,6 +134,7 @@ export async function handler(
             modelIDs: xai.modelIDs,
             checkedAt: xai.checkedAt,
             correlationID: xai.correlationID,
+            failureCategory: xai.failureCategory,
             httpStatus: xai.httpStatus,
             durationMs: xai.durationMs,
             cacheHit: xai.cacheHit,

@@ -1984,16 +1984,36 @@ struct OutlinePlanningModelSheet: View {
     @State private var selectedReasoningEffort: String?
     @State private var loadError: String?
     @State private var isLoading = true
+    @State private var isRefreshing = false
+    @State private var catalogStatus: String?
+    @State private var xaiStatus: String?
+    @State private var xaiCorrelationID: String?
+    @State private var requestGeneration = 0
     @State private var isStarting = false
     @State private var hasUserSelectedModel = false
 
-    private var availableOptions: [OutlineSectionsModelCatalog.Option] {
+    private var pickerOptions: [OutlineSectionsModelCatalog.Option] {
         OutlineSectionsModelCatalog.options(catalogModels: generationModels)
-            .filter(\.isAvailable)
     }
 
     private var selectedOption: OutlineSectionsModelCatalog.Option? {
-        availableOptions.first(where: { $0.id == selectedModelID })
+        pickerOptions.first(where: { $0.id == selectedModelID })
+    }
+
+    private var catalogIsUsable: Bool {
+        !isLoading && !isRefreshing && (catalogStatus == "complete" || catalogStatus == "partial")
+    }
+
+    private var catalogMessage: String? {
+        guard let status = xaiStatus, status != "success" else { return nil }
+        switch status {
+        case "missing_credential": return "Grok is unavailable because the xAI credential is not configured."
+        case "authentication_failed": return "Grok authentication failed. Refresh after the server credential is corrected."
+        case "permission_denied": return "The configured xAI credential cannot access Grok."
+        case "rate_limited": return "Grok discovery is temporarily rate-limited. Try again shortly."
+        case "endpoint_not_found": return "The xAI discovery endpoint is unavailable."
+        default: return "Grok availability could not be verified. Try refreshing."
+        }
     }
 
     private var reasoningEfforts: [String] {
@@ -2014,10 +2034,14 @@ struct OutlinePlanningModelSheet: View {
             if isLoading {
                 ProgressView("Loading available models…")
             } else if let loadError {
-                Text(loadError)
-                    .font(CathedralTheme.Typography.caption())
-                    .foregroundStyle(CathedralTheme.Colors.destructive)
-            } else if availableOptions.isEmpty {
+                VStack(alignment: .leading, spacing: CathedralTheme.Spacing.xs) {
+                    Text(loadError)
+                        .font(CathedralTheme.Typography.caption())
+                        .foregroundStyle(CathedralTheme.Colors.destructive)
+                    Button("Refresh model availability") { Task { await loadModels() } }
+                        .buttonStyle(.bordered)
+                }
+            } else if pickerOptions.isEmpty {
                 Text("No approved outline model is currently available. Try again after the server catalog refreshes.")
                     .font(CathedralTheme.Typography.caption())
                     .foregroundStyle(CathedralTheme.Colors.destructive)
@@ -2028,14 +2052,19 @@ struct OutlinePlanningModelSheet: View {
                         .buttonStyle(.bordered)
                 }
             } else {
-                Picker("Model", selection: $selectedModelID) {
-                    ForEach(availableOptions) { option in
+                Picker("Model", selection: selectionBinding) {
+                    ForEach(pickerOptions) { option in
                         Text("\(option.displayName) · \(option.tier)").tag(option.id)
                     }
                 }
                 .pickerStyle(.menu)
 
-                if !availableOptions.contains(where: { $0.id == selectedModelID }) {
+                if let catalogMessage {
+                    Text(catalogMessage)
+                        .font(CathedralTheme.Typography.caption())
+                        .foregroundStyle(CathedralTheme.Colors.destructive)
+                }
+                if selectedOption?.isAvailable != true {
                     Text("Saved model \(selectedModelID) is temporarily unavailable. Refresh or choose another model; it will not be replaced automatically.")
                         .font(CathedralTheme.Typography.caption())
                         .foregroundStyle(CathedralTheme.Colors.destructive)
@@ -2058,7 +2087,7 @@ struct OutlinePlanningModelSheet: View {
                     .buttonStyle(.bordered)
                 Spacer()
                 Button {
-                    guard availableOptions.contains(where: { $0.id == selectedModelID }) else { return }
+                    guard catalogIsUsable, selectedOption?.isAvailable == true else { return }
                     isStarting = true
                     Task {
                         await onConfirm(selectedModelID, selectedReasoningEffort)
@@ -2072,46 +2101,74 @@ struct OutlinePlanningModelSheet: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isLoading || isStarting || selectedOption == nil)
+                .disabled(!catalogIsUsable || isStarting || selectedOption?.isAvailable != true)
             }
         }
         .padding(CathedralTheme.Spacing.lg)
         .presentationDetents([.medium])
         .presentationDragIndicator(.visible)
         .task { await loadModels() }
-        .onChange(of: selectedModelID) { _, newModelID in
-            hasUserSelectedModel = true
-            DiagnosticLog.write("outline-picker-selection modelID=\(newModelID)")
-            let defaultEffort = selectedOption?.catalogModel?.defaultReasoningEffort
-                ?? (OutlineSectionsModelCatalog.supportsReasoning(for: newModelID) ? rememberedReasoningEffort : nil)
-            selectedReasoningEffort = reasoningEfforts.contains(defaultEffort ?? "") ? defaultEffort : reasoningEfforts.first
-        }
+    }
+
+    private var selectionBinding: Binding<String> {
+        Binding(
+            get: { selectedModelID },
+            set: { newModelID in
+                hasUserSelectedModel = true
+                selectedModelID = newModelID
+                DiagnosticLog.write("outline-picker-selection modelID=\(newModelID)")
+                updateReasoning(for: newModelID, explicitSelection: true)
+            }
+        )
+    }
+
+    private func updateReasoning(for modelID: String, explicitSelection: Bool = false) {
+        let supported = OutlineSectionsModelCatalog.options(catalogModels: generationModels)
+            .first(where: { $0.id == modelID })?.catalogModel?.reasoningEfforts
+            ?? (OutlineSectionsModelCatalog.supportsReasoning(for: modelID) ? OutlineSectionsModelCatalog.reasoningEfforts : [])
+        let preferred = explicitSelection ? selectedReasoningEffort : (selectedReasoningEffort ?? rememberedReasoningEffort)
+        selectedReasoningEffort = supported.contains(preferred ?? "") ? preferred : supported.first
     }
 
     @MainActor
     private func loadModels() async {
+        guard !isRefreshing else { return }
+        requestGeneration += 1
+        let generation = requestGeneration
+        isRefreshing = true
+        isLoading = true
+        loadError = nil
+        generationModels = []
         do {
             let catalog = try await generationModelService.fetchCatalog()
+            guard generation == requestGeneration else { return }
             generationModels = catalog.models
+            catalogStatus = catalog.status
+            xaiStatus = catalog.xaiStatus
+            xaiCorrelationID = catalog.xaiCorrelationID
             // An explicit remembered choice is an identity contract. Keep it
             // even when the provider is temporarily absent; the Continue
             // guard below prevents a paid request until it is verified.
             if !hasUserSelectedModel {
                 if !rememberedModelID.isEmpty {
                     selectedModelID = rememberedModelID
-                } else if availableOptions.contains(where: { $0.id == OutlineSectionsModelCatalog.defaultID }) {
+                } else if pickerOptions.contains(where: { $0.id == OutlineSectionsModelCatalog.defaultID && $0.isAvailable }) {
                     selectedModelID = OutlineSectionsModelCatalog.defaultID
                 } else {
-                    selectedModelID = availableOptions.first?.id ?? OutlineSectionsModelCatalog.defaultID
+                    selectedModelID = pickerOptions.first(where: { $0.isAvailable })?.id ?? OutlineSectionsModelCatalog.defaultID
                 }
             }
-            let defaultEffort = selectedOption?.catalogModel?.defaultReasoningEffort
-                ?? (OutlineSectionsModelCatalog.supportsReasoning(for: selectedModelID) ? rememberedReasoningEffort : nil)
-            selectedReasoningEffort = reasoningEfforts.contains(defaultEffort ?? "") ? defaultEffort : reasoningEfforts.first
+            updateReasoning(for: selectedModelID)
         } catch {
+            guard generation == requestGeneration else { return }
+            generationModels = []
+            catalogStatus = "failed"
             loadError = error.localizedDescription
         }
-        isLoading = false
+        if generation == requestGeneration {
+            isLoading = false
+            isRefreshing = false
+        }
     }
 }
 
@@ -2140,6 +2197,8 @@ struct KickoffConfirmationSheet: View {
     @State private var selectedScope: String
     @State private var estimateError: String?
     @State private var hasLoadedModels = false
+    @State private var catalogStatus: String?
+    @State private var catalogFailure: String?
     @AppStorage(OutlineSectionsModelCatalog.preferenceKey) private var rememberedModelID = OutlineSectionsModelCatalog.defaultID
 
     // Coherence v2 (2026-08-20): pre-gen coherence check REMOVED.
@@ -2158,8 +2217,24 @@ struct KickoffConfirmationSheet: View {
     }
 
     private var selectedModel: OutlineSectionsModelCatalog.Option? {
-        OutlineSectionsModelCatalog.options(catalogModels: generationModels)
-            .first(where: { $0.id == selectedModelId })
+        pickerOptions.first(where: { $0.id == selectedModelId })
+    }
+
+    private var pickerOptions: [OutlineSectionsModelCatalog.Option] {
+        var options = OutlineSectionsModelCatalog.options(catalogModels: generationModels)
+        if let selectedModelId, !selectedModelId.isEmpty, !options.contains(where: { $0.id == selectedModelId }) {
+            options.insert(
+                .init(
+                    id: selectedModelId,
+                    tier: "Saved",
+                    displayName: selectedModelId,
+                    description: "This saved model is not present in the current approved catalog.",
+                    catalogModel: nil
+                ),
+                at: 0
+            )
+        }
+        return options
     }
 
     /// Mirrors run-outline's section walker so the confirmation sheet estimates
@@ -2195,7 +2270,9 @@ struct KickoffConfirmationSheet: View {
     private var canStart: Bool {
         // The whole-run estimate is informational. Per-call backend preflight
         // remains authoritative, so a low current balance must not disable Start.
-        !isStarting
+        !isStarting && hasLoadedModels && !isEstimating &&
+            (catalogStatus == "complete" || catalogStatus == "partial") &&
+            selectedModel?.isAvailable == true
     }
 
     var body: some View {
@@ -2279,9 +2356,13 @@ struct KickoffConfirmationSheet: View {
                 Text("Could not verify an available approved model. Try again before starting.")
                     .font(CathedralTheme.Typography.caption())
                     .foregroundStyle(CathedralTheme.Colors.destructive)
+                Button("Refresh model availability") {
+                    Task { await loadModelsAndEstimate() }
+                }
+                .buttonStyle(.bordered)
             } else {
                 Picker("Model", selection: $selectedModelId) {
-                    ForEach(OutlineSectionsModelCatalog.options(catalogModels: generationModels)) { option in
+                    ForEach(pickerOptions) { option in
                         Text("\(option.displayName) · \(option.tier)").tag(Optional(option.id))
                     }
                 }
@@ -2298,6 +2379,11 @@ struct KickoffConfirmationSheet: View {
                     }
                     .font(CathedralTheme.Typography.caption())
                     .foregroundStyle(selectedModel.isAvailable ? CathedralTheme.Colors.secondaryText : CathedralTheme.Colors.destructive)
+                }
+                if let catalogFailure {
+                    Text(catalogFailure)
+                        .font(CathedralTheme.Typography.caption())
+                        .foregroundStyle(CathedralTheme.Colors.destructive)
                 }
             }
         }
@@ -2358,8 +2444,10 @@ struct KickoffConfirmationSheet: View {
         self.onConfirm = onConfirm
         self.onCancel = onCancel
         self._generationModels = State(initialValue: [])
-        let approvedIDs = Set(OutlineSectionsModelCatalog.definitions.map { $0.id })
-        let initialModel = modelID.flatMap { approvedIDs.contains($0) ? $0 : nil } ?? OutlineSectionsModelCatalog.defaultID
+        // Preserve an explicit identity even when it is not in the known local
+        // catalog. The server remains the authority; the UI must not silently
+        // reinterpret it as Luna.
+        let initialModel = modelID ?? rememberedModelID
         self._selectedModelId = State(initialValue: initialModel)
         self._runEstimate = State(initialValue: nil)
         self._isEstimating = State(initialValue: false)
@@ -2396,13 +2484,26 @@ struct KickoffConfirmationSheet: View {
 
     @MainActor
     private func loadModelsAndEstimate() async {
+        guard !isEstimating else { return }
+        hasLoadedModels = false
+        catalogStatus = nil
+        catalogFailure = nil
+        generationModels = []
         do {
-            generationModels = try await generationModelService.fetchEnabledModels()
+            let catalog = try await generationModelService.fetchCatalog()
+            generationModels = catalog.models
+            catalogStatus = catalog.status
+            if catalog.status == "failed" {
+                catalogFailure = "The model catalog could not be verified. Retry before starting."
+            } else if let xaiStatus = catalog.xaiStatus, xaiStatus != "success" {
+                catalogFailure = "Grok status: (xaiStatus.replacingOccurrences(of: "_", with: " ")). OpenAI remains available."
+            }
             if modelID == nil {
                 selectedModelId = rememberedModelID
             }
         } catch {
             generationModels = []
+            catalogStatus = "failed"
             estimateError = "Could not verify model availability: \(error.localizedDescription)"
         }
         // Guard the initial state assignment above from triggering a second
