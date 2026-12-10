@@ -1009,9 +1009,6 @@ export class XAIProvider implements LLMProvider {
       model,
       input,
       store: false,
-      // xAI documents search as enabled by default for some Responses flows.
-      // Explicitly disable it: StoryDonkey never opts into separately billed tools.
-      search_parameters: { mode: "off" },
     };
     if (!options?.omitOutputLimit && maxTokens > 0) body.max_output_tokens = maxTokens;
     if (options?.reasoningEffort) body.reasoning = { effort: options.reasoningEffort };
