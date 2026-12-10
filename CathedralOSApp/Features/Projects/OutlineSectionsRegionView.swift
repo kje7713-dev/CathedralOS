@@ -2126,12 +2126,17 @@ struct OutlinePlanningModelSheet: View {
         )
     }
 
-    private func updateReasoning(for modelID: String, explicitSelection: Bool = false) {
-        let supported = OutlineSectionsModelCatalog.options(catalogModels: generationModels)
-            .first(where: { $0.id == modelID })?.catalogModel?.reasoningEfforts
+    private func updateReasoning(for modelID: String, explicitSelection _: Bool = false) {
+        let catalogModel = OutlineSectionsModelCatalog.options(catalogModels: generationModels)
+            .first(where: { $0.id == modelID })?.catalogModel
+        let supported = catalogModel?.reasoningEfforts
             ?? (OutlineSectionsModelCatalog.supportsReasoning(for: modelID) ? OutlineSectionsModelCatalog.reasoningEfforts : [])
-        let preferred = explicitSelection ? selectedReasoningEffort : (selectedReasoningEffort ?? rememberedReasoningEffort)
-        selectedReasoningEffort = supported.contains(preferred ?? "") ? preferred : supported.first
+        selectedReasoningEffort = GenerationModelSelectionPolicy.resolvedReasoningEffort(
+            explicit: selectedReasoningEffort,
+            remembered: rememberedReasoningEffort,
+            catalogDefault: catalogModel?.defaultReasoningEffort,
+            supported: supported
+        )
     }
 
     @MainActor
@@ -2504,7 +2509,7 @@ struct KickoffConfirmationSheet: View {
             if catalog.status == "failed" {
                 catalogFailure = "The model catalog could not be verified. Retry before starting."
             } else if let xaiStatus = catalog.xaiStatus, xaiStatus != "success" {
-                catalogFailure = "Grok status: (xaiStatus.replacingOccurrences(of: "_", with: " ")). OpenAI remains available."
+                catalogFailure = "Grok status: \(xaiStatus.replacingOccurrences(of: "_", with: " ")). OpenAI remains available."
             }
             if modelID == nil {
                 selectedModelId = rememberedModelID

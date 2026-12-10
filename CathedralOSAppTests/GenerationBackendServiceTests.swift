@@ -93,6 +93,39 @@ final class OutlinePlanningModelPickerTests: XCTestCase {
             "grok-future"
         )
     }
+
+    func testReasoningPrecedenceUsesExplicitRememberedCatalogThenFirstSupported() {
+        XCTAssertEqual(
+            GenerationModelSelectionPolicy.resolvedReasoningEffort(
+                explicit: "high", remembered: "medium", catalogDefault: "low", supported: ["low", "medium", "high"]
+            ), "high"
+        )
+        XCTAssertEqual(
+            GenerationModelSelectionPolicy.resolvedReasoningEffort(
+                explicit: "unsupported", remembered: "medium", catalogDefault: "high", supported: ["low", "medium", "high"]
+            ), "medium"
+        )
+        XCTAssertEqual(
+            GenerationModelSelectionPolicy.resolvedReasoningEffort(
+                explicit: nil, remembered: nil, catalogDefault: "high", supported: ["low", "medium", "high"]
+            ), "high"
+        )
+        XCTAssertEqual(
+            GenerationModelSelectionPolicy.resolvedReasoningEffort(
+                explicit: nil, remembered: nil, catalogDefault: nil, supported: ["low", "medium", "high"]
+            ), "low"
+        )
+    }
+
+    func testUnavailableSavedModelRemainsExplicitAfterRefreshWithoutFallback() {
+        XCTAssertEqual(
+            GenerationModelSelectionPolicy.preserveExplicitID("grok-4.7", rememberedID: "grok-4.3", defaultID: "gpt-6-luna"),
+            "grok-4.7"
+        )
+        XCTAssertFalse(GenerationModelSelectionPolicy.canSubmit(
+            selectedID: "grok-4.7", models: [], catalogStatus: "complete", isRefreshing: false
+        ))
+    }
 }
 
 // MARK: - Helpers

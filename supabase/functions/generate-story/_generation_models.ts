@@ -13,6 +13,7 @@ export const XAI_DISCOVERY_MAX_ATTEMPTS = 2;
 /** Absolute budget for one catalog evaluation, including body reads and backoff. */
 export const XAI_DISCOVERY_DEADLINE_MS = 9_500;
 export const XAI_DISCOVERY_CACHE_TTL_MS = 60_000;
+const XAI_DISCOVERY_CACHE_MAX_ENTRIES = 8;
 
 export type XAIAvailabilityStatus =
   | "success"
@@ -339,9 +340,13 @@ export class SupabaseGenerationModelStore implements GenerationModelStore {
       this.lastDiagnostics = { ...this.lastDiagnostics, xai: result };
       return result;
     }
+    const cacheKey = await credentialCacheKey(this.xaiApiKey);
     const cache = xaiAvailabilityCache.get(this.fetchImpl) ?? new Map();
     xaiAvailabilityCache.set(this.fetchImpl, cache);
-    const cached = cache.get(this.xaiApiKey);
+    for (const [key, entry] of cache) {
+      if (entry.expiresAt <= Date.now()) cache.delete(key);
+    }
+    const cached = cache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       const result = { ...cached.value, cacheHit: true };
       this.lastDiagnostics = { ...this.lastDiagnostics, xai: result };
@@ -349,24 +354,29 @@ export class SupabaseGenerationModelStore implements GenerationModelStore {
     }
     const inflight = xaiDiscoveryInFlight.get(this.fetchImpl) ?? new Map();
     xaiDiscoveryInFlight.set(this.fetchImpl, inflight);
-    let discovery = inflight.get(this.xaiApiKey);
+    let discovery = inflight.get(cacheKey);
     if (!discovery) {
       discovery = discoverXAIModels(this.fetchImpl, this.xaiApiKey);
-      inflight.set(this.xaiApiKey, discovery);
+      inflight.set(cacheKey, discovery);
     }
     const result = await discovery;
     // Only positive discovery is cached. A failed probe must be retried on a
     // later catalog evaluation so transient outages and credential rotation
     // cannot be mistaken for a durable empty model list.
     if (result.status === "success") {
-      cache.set(this.xaiApiKey, {
+      cache.set(cacheKey, {
         value: result,
         expiresAt: Date.now() + XAI_DISCOVERY_CACHE_TTL_MS,
       });
+      while (cache.size > XAI_DISCOVERY_CACHE_MAX_ENTRIES) {
+        const oldest = cache.keys().next().value;
+        if (typeof oldest === "string") cache.delete(oldest);
+        else break;
+      }
     } else {
-      cache.delete(this.xaiApiKey);
+      cache.delete(cacheKey);
     }
-    inflight.delete(this.xaiApiKey);
+    inflight.delete(cacheKey);
     this.lastDiagnostics = { ...this.lastDiagnostics, xai: result };
     return result;
   }
@@ -476,6 +486,16 @@ export class SupabaseGenerationModelStore implements GenerationModelStore {
   }
 }
 
+async function credentialCacheKey(apiKey: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(apiKey),
+  );
+  return Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0")
+  ).join("");
+}
+
 function classifyXAIStatus(status: number): XAIAvailabilityStatus {
   if (status === 401) return "authentication_failed";
   if (status === 403) return "permission_denied";
@@ -490,6 +510,38 @@ function classifyXAIStatus(status: number): XAIAvailabilityStatus {
 function retryableXAIStatus(status: XAIAvailabilityStatus): boolean {
   return status === "rate_limited" || status === "provider_failure" ||
     status === "network_failure" || status === "timeout";
+}
+
+async function withDiscoveryDeadline<T>(
+  operation: Promise<T>,
+  signal: AbortSignal,
+  deadlineAt: number,
+): Promise<T> {
+  const remainingMs = Math.max(0, deadlineAt - performance.now());
+  if (remainingMs <= 0) throw new DOMException("deadline", "AbortError");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new DOMException("aborted", "AbortError"));
+    if (signal.aborted) onAbort!();
+    else signal.addEventListener("abort", onAbort!, { once: true });
+    timer = setTimeout(() => reject(new DOMException("deadline", "AbortError")), remainingMs);
+  });
+  try {
+    return await Promise.race([operation, aborted]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
+function retryAfterMs(response: Response): number {
+  const value = response.headers.get("retry-after")?.trim();
+  if (!value) return 0;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds * 1000);
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? Math.max(0, date - Date.now()) : 0;
 }
 
 async function discoverXAIModels(
@@ -511,18 +563,19 @@ async function discoverXAIModels(
       () => controller.abort(),
       attemptTimeoutMs,
     );
+    let retryDelayMs = 0;
     try {
-      const response = await Promise.race([
+      const response = await withDiscoveryDeadline(
         fetchImpl(`${XAI_API_BASE_URL}/models`, {
           headers: { Authorization: `Bearer ${apiKey}` },
           signal: controller.signal,
         }),
-        new Promise<Response>((_, reject) => {
-          setTimeout(() => reject(new DOMException("deadline", "AbortError")), remainingMs);
-        }),
-      ]);
+        controller.signal,
+        deadlineAt,
+      );
       if (!response.ok) {
         const status = classifyXAIStatus(response.status);
+        retryDelayMs = retryAfterMs(response);
         lastFailure = {
           status,
           modelIDs: [],
@@ -538,20 +591,18 @@ async function discoverXAIModels(
       } else {
         let json: unknown;
         try {
-          const bodyRemainingMs = Math.max(1, deadlineAt - performance.now());
-          json = await Promise.race([
+          json = await withDiscoveryDeadline(
             response.json(),
-            new Promise<never>((_, reject) => {
-              setTimeout(() => reject(new DOMException("deadline", "AbortError")), bodyRemainingMs);
-            }),
-          ]);
+            controller.signal,
+            deadlineAt,
+          );
         } catch (error) {
-          const timeoutStatus = performance.now() >= deadlineAt
+          const timeoutStatus: XAIAvailabilityStatus = performance.now() >= deadlineAt
             ? "deadline_exceeded"
             : error instanceof DOMException && error.name === "AbortError"
             ? "timeout"
             : "malformed_response";
-          return {
+          const failure = {
             status: timeoutStatus,
             modelIDs: [],
             checkedAt: new Date().toISOString(),
@@ -562,6 +613,11 @@ async function discoverXAIModels(
             cacheHit: false,
             attempts,
           };
+          if (retryableXAIStatus(timeoutStatus)) {
+            lastFailure = failure;
+            continue;
+          }
+          return failure;
         }
         const data = (json as { data?: unknown })?.data;
         if (
@@ -620,7 +676,10 @@ async function discoverXAIModels(
       clearTimeout(timeout);
     }
     if (attempt < XAI_DISCOVERY_MAX_ATTEMPTS) {
-      const delayMs = Math.min(100, Math.max(0, deadlineAt - performance.now()));
+      const delayMs = Math.min(
+        Math.max(100, retryDelayMs),
+        Math.max(0, deadlineAt - performance.now()),
+      );
       if (delayMs <= 0) break;
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }

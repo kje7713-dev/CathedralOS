@@ -66,6 +66,16 @@ enum GenerationModelSelectionPolicy {
         if !rememberedID.isEmpty { return rememberedID }
         return defaultID
     }
+
+    static func resolvedReasoningEffort(
+        explicit: String?,
+        remembered: String?,
+        catalogDefault: String?,
+        supported: [String]
+    ) -> String? {
+        [explicit, remembered, catalogDefault].compactMap { $0 }
+            .first(where: { supported.contains($0) }) ?? supported.first
+    }
 }
 
 struct GenerationModelCatalog: Equatable {

@@ -15,8 +15,9 @@ ORIGINAL = ROOT / "original-assignment.md"
 RESULTS = ROOT / "validation-results.json"
 LOCK = ROOT / "requirements-immutable.sha256"
 EXPECTED_IDS = [f"XAI-{i:03d}" for i in range(1, 49)]
-STATUSES = {"PASS", "FAIL", "BLOCKED", "NOT IMPLEMENTED"}
+STATUSES = {"PASS", "FAIL", "BLOCKED", "OWNER_HANDOFF", "NOT IMPLEMENTED"}
 EVIDENCE_CLASSES = {"source", "test", "ci", "live", "review", "blocker"}
+OWNER_HANDOFF_CLASS = "owner_handoff"
 
 
 def sha(path: Path) -> str:
@@ -31,6 +32,14 @@ def manifest_rows(text: str):
     return pattern.findall(text)
 
 
+def immutable_requirement_rows(text: str):
+    pattern = re.compile(
+        r"^\|\s*(XAI-\d{3})\s*\|\s*(engineering|owner_handoff)\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|$",
+        re.MULTILINE,
+    )
+    return pattern.findall(text)
+
+
 def current_commit() -> str | None:
     try:
         return subprocess.check_output(
@@ -38,6 +47,40 @@ def current_commit() -> str | None:
         ).strip()
     except Exception:
         return None
+
+
+def git(*args: str) -> str:
+    return subprocess.check_output(
+        ["git", *args], cwd=Path(__file__).resolve().parents[1], text=True
+    ).strip()
+
+
+def revision_is_valid(revision: object, evidence_only: object = False) -> bool:
+    """Accept current-head evidence, or a verified ancestor for docs-only updates."""
+    head = current_commit()
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        return False
+    if revision == head:
+        return True
+    if evidence_only is not True:
+        return False
+    try:
+        git("merge-base", "--is-ancestor", revision, head)
+        changed = git("diff", "--name-only", f"{revision}..{head}").splitlines()
+    except subprocess.CalledProcessError:
+        return False
+    allowed = ("docs/assignments/2026-12-10-xai-grok-operational/", "docs/pr-plans/")
+    return bool(changed) and all(path.startswith(allowed) for path in changed)
+
+
+def ref_exists(root: Path, ref: object) -> bool:
+    if not isinstance(ref, str) or not ref.strip():
+        return False
+    path_text = ref.split("#", 1)[0]
+    path = root / path_text
+    if path_text.startswith("/"):
+        path = Path(path_text)
+    return path.exists()
 
 
 def validate(root: Path = ROOT) -> list[str]:
@@ -72,7 +115,12 @@ def validate(root: Path = ROOT) -> list[str]:
         errors.append("validation results must contain each requirement ID exactly once")
     result_map = {item.get("id"): item for item in result_rows if isinstance(item, dict)}
     head = current_commit()
-    for rid, _atomic, _criterion, manifest_status, _ref in rows:
+    immutable_rows = immutable_requirement_rows(immutable.read_text()) if immutable.exists() else []
+    immutable_map = {row[0]: row for row in immutable_rows}
+    for rid, atomic, criterion, manifest_status, _ref in rows:
+        immutable_row = immutable_map.get(rid)
+        if not immutable_row or atomic != immutable_row[2] or criterion != immutable_row[3]:
+            errors.append(f"{rid}: mutable manifest requirement text differs from immutable definition")
         item = result_map.get(rid)
         if not item:
             errors.append(f"{rid}: missing validation result")
@@ -89,18 +137,31 @@ def validate(root: Path = ROOT) -> list[str]:
             for ev in evidence:
                 if not isinstance(ev, dict) or ev.get("class") not in EVIDENCE_CLASSES or not ev.get("ref"):
                     errors.append(f"{rid}: malformed structured evidence")
-        commit = item.get("implementation_commit")
-        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
-            errors.append(f"{rid}: implementation commit required")
+        commit = item.get("implementation_commit") or payload.get("implementation_commit")
+        if not revision_is_valid(commit, item.get("evidence_only") is True):
+            errors.append(f"{rid}: stale or unverified implementation evidence")
+        if not item.get("tests") or not item.get("observed"):
+            errors.append(f"{rid}: named tests and observed result required")
+        for ev in evidence or []:
+            if not ref_exists(root, ev.get("ref")):
+                errors.append(f"{rid}: evidence reference does not exist")
+            if ev.get("class") == "ci" and ev.get("terminal") is not True:
+                errors.append(f"{rid}: hosted CI evidence must be terminal")
         if status == "PASS":
             classes = {ev.get("class") for ev in evidence if isinstance(ev, dict)}
             if item.get("operational") is True and "live" not in classes:
                 errors.append(f"{rid}: operational PASS requires live evidence")
             if not item.get("summary"):
                 errors.append(f"{rid}: PASS requires evidence summary")
+            if re.search(r"\b(pending|queued|running|in progress)\b", str(item.get("summary")), re.I):
+                errors.append(f"{rid}: pending CI cannot be represented as PASS")
         if status in {"BLOCKED", "FAIL", "NOT IMPLEMENTED"} and not item.get("blocker"):
             errors.append(f"{rid}: unresolved result requires blocker")
-        if status != "PASS":
+        owner_handoff = immutable_row and immutable_row[1] == OWNER_HANDOFF_CLASS
+        if owner_handoff:
+            if status not in {"OWNER_HANDOFF", "PASS"}:
+                errors.append(f"{rid}: owner handoff is not prepared")
+        elif status != "PASS":
             errors.append(f"{rid}: {status}")
     return errors
 
