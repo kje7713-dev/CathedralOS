@@ -35,7 +35,7 @@ Implementation under validation: `abb851655f8f4c4bdbebc2c4b0c6756c1c09a011`. Own
 | XAI-028 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
 | XAI-029 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
 | XAI-030 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
-| XAI-031 | BLOCKED | CathedralOSApp/Features/Projects/OutlineSectionsRegionView.swift:2120-2180 | hosted exact-head CI | blocker | Awaiting terminal hosted validation. | Hosted exact-head validation pending. |
+| XAI-031 | PASS | CathedralOSApp/Features/Projects/OutlineSectionsRegionView.swift:2120-2180 | iOS Build run 48645316462 | ci | Exact-head iOS Build, XCTest, and StoreKit suites passed for implementation head eaaac9dd. | None. |
 | XAI-032 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
 | XAI-033 | OWNER_HANDOFF | supabase/functions/generate-story/_generation_models.ts:1 | owner smoke-test procedure | source | Prepared; live execution reserved for Kevin. | Owner execution reserved. |
 | XAI-034 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
@@ -43,7 +43,7 @@ Implementation under validation: `abb851655f8f4c4bdbebc2c4b0c6756c1c09a011`. Own
 | XAI-036 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
 | XAI-037 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
 | XAI-038 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
-| XAI-039 | BLOCKED | docs/assignments/2026-12-10-xai-grok-operational/validation-results.json:1 | hosted exact-head CI | blocker | Awaiting terminal hosted validation. | Hosted exact-head validation pending. |
+| XAI-039 | PASS | docs/assignments/2026-12-10-xai-grok-operational/validation-results.json:1 | Deno CI run 48645316021; iOS Build run 48645316462; pgTAP terminal | ci | Exact-head hosted Deno, pricing pgTAP, Release Guards, iOS Build, XCTest, and StoreKit validation passed. | None. |
 | XAI-040 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
 | XAI-041 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
 | XAI-042 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |

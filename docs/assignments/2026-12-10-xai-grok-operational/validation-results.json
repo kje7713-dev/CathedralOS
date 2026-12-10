@@ -15,7 +15,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -32,7 +32,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -49,7 +49,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -66,7 +66,7 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "owner smoke-test procedure",
       "observed": "Procedure prepared; live execution reserved for Kevin."
     },
@@ -83,7 +83,7 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "owner smoke-test procedure",
       "observed": "Procedure prepared; live execution reserved for Kevin."
     },
@@ -100,7 +100,7 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "owner smoke-test procedure",
       "observed": "Procedure prepared; live execution reserved for Kevin."
     },
@@ -117,7 +117,7 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -134,7 +134,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -151,7 +151,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -168,7 +168,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -185,7 +185,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -202,7 +202,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -219,7 +219,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -236,7 +236,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -253,7 +253,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -270,7 +270,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -287,7 +287,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -304,7 +304,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -321,7 +321,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -338,7 +338,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -355,7 +355,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -372,7 +372,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -389,7 +389,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -406,7 +406,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -423,7 +423,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -440,7 +440,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -457,7 +457,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -474,7 +474,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -491,7 +491,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -508,26 +508,34 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-031",
-      "status": "BLOCKED",
+      "status": "PASS",
       "implementation_commit": "eaaac9dd2a8b5442d2ae234d83247e8086ef3140",
       "evidence": [
         {
-          "class": "blocker",
-          "ref": "evidence.md#XAI-031"
+          "class": "ci",
+          "ref": "../../../.github/workflows/ios.yml",
+          "terminal": true,
+          "run": "https://github.com/kje7713-dev/CathedralOS/actions/runs/48645316462"
+        },
+        {
+          "class": "ci",
+          "ref": "../../../.github/workflows/pr-521-ci.yml",
+          "terminal": true,
+          "run": "https://github.com/kje7713-dev/CathedralOS/actions/runs/48645316021"
         }
       ],
-      "summary": "Code and deterministic evidence are complete; terminal hosted validation for the final head is pending.",
-      "blocker": "Awaiting terminal hosted validation for the final implementation head.",
+      "summary": "Exact-head hosted validation passed for implementation head eaaac9dd.",
+      "blocker": null,
       "operational": false,
-      "evidence_only": false,
-      "tests": "hosted exact-head iOS/CI validation",
-      "observed": "Focused deterministic validation passed; exact-head hosted validation is pending."
+      "evidence_only": true,
+      "tests": "GitHub Actions exact-head hosted CI: iOS Build/XCTest/StoreKit and Deno/pgTAP suites",
+      "observed": "Terminal hosted checks passed."
     },
     {
       "id": "XAI-032",
@@ -542,7 +550,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -559,7 +567,7 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "owner smoke-test procedure",
       "observed": "Procedure prepared; live execution reserved for Kevin."
     },
@@ -576,7 +584,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -593,7 +601,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -610,7 +618,7 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -627,7 +635,7 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -644,26 +652,34 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-039",
-      "status": "BLOCKED",
+      "status": "PASS",
       "implementation_commit": "eaaac9dd2a8b5442d2ae234d83247e8086ef3140",
       "evidence": [
         {
-          "class": "blocker",
-          "ref": "evidence.md#XAI-039"
+          "class": "ci",
+          "ref": "../../../.github/workflows/ios.yml",
+          "terminal": true,
+          "run": "https://github.com/kje7713-dev/CathedralOS/actions/runs/48645316462"
+        },
+        {
+          "class": "ci",
+          "ref": "../../../.github/workflows/pr-521-ci.yml",
+          "terminal": true,
+          "run": "https://github.com/kje7713-dev/CathedralOS/actions/runs/48645316021"
         }
       ],
-      "summary": "Code and deterministic evidence are complete; terminal hosted validation for the final head is pending.",
-      "blocker": "Awaiting terminal hosted validation for the final implementation head.",
+      "summary": "Exact-head hosted validation passed for implementation head eaaac9dd.",
+      "blocker": null,
       "operational": false,
-      "evidence_only": false,
-      "tests": "hosted exact-head iOS/CI validation",
-      "observed": "Focused deterministic validation passed; exact-head hosted validation is pending."
+      "evidence_only": true,
+      "tests": "GitHub Actions exact-head hosted CI: iOS Build/XCTest/StoreKit and Deno/pgTAP suites",
+      "observed": "Terminal hosted checks passed."
     },
     {
       "id": "XAI-040",
@@ -678,7 +694,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -695,7 +711,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -712,7 +728,7 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
@@ -729,7 +745,7 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "owner smoke-test procedure",
       "observed": "Procedure prepared; live execution reserved for Kevin."
     },
@@ -746,7 +762,7 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "owner smoke-test procedure",
       "observed": "Procedure prepared; live execution reserved for Kevin."
     },
@@ -763,7 +779,7 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "owner smoke-test procedure",
       "observed": "Procedure prepared; live execution reserved for Kevin."
     },
@@ -780,7 +796,7 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "owner smoke-test procedure",
       "observed": "Procedure prepared; live execution reserved for Kevin."
     },
@@ -797,7 +813,7 @@
       "summary": "Completion gate enforces unresolved engineering requirements and does not declare completion early.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "scripts/test_assignment_completion_gate.py::test_incomplete_manifest_rejected",
       "observed": "Gate exits nonzero for unresolved engineering requirements and rejects incomplete manifests."
     },
@@ -814,7 +830,7 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": false,
+      "evidence_only": true,
       "tests": "owner smoke-test procedure",
       "observed": "Procedure prepared; live execution reserved for Kevin."
     }

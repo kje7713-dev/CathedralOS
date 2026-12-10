@@ -36,7 +36,7 @@
 | XAI-028 | Preserve remembered/explicit Grok; no Luna substitution. | Picker code/test/CI demonstrate identity preservation. | PASS | evidence.md#XAI-028 |
 | XAI-029 | Block paid submission until selected model verified. | Existing kickoff guard and iOS tests/CI pass. | PASS | evidence.md#XAI-029 |
 | XAI-030 | Show availability/refresh and preserve reasoning. | UI code retains unavailable ID, offers refresh, preserves effort. | PASS | evidence.md#XAI-030 |
-| XAI-031 | Prevent stale catalog response overwriting explicit choice. | `hasUserSelectedModel` prevents async load from applying after user interaction; exact-head iOS CI passes. | BLOCKED | evidence.md#XAI-031 |
+| XAI-031 | Prevent stale catalog response overwriting explicit choice. | `hasUserSelectedModel` prevents async load from applying after user interaction; exact-head iOS CI passes. | PASS | evidence.md#XAI-031 |
 | XAI-032 | Apply no-fallback behavior to outline and prose. | Both picker paths verified. | PASS | evidence.md#XAI-032 |
 | XAI-033 | Verify exact identity end-to-end/no fallback. | Provider request/persisted attempt/settlement evidence for live Grok run. | OWNER_HANDOFF | evidence.md#XAI-033 |
 | XAI-034 | Verify xAI adapter request contract separately for both models. | Adapter tests/docs evidence for endpoint, reasoning, schema, limits, usage. | PASS | evidence.md#XAI-034 |
@@ -44,7 +44,7 @@
 | XAI-036 | Add discovery error/partial/recovery/dedup/cache tests. | Deterministic production-path tests pass. | PASS | evidence.md#XAI-036 |
 | XAI-037 | Add downstream/preflight/settlement identity tests. | Affected billing/provider tests pass with zero preflight charge coverage. | PASS | evidence.md#XAI-037 |
 | XAI-038 | Add iOS selection/request/recovery tests. | iOS CI tests pass; exact request/identity behavior covered. | PASS | evidence.md#XAI-038 |
-| XAI-039 | Run affected regression suites. | Exact-head CI and focused results recorded. | BLOCKED | evidence.md#XAI-039 |
+| XAI-039 | Run affected regression suites. | Exact-head CI and focused results recorded. | PASS | evidence.md#XAI-039 |
 | XAI-040 | Update four-gate smoke-test document. | Doc has A/B/C/D and statuses. | PASS | evidence.md#XAI-040 |
 | XAI-041 | Preserve prohibited-scope constraints. | Diff contains no creative/pipeline/billing redesign, forced DB availability, key rotation, or deployment. | PASS | evidence.md#XAI-041 |
 | XAI-042 | Produce focused PR and evidence matrix. | PR URL/head, files, tests, versions, and per-ID evidence exist. | PASS | evidence.md#XAI-042 |
