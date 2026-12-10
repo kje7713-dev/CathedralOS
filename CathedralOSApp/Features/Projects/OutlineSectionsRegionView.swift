@@ -2451,7 +2451,11 @@ struct KickoffConfirmationSheet: View {
         // Preserve an explicit identity even when it is not in the known local
         // catalog. The server remains the authority; the UI must not silently
         // reinterpret it as Luna.
-        let initialModel = modelID ?? rememberedModelID
+        let initialModel = GenerationModelSelectionPolicy.preserveExplicitID(
+            modelID,
+            rememberedID: rememberedModelID,
+            defaultID: OutlineSectionsModelCatalog.defaultID
+        )
         self._selectedModelId = State(initialValue: initialModel)
         self._runEstimate = State(initialValue: nil)
         self._isEstimating = State(initialValue: false)

@@ -43,6 +43,31 @@ struct GenerationModelOption: Codable, Equatable, Identifiable {
     }
 }
 
+/// Pure selection guards shared by model-picker surfaces and XCTest. The
+/// server catalog remains authoritative; this helper only prevents stale or
+/// incompatible client state from reaching a paid request.
+enum GenerationModelSelectionPolicy {
+    static func proseModels(_ models: [GenerationModelOption]) -> [GenerationModelOption] {
+        models.filter { $0.supportsProse != false }
+    }
+
+    static func canSubmit(
+        selectedID: String,
+        models: [GenerationModelOption],
+        catalogStatus: String?,
+        isRefreshing: Bool
+    ) -> Bool {
+        guard !isRefreshing, catalogStatus == "complete" || catalogStatus == "partial" else { return false }
+        return proseModels(models).contains { $0.id == selectedID }
+    }
+
+    static func preserveExplicitID(_ explicitID: String?, rememberedID: String, defaultID: String) -> String {
+        if let explicitID, !explicitID.isEmpty { return explicitID }
+        if !rememberedID.isEmpty { return rememberedID }
+        return defaultID
+    }
+}
+
 struct GenerationModelCatalog: Equatable {
     let status: String
     let models: [GenerationModelOption]

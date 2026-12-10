@@ -55,6 +55,44 @@ final class OutlinePlanningModelPickerTests: XCTestCase {
         XCTAssertEqual(OutlineSectionsModelCatalog.defaultID, "gpt-6-luna")
         XCTAssertNotNil(options.first(where: { $0.id == "grok-4.3" })?.catalogModel)
     }
+
+    func testProseSelectionExcludesModelsThatDoNotSupportProse() {
+        let grok = GenerationModelOption(
+            id: "grok-4.7", displayName: "Grok 4.7", description: nil,
+            inputCreditRate: 1, outputCreditRate: 1, minimumChargeCredits: 0.25,
+            maxOutputTokens: nil, sortOrder: 1, provider: "xai", providerModel: "grok-4.7",
+            reasoningEfforts: ["low", "high"], defaultReasoningEffort: "low",
+            supportsOutline: true, supportsProse: true
+        )
+        let outlineOnly = GenerationModelOption(
+            id: "outline-only", displayName: "Outline only", description: nil,
+            inputCreditRate: 1, outputCreditRate: 1, minimumChargeCredits: 0.25,
+            maxOutputTokens: nil, sortOrder: 2, provider: "xai", providerModel: "outline-only",
+            reasoningEfforts: nil, defaultReasoningEffort: nil,
+            supportsOutline: true, supportsProse: false
+        )
+        XCTAssertEqual(GenerationModelSelectionPolicy.proseModels([grok, outlineOnly]).map(\.id), ["grok-4.7"])
+    }
+
+    func testPaidSubmissionRequiresCurrentVerifiedCatalog() {
+        let grok = GenerationModelOption(
+            id: "grok-4.3", displayName: "Grok 4.3", description: nil,
+            inputCreditRate: 1, outputCreditRate: 1, minimumChargeCredits: 0.25,
+            maxOutputTokens: nil, sortOrder: 1, provider: "xai", providerModel: "grok-4.3",
+            reasoningEfforts: ["low"], defaultReasoningEffort: "low",
+            supportsOutline: true, supportsProse: true
+        )
+        XCTAssertTrue(GenerationModelSelectionPolicy.canSubmit(selectedID: "grok-4.3", models: [grok], catalogStatus: "partial", isRefreshing: false))
+        XCTAssertFalse(GenerationModelSelectionPolicy.canSubmit(selectedID: "grok-4.3", models: [grok], catalogStatus: "failed", isRefreshing: false))
+        XCTAssertFalse(GenerationModelSelectionPolicy.canSubmit(selectedID: "grok-4.3", models: [grok], catalogStatus: "complete", isRefreshing: true))
+    }
+
+    func testExplicitUnknownModelIdentityIsPreserved() {
+        XCTAssertEqual(
+            GenerationModelSelectionPolicy.preserveExplicitID("grok-future", rememberedID: "gpt-6-luna", defaultID: "gpt-6-luna"),
+            "grok-future"
+        )
+    }
 }
 
 // MARK: - Helpers

@@ -1562,11 +1562,12 @@ struct ProjectDetailView: View {
     }
 
     private var selectedModel: GenerationModelOption? {
-        generationModels.first(where: { $0.id == selectedModelId && $0.supportsProse != false })
+        GenerationModelSelectionPolicy.proseModels(generationModels)
+            .first(where: { $0.id == selectedModelId })
     }
 
     private var proseModels: [GenerationModelOption] {
-        generationModels.filter { $0.supportsProse != false }
+        GenerationModelSelectionPolicy.proseModels(generationModels)
     }
 
     private var modelPicker: some View {
@@ -2044,7 +2045,12 @@ struct ProjectDetailView: View {
               generationCatalog?.status == "complete" || generationCatalog?.status == "partial",
               let selectedModel,
               selectedModel.id == selectedModelId,
-              selectedModel.supportsProse != false else {
+              GenerationModelSelectionPolicy.canSubmit(
+                  selectedID: selectedModelId,
+                  models: generationModels,
+                  catalogStatus: generationCatalog?.status,
+                  isRefreshing: isLoadingGenerationModels
+              ) else {
             generationError = "Refresh model availability and choose a verified prose model before starting."
             isGenerating = false
             return
