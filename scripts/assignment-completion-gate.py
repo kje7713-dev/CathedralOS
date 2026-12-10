@@ -90,7 +90,7 @@ def validate(root: Path = ROOT) -> list[str]:
                 if not isinstance(ev, dict) or ev.get("class") not in EVIDENCE_CLASSES or not ev.get("ref"):
                     errors.append(f"{rid}: malformed structured evidence")
         commit = item.get("implementation_commit")
-        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{7,40}", commit):
+        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
             errors.append(f"{rid}: implementation commit required")
         elif head and len(commit) == 40 and commit != head:
             errors.append(f"{rid}: stale implementation evidence ({commit} != {head})")
