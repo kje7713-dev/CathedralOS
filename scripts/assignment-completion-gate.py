@@ -26,7 +26,7 @@ def sha(path: Path) -> str:
 
 def manifest_rows(text: str):
     pattern = re.compile(
-        r"^\|\s*(XAI-\d{3})\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|\s*(PASS|FAIL|BLOCKED|NOT IMPLEMENTED)\s*\|\s*(.*?)\s*\|$",
+        r"^\|\s*(XAI-\d{3})\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|\s*(PASS|FAIL|BLOCKED|OWNER_HANDOFF|NOT IMPLEMENTED)\s*\|\s*(.*?)\s*\|$",
         re.MULTILINE,
     )
     return pattern.findall(text)

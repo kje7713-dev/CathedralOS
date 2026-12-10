@@ -21,7 +21,7 @@ class CompletionGateTests(unittest.TestCase):
         temp, root = self.fixture()
         try:
             errors = gate.validate(root)
-            self.assertTrue(any("XAI-004: BLOCKED" in error for error in errors))
+            self.assertTrue(any("XAI-031: BLOCKED" in error for error in errors))
         finally:
             shutil.rmtree(temp)
 
@@ -65,6 +65,75 @@ class CompletionGateTests(unittest.TestCase):
             errors = gate.validate(root)
             self.assertFalse(any("immutable checkpoint mismatch" in error for error in errors))
             self.assertFalse(any("XAI-004: BLOCKED" in error for error in errors))
+        finally:
+            shutil.rmtree(temp)
+
+    def test_stale_implementation_evidence_is_rejected(self):
+        temp, root = self.fixture()
+        try:
+            payload = json.loads((root / "validation-results.json").read_text())
+            payload["implementation_commit"] = "a" * 40
+            for row in payload["results"]:
+                row["implementation_commit"] = "a" * 40
+            (root / "validation-results.json").write_text(json.dumps(payload))
+            errors = gate.validate(root)
+            self.assertTrue(any("stale or unverified implementation evidence" in error for error in errors))
+        finally:
+            shutil.rmtree(temp)
+
+    def test_nonexistent_evidence_reference_is_rejected(self):
+        temp, root = self.fixture()
+        try:
+            payload = json.loads((root / "validation-results.json").read_text())
+            payload["results"][0]["evidence"][0]["ref"] = "missing.md#XAI-001"
+            (root / "validation-results.json").write_text(json.dumps(payload))
+            errors = gate.validate(root)
+            self.assertTrue(any("evidence reference does not exist" in error for error in errors))
+        finally:
+            shutil.rmtree(temp)
+
+    def test_changed_acceptance_criteria_is_rejected(self):
+        temp, root = self.fixture()
+        try:
+            manifest = root / "requirements-manifest.md"
+            manifest.write_text(manifest.read_text().replace("Source trace and deployed versions/evidence recorded.", "changed criterion"))
+            errors = gate.validate(root)
+            self.assertTrue(any("mutable manifest requirement text differs" in error for error in errors))
+        finally:
+            shutil.rmtree(temp)
+
+    def test_inappropriate_evidence_classification_is_rejected(self):
+        temp, root = self.fixture()
+        try:
+            payload = json.loads((root / "validation-results.json").read_text())
+            payload["results"][0]["evidence"][0]["class"] = "bogus"
+            (root / "validation-results.json").write_text(json.dumps(payload))
+            errors = gate.validate(root)
+            self.assertTrue(any("malformed structured evidence" in error for error in errors))
+        finally:
+            shutil.rmtree(temp)
+
+    def test_pending_ci_cannot_be_reported_as_terminal(self):
+        temp, root = self.fixture()
+        try:
+            payload = json.loads((root / "validation-results.json").read_text())
+            payload["results"][0]["evidence"] = [{"class": "ci", "ref": "evidence.md#XAI-001"}]
+            (root / "validation-results.json").write_text(json.dumps(payload))
+            errors = gate.validate(root)
+            self.assertTrue(any("hosted CI evidence must be terminal" in error for error in errors))
+        finally:
+            shutil.rmtree(temp)
+
+    def test_unresolved_engineering_requirement_is_rejected(self):
+        temp, root = self.fixture()
+        try:
+            payload = json.loads((root / "validation-results.json").read_text())
+            row = next(item for item in payload["results"] if item["id"] == "XAI-031")
+            row["status"] = "BLOCKED"
+            row["blocker"] = "pending hosted CI"
+            (root / "validation-results.json").write_text(json.dumps(payload))
+            errors = gate.validate(root)
+            self.assertTrue(any("XAI-031: BLOCKED" in error for error in errors))
         finally:
             shutil.rmtree(temp)
 
