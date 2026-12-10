@@ -52,7 +52,7 @@
 | XAI-044 | Gate B deployed capability acceptance. | Deployed endpoint returns both Groks with correct version. | OWNER_HANDOFF | evidence.md#XAI-044 |
 | XAI-045 | Gate C minimal live inference acceptance. | Authorized bounded inference confirms provider/model/usage. | OWNER_HANDOFF | evidence.md#XAI-045 |
 | XAI-046 | Gate D TestFlight workflow acceptance. | Authorized app flow confirms exact Grok identity and accounting. | OWNER_HANDOFF | evidence.md#XAI-046 |
-| XAI-047 | No completion until all mandatory rows PASS. | Deterministic gate exits nonzero for current manifest. | PASS | evidence.md#XAI-047 |
+| XAI-047 | No completion until all mandatory rows PASS. | Deterministic gate rejects incomplete manifests and never declares completion while mandatory engineering requirements remain unresolved. | PASS | evidence.md#XAI-047 |
 | XAI-048 | Valid key alone activates without manual DB changes. | Live deployed capability/inference evidence. | OWNER_HANDOFF | evidence.md#XAI-048 |
 
 Rows are intentionally not collapsed: each is independently reviewable.

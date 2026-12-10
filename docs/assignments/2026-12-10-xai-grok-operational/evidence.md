@@ -1,4 +1,4 @@
-# Requirement evidence matrix — xAI/Grok operational repair
+Implementation under validation: `c0ff89723579c291e1520974f29e59cacde103c8`. Evidence-only documentation updates are permitted after this code revision. Owner-handoff rows are prepared for Kevin and are not live claims. Structural validation does not itself prove semantic correctness; independent review remains required.
 
 Implementation under validation: `e17ed3459d460bd3b13a1829dd2138cb61df1b32`. Evidence-only documentation updates are permitted after this code revision. Owner-handoff rows are prepared for Kevin and are not live claims. Structural validation does not itself prove semantic correctness; independent review remains required.
 Implementation under validation: `abb851655f8f4c4bdbebc2c4b0c6756c1c09a011`. Owner-handoff rows are prepared for Kevin and are not live claims. Structural validation does not itself prove semantic correctness; independent review remains required.

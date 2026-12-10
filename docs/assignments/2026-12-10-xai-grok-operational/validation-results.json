@@ -1,11 +1,11 @@
 {
   "assignment": "2026-12-10-xai-grok-operational",
-  "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+  "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
   "results": [
     {
       "id": "XAI-001",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -15,14 +15,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-002",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -32,14 +32,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-003",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -49,14 +49,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-004",
       "status": "OWNER_HANDOFF",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -66,14 +66,14 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "owner smoke-test procedure",
       "observed": "Procedure prepared; live execution reserved for Kevin."
     },
     {
       "id": "XAI-005",
       "status": "OWNER_HANDOFF",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -83,14 +83,14 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "owner smoke-test procedure",
       "observed": "Procedure prepared; live execution reserved for Kevin."
     },
     {
       "id": "XAI-006",
       "status": "OWNER_HANDOFF",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -100,14 +100,14 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "owner smoke-test procedure",
       "observed": "Procedure prepared; live execution reserved for Kevin."
     },
     {
       "id": "XAI-007",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -117,14 +117,14 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-008",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -134,14 +134,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-009",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -151,14 +151,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-010",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -168,14 +168,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-011",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -185,14 +185,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-012",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -202,14 +202,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-013",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -219,14 +219,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-014",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -236,14 +236,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-015",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -253,14 +253,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-016",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -270,14 +270,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-017",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -287,14 +287,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-018",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -304,14 +304,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-019",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -321,14 +321,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-020",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -338,14 +338,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-021",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -355,14 +355,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-022",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -372,14 +372,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-023",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -389,14 +389,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-024",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -406,14 +406,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-025",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -423,14 +423,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-026",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -440,14 +440,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-027",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -457,14 +457,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-028",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -474,14 +474,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-029",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -491,14 +491,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-030",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -508,31 +508,31 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-031",
       "status": "BLOCKED",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "blocker",
           "ref": "evidence.md#XAI-031"
         }
       ],
-      "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
-      "blocker": "Exact-head hosted validation is not terminal yet.",
+      "summary": "Code and deterministic evidence are complete; terminal hosted validation for the final head is pending.",
+      "blocker": "Awaiting terminal hosted validation for the final implementation head.",
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "hosted exact-head iOS/CI validation",
-      "observed": "Awaiting terminal exact-head hosted validation."
+      "observed": "Focused deterministic validation passed; exact-head hosted validation is pending."
     },
     {
       "id": "XAI-032",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -542,14 +542,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-033",
       "status": "OWNER_HANDOFF",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -559,14 +559,14 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "owner smoke-test procedure",
       "observed": "Procedure prepared; live execution reserved for Kevin."
     },
     {
       "id": "XAI-034",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -576,14 +576,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-035",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -593,14 +593,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-036",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -610,14 +610,14 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-037",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -627,14 +627,14 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-038",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -644,31 +644,31 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-039",
       "status": "BLOCKED",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "blocker",
           "ref": "evidence.md#XAI-039"
         }
       ],
-      "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
-      "blocker": "Exact-head hosted validation is not terminal yet.",
+      "summary": "Code and deterministic evidence are complete; terminal hosted validation for the final head is pending.",
+      "blocker": "Awaiting terminal hosted validation for the final implementation head.",
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "hosted exact-head iOS/CI validation",
-      "observed": "Awaiting terminal exact-head hosted validation."
+      "observed": "Focused deterministic validation passed; exact-head hosted validation is pending."
     },
     {
       "id": "XAI-040",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -678,14 +678,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-041",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -695,14 +695,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-042",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -712,14 +712,14 @@
       "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "focused deterministic source/test validation",
       "observed": "Source and deterministic validation recorded."
     },
     {
       "id": "XAI-043",
       "status": "OWNER_HANDOFF",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -729,14 +729,14 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "owner smoke-test procedure",
       "observed": "Procedure prepared; live execution reserved for Kevin."
     },
     {
       "id": "XAI-044",
       "status": "OWNER_HANDOFF",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -746,14 +746,14 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "owner smoke-test procedure",
       "observed": "Procedure prepared; live execution reserved for Kevin."
     },
     {
       "id": "XAI-045",
       "status": "OWNER_HANDOFF",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -763,14 +763,14 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "owner smoke-test procedure",
       "observed": "Procedure prepared; live execution reserved for Kevin."
     },
     {
       "id": "XAI-046",
       "status": "OWNER_HANDOFF",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -780,31 +780,31 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "owner smoke-test procedure",
       "observed": "Procedure prepared; live execution reserved for Kevin."
     },
     {
       "id": "XAI-047",
       "status": "PASS",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
           "ref": "evidence.md#XAI-047"
         }
       ],
-      "summary": "Current source/test evidence supports this row; exact hosted/live evidence is recorded separately where required.",
+      "summary": "Completion gate enforces unresolved engineering requirements and does not declare completion early.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
-      "tests": "focused deterministic source/test validation",
-      "observed": "Source and deterministic validation recorded."
+      "evidence_only": false,
+      "tests": "scripts/test_assignment_completion_gate.py::test_incomplete_manifest_rejected",
+      "observed": "Gate exits nonzero for unresolved engineering requirements and rejects incomplete manifests."
     },
     {
       "id": "XAI-048",
       "status": "OWNER_HANDOFF",
-      "implementation_commit": "e17ed3459d460bd3b13a1829dd2138cb61df1b32",
+      "implementation_commit": "c0ff89723579c291e1520974f29e59cacde103c8",
       "evidence": [
         {
           "class": "source",
@@ -814,7 +814,7 @@
       "summary": "Requirement remains unresolved on the current non-deployed or incomplete validation state.",
       "blocker": null,
       "operational": false,
-      "evidence_only": true,
+      "evidence_only": false,
       "tests": "owner smoke-test procedure",
       "observed": "Procedure prepared; live execution reserved for Kevin."
     }

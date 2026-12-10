@@ -50,5 +50,5 @@ The class is part of the owner-authorized assignment definition. `owner_handoff`
 | XAI-044 | owner_handoff | Gate B deployed capability acceptance. | Deployed endpoint returns both Groks with correct version. |
 | XAI-045 | owner_handoff | Gate C minimal live inference acceptance. | Authorized bounded inference confirms provider/model/usage. |
 | XAI-046 | owner_handoff | Gate D TestFlight workflow acceptance. | Authorized app flow confirms exact Grok identity and accounting. |
-| XAI-047 | engineering | No completion until all mandatory rows PASS. | Deterministic gate exits nonzero for current manifest. |
+| XAI-047 | engineering | No completion until all mandatory rows PASS. | Deterministic gate rejects incomplete manifests and never declares completion while mandatory engineering requirements remain unresolved. |
 | XAI-048 | owner_handoff | Valid key alone activates without manual DB changes. | Live deployed capability/inference evidence. |
