@@ -51,7 +51,8 @@ def current_commit() -> str | None:
 
 def git(*args: str) -> str:
     return subprocess.check_output(
-        ["git", *args], cwd=Path(__file__).resolve().parents[1], text=True
+        ["git", *args], cwd=Path(__file__).resolve().parents[1], text=True,
+        stderr=subprocess.DEVNULL,
     ).strip()
 
 
