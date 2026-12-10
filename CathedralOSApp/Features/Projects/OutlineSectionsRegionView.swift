@@ -2453,20 +2453,21 @@ struct KickoffConfirmationSheet: View {
         self.onConfirm = onConfirm
         self.onCancel = onCancel
         self._generationModels = State(initialValue: [])
+        self._selectedScope = State(initialValue: initialScope ?? (section.parent == nil ? "chapter" : "single"))
         // Preserve an explicit identity even when it is not in the known local
         // catalog. The server remains the authority; the UI must not silently
         // reinterpret it as Luna.
         let initialModel = GenerationModelSelectionPolicy.preserveExplicitID(
             modelID,
-            rememberedID: rememberedModelID,
+            rememberedID: UserDefaults.standard.string(
+                forKey: OutlineSectionsModelCatalog.preferenceKey
+            ) ?? OutlineSectionsModelCatalog.defaultID,
             defaultID: OutlineSectionsModelCatalog.defaultID
         )
         self._selectedModelId = State(initialValue: initialModel)
         self._runEstimate = State(initialValue: nil)
         self._isEstimating = State(initialValue: false)
         self._estimateError = State(initialValue: nil)
-        // Default scope: chapter rows start at "chapter" (multi-section), sub-sections at "single" (current behavior).
-        self._selectedScope = State(initialValue: initialScope ?? (section.parent == nil ? "chapter" : "single"))
     }
 
     private var scopeDescription: String {
