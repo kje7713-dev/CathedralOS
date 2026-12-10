@@ -75,6 +75,18 @@ struct OutlineGenerationTarget: Identifiable {
     }
 }
 
+private enum OutlineSheet: Identifiable {
+    case suggestions
+    case modelPicker
+
+    var id: String {
+        switch self {
+        case .suggestions: return "suggestions"
+        case .modelPicker: return "modelPicker"
+        }
+    }
+}
+
 
 /// Writes diagnostic events to a file in the app's Documents directory.
 /// The user pulls the file via Files app → On My iPhone → CathedralOS →
@@ -247,8 +259,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         return dict
     }
     private let runOutlineService = RunOutlineService()
-    @State private var showingSuggestionSheet = false
-    @State private var showingOutlineModelSheet = false
+    @State private var outlineSheet: OutlineSheet?
     @State private var suggestions: [OutlineSuggestion] = []
     @State private var suggestionSourceRecipe: PromptPackExportPayload?
     @State private var suggestionsLoading = false
@@ -502,7 +513,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             if !(recoverableSuggestions?.suggestions.isEmpty ?? true) {
                 Button("Review Suggestions") {
                     suggestionsFeedback = nil
-                    showingSuggestionSheet = true
+                    outlineSheet = .suggestions
                 }
             }
             Button("OK", role: .cancel) { suggestionsFeedback = nil }
@@ -556,33 +567,35 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 ? "This permanently deletes the \(sectionsOrder.count) existing outline sections and starts a new plan using the updated recipe. Attached work may lose its section link. This cannot be undone."
                 : "This will permanently delete all \(sectionsOrder.count) section\(sectionsOrder.count == 1 ? "" : "s") from the server. This cannot be undone.")
         }
-        .sheet(isPresented: $showingSuggestionSheet) {
-            suggestionReviewContent(
-                outline: currentOutline,
-                suggestions: suggestions,
-                sourceRecipe: suggestionSourceRecipe,
-                storyBlueprint: suggestionBlueprint,
-                planningPath: suggestionPlanningPath,
-                suggestionRunID: suggestionRunID,
-                project: project,
-                modelContext: modelContext,
-                onProjectRefreshed: onProjectRefreshed
-            )
-        }
-        .sheet(isPresented: $showingOutlineModelSheet) {
-            OutlinePlanningModelSheet(
-                rememberedModelID: preferredOutlineModelID,
-                rememberedReasoningEffort: preferredOutlineReasoningEffort,
-                onConfirm: { modelID, reasoningEffort in
-                    preferredOutlineModelID = modelID
-                    if let reasoningEffort {
-                        preferredOutlineReasoningEffort = reasoningEffort
-                    }
-                    showingOutlineModelSheet = false
-                    await loadSuggestions(modelID: modelID, reasoningEffort: reasoningEffort)
-                },
-                onCancel: { showingOutlineModelSheet = false }
-            )
+        .sheet(item: $outlineSheet) { sheet in
+            switch sheet {
+            case .suggestions:
+                suggestionReviewContent(
+                    outline: currentOutline,
+                    suggestions: suggestions,
+                    sourceRecipe: suggestionSourceRecipe,
+                    storyBlueprint: suggestionBlueprint,
+                    planningPath: suggestionPlanningPath,
+                    suggestionRunID: suggestionRunID,
+                    project: project,
+                    modelContext: modelContext,
+                    onProjectRefreshed: onProjectRefreshed
+                )
+            case .modelPicker:
+                OutlinePlanningModelSheet(
+                    rememberedModelID: preferredOutlineModelID,
+                    rememberedReasoningEffort: preferredOutlineReasoningEffort,
+                    onConfirm: { modelID, reasoningEffort in
+                        preferredOutlineModelID = modelID
+                        if let reasoningEffort {
+                            preferredOutlineReasoningEffort = reasoningEffort
+                        }
+                        outlineSheet = nil
+                        await loadSuggestions(modelID: modelID, reasoningEffort: reasoningEffort)
+                    },
+                    onCancel: { outlineSheet = nil }
+                )
+            }
         }
     }
 
@@ -1019,11 +1032,11 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         suggestionBlueprint = result.storyBlueprint
         suggestionPlanningPath = result.planningPath
         suggestionRunID = result.runID
-        showingSuggestionSheet = true
+        outlineSheet = .suggestions
     }
 
     private func prepareOutlinePlanning() {
-        showingOutlineModelSheet = true
+        outlineSheet = .modelPicker
     }
 
     private func loadSuggestions(modelID: String, reasoningEffort: String? = nil) async {
