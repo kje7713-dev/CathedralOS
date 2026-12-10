@@ -2,24 +2,42 @@
 
 This procedure is intentionally non-executing until the operator authorizes
 deployment, installs `XAI_API_KEY` in Supabase Edge Function secrets, and sets
-an explicit live-generation budget. It requires no source or SQL changes.
+an explicit live-generation budget. `backend-health.xaiKeyConfigured` is only
+secret presence; authenticated `generation-models` performs discovery.
 
-1. Install/rotate `XAI_API_KEY`; verify `backend-health` reports only
-   `xaiKeyConfigured: true` (never print the key or its hash).
-2. Call the authenticated `generation-models` endpoint. Confirm `grok-4.3`
-   and `grok-4.7` are listed only when the non-billable xAI Models request
-   reports the exact IDs. Confirm removing/invalidating the key removes them.
-3. In the app, confirm Grok appears in both outline and prose pickers while
-   Luna remains the default. Record the selected model and reasoning effort.
-4. Using the authorized New Street Boys recipe and unchanged creative
-   instructions, run one `legacy_v1` Grok 4.3 outline. Record sections,
-   projected words, arc-beat coverage, acceptance result, and settled credits.
-   Inspect creative quality; mocked tests are not evidence of live quality.
-5. Accept the outline and generate one initial chapter. Confirm persisted
-   chapter memory and the next-chapter continuity context reference the
-   correct output.
-6. Repeat with Grok 4.7 only under a separately approved budget. Compare both
-   against the recorded Luna baseline without changing prompts.
+## Acceptance gates
+
+### Gate A — live credential and discovery validation (**OWNER HANDOFF — NOT EXECUTED BY AGENT**)
+
+Using the configured credential, call `/me`, `/models`,
+`/language-models`, and exact model-detail endpoints where supported. Record
+only status, duration, sanitized category, exact returned IDs, and correlation
+ID. Never print keys, headers, raw bodies, or account identifiers. Confirm no
+generation credits are consumed.
+
+### Gate B — backend capability validation (**OWNER HANDOFF — NOT EXECUTED BY AGENT**)
+
+Call the authenticated `generation-models` endpoint. Confirm both Grok rows
+appear only when the provider returns their exact IDs, verified pricing is
+present, OpenAI remains available during xAI failure, and the deployed
+function version matches the tested implementation. Inspect protected logs
+using the returned correlation ID.
+
+### Gate C — minimal live inference (**OWNER HANDOFF — NOT EXECUTED BY AGENT; separate budget required**)
+
+With explicit provider-cost approval, execute one bounded inference per
+accessible Grok model through the existing adapter. Verify request/response
+model identity, reasoning configuration, parsing, usage, and settlement. Do
+not charge customer credits.
+
+### Gate D — actual application workflow (**OWNER HANDOFF — NOT EXECUTED BY AGENT**)
+
+In an authorized TestFlight build, select Grok explicitly in outline and prose
+pickers, verify the exact submitted model ID and backend resolution, then run
+the New Street Boys outline only under a separately approved generation budget.
+Compare against the unchanged Luna baseline; do not alter creative prompts.
+
+The four gates remain owner handoff actions. No live gate is claimed complete from mocked tests or green CI.
 
 Rollback: remove `XAI_API_KEY` or disable the xAI catalog rows; OpenAI models
 remain available and existing persisted Grok/OpenAI run identities are not

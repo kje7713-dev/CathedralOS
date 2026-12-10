@@ -47,6 +47,100 @@ Deno.test("generation-models: returns only enabled model list payload", async ()
   assertEquals(body.models[0].id, "gpt-4o-mini");
 });
 
+Deno.test("generation-models: reports partial xAI discovery without hiding OpenAI", async () => {
+  const store: GenerationModelStore = {
+    ...mockModelStore,
+    getDiagnostics() {
+      return {
+        databaseStatus: "ok",
+        xai: {
+          status: "authentication_failed",
+          modelIDs: [],
+          checkedAt: "2026-12-10T00:00:00.000Z",
+          correlationID: "corr-test",
+          httpStatus: 401,
+          failureCategory: "authentication_failed",
+          durationMs: 42,
+          cacheHit: false,
+          attempts: 1,
+        },
+      };
+    },
+  };
+  const res = await handler(
+    new Request("https://test.example.com/generation-models"),
+    {
+      modelStore: store,
+      authenticatedUserId: "00000000-0000-0000-0000-000000000001",
+    },
+  );
+  const body = await res.json();
+  assertEquals(body.status, "partial");
+  assertEquals(body.models[0].id, "gpt-4o-mini");
+  assertEquals(body.providerAvailability.xai.correlationID, "corr-test");
+  assertEquals(body.providerAvailability.xai.failureCategory, "authentication_failed");
+  assertEquals(body.providerAvailability.xai.httpStatus, 401);
+});
+
+Deno.test("generation-models: diagnostics expose sanitized eligibility and deployment metadata", async () => {
+  Deno.env.set("DENO_DEPLOYMENT_ID", "deployment-test");
+  const store: GenerationModelStore = {
+    ...mockModelStore,
+    listEnabledModels() {
+      return Promise.resolve([
+        {
+          id: "gpt-4o-mini",
+          display_name: "GPT-4o mini",
+          description: "Fast",
+          input_credit_rate: 1,
+          output_credit_rate: 1,
+          minimum_charge_credits: 1,
+          max_output_tokens: null,
+          sort_order: 10,
+        },
+        {
+          id: "grok-4.3",
+          provider: "xai",
+          provider_model: "grok-4.3",
+          display_name: "Grok 4.3",
+          description: null,
+          input_credit_rate: 1,
+          output_credit_rate: 1,
+          minimum_charge_credits: 1,
+          max_output_tokens: null,
+          sort_order: 20,
+        },
+      ]);
+    },
+    getDiagnostics() {
+      return {
+        databaseStatus: "ok",
+        xai: {
+          status: "success",
+          modelIDs: ["grok-4.3"],
+          checkedAt: "2026-12-10T00:00:00.000Z",
+          correlationID: "corr-success",
+          httpStatus: 200,
+          failureCategory: null,
+          durationMs: 12,
+          cacheHit: false,
+          attempts: 1,
+        },
+      };
+    },
+  };
+  const body = await (await handler(
+    new Request("https://test.example.com/generation-models"),
+    { modelStore: store, authenticatedUserId: "user" },
+  )).json();
+  assertEquals(body.providerAvailability.xai.eligibleModelIDs, ["grok-4.3"]);
+  assertEquals(
+    body.providerAvailability.xai.functionVersion,
+    "deployment-test",
+  );
+  Deno.env.delete("DENO_DEPLOYMENT_ID");
+});
+
 function rawModel(
   providerModel: string,
   overrides: Record<string, unknown> = {},
@@ -111,6 +205,39 @@ Deno.test("generation-models: real store filters mixed invalid rows before picke
   const store = new SupabaseGenerationModelStore(db);
   const models = await store.listEnabledModels();
   assertEquals(models.map((model) => model.id), ["gpt-4o-mini"]);
+});
+
+Deno.test("generation-models: database failure is not reported as an empty successful catalog", async () => {
+  const db = {
+    from() {
+      return {
+        select() {
+          return {
+            eq() {
+              return this;
+            },
+            order() {
+              return this;
+            },
+            then(resolve: (value: unknown) => unknown) {
+              return Promise.resolve(
+                resolve({
+                  data: null,
+                  error: { message: "database unavailable" },
+                }),
+              );
+            },
+          };
+        },
+      };
+    },
+  };
+  const store = new SupabaseGenerationModelStore(db, async () => {
+    throw new Error("xAI should not be queried when catalog DB fails");
+  }, "db-failure-test-key");
+  assertEquals(await store.listEnabledModels(), []);
+  assertEquals(store.getDiagnostics()?.databaseStatus, "failed");
+  assertEquals(store.getDiagnostics()?.databaseFailureCategory, "query_failed");
 });
 
 Deno.test("generation-models: public rates come from canonical pricing, not legacy columns", async () => {

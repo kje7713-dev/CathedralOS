@@ -181,6 +181,7 @@ struct ProjectDetailView: View {
     @State private var selectedPOV: POV = .defaultPOV
     @State private var terminalBeat: String = ""
     @State private var generationModels: [GenerationModelOption] = []
+    @State private var generationCatalog: GenerationModelCatalog?
     @State private var isLoadingGenerationModels = false
     @State private var generationModelError: String?
     @State private var showChapterConfirm = false
@@ -192,6 +193,7 @@ struct ProjectDetailView: View {
     @State private var costEstimate: GenerationCostEstimate?
     @State private var isEstimating = false
     @State private var estimateError: String?
+    @State private var generationRequestGeneration = 0
     @State private var estimateTask: Task<Void, Never>?
     @ObservedObject private var durabilityCoordinator: DataDurabilityCoordinator = .shared
     private let runOutlineService = RunOutlineService()
@@ -1560,7 +1562,12 @@ struct ProjectDetailView: View {
     }
 
     private var selectedModel: GenerationModelOption? {
-        generationModels.first(where: { $0.id == selectedModelId })
+        GenerationModelSelectionPolicy.proseModels(generationModels)
+            .first(where: { $0.id == selectedModelId })
+    }
+
+    private var proseModels: [GenerationModelOption] {
+        GenerationModelSelectionPolicy.proseModels(generationModels)
     }
 
     private var modelPicker: some View {
@@ -1601,7 +1608,7 @@ struct ProjectDetailView: View {
                 }
             } else {
                 Picker("Model", selection: $selectedModelId) {
-                    ForEach(generationModels) { model in
+                    ForEach(proseModels) { model in
                         Text(model.displayName).tag(model.id)
                     }
                 }
@@ -1612,6 +1619,21 @@ struct ProjectDetailView: View {
                     }
                     .font(CathedralTheme.Typography.caption())
                     .foregroundStyle(CathedralTheme.Colors.secondaryText)
+                } else if !selectedModelId.isEmpty {
+                    Text("Saved model \(selectedModelId) is unavailable for prose. Choose an available model; no fallback will be used.")
+                        .font(CathedralTheme.Typography.caption())
+                        .foregroundStyle(CathedralTheme.Colors.destructive)
+                }
+            }
+            if let catalog = generationCatalog, catalog.status == "partial", let xaiStatus = catalog.xaiStatus,
+               xaiStatus != "success" {
+                Text("OpenAI remains available. Grok status: \(xaiStatus.replacingOccurrences(of: "_", with: " ")).")
+                    .font(CathedralTheme.Typography.caption())
+                    .foregroundStyle(CathedralTheme.Colors.secondaryText)
+                if let correlationID = catalog.xaiCorrelationID {
+                    Text("Reference: \(correlationID)")
+                        .font(CathedralTheme.Typography.caption())
+                        .foregroundStyle(CathedralTheme.Colors.tertiaryText)
                 }
             }
         }
@@ -2019,6 +2041,21 @@ struct ProjectDetailView: View {
         generationError = nil
         generationDiagnostics = nil
 
+        guard !isLoadingGenerationModels,
+              generationCatalog?.status == "complete" || generationCatalog?.status == "partial",
+              let selectedModel,
+              selectedModel.id == selectedModelId,
+              GenerationModelSelectionPolicy.canSubmit(
+                  selectedID: selectedModelId,
+                  models: generationModels,
+                  catalogStatus: generationCatalog?.status,
+                  isRefreshing: isLoadingGenerationModels
+              ) else {
+            generationError = "Refresh model availability and choose a verified prose model before starting."
+            isGenerating = false
+            return
+        }
+
         let mode = selectedLengthMode
 
         if case .unknown = authService.authState {
@@ -2188,6 +2225,14 @@ struct ProjectDetailView: View {
             return
         }
 
+        guard !isLoadingGenerationModels, generationModelError == nil,
+              generationCatalog?.status == "complete" || generationCatalog?.status == "partial",
+              let selectedModel, selectedModel.id == selectedModelId else {
+            costEstimate = nil
+            estimateError = "Refresh model availability before submitting a paid generation."
+            return
+        }
+
         isEstimating = true
         estimateError = nil
         defer { isEstimating = false }
@@ -2228,11 +2273,18 @@ struct ProjectDetailView: View {
     @MainActor
     private func loadGenerationModels() async {
         guard !isLoadingGenerationModels else { return }
+        generationRequestGeneration += 1
+        let requestGeneration = generationRequestGeneration
         isLoadingGenerationModels = true
         generationModelError = nil
+        generationCatalog = nil
+        generationModels = []
         defer { isLoadingGenerationModels = false }
         do {
-            let models = try await generationModelService.fetchEnabledModels()
+            let catalog = try await generationModelService.fetchCatalog()
+            guard requestGeneration == generationRequestGeneration else { return }
+            generationCatalog = catalog
+            let models = catalog.models
             generationModels = models
             if models.isEmpty {
                 generationModelError = "No enabled models are available."
@@ -2251,6 +2303,8 @@ struct ProjectDetailView: View {
                 generationModelError = "Saved model \(selectedModelId) is currently unavailable. Choose another model to continue."
             }
         } catch {
+            guard requestGeneration == generationRequestGeneration else { return }
+            generationCatalog = nil
             generationModels = []
             generationModelError = (error as? GenerationModelServiceError)?.errorDescription ?? error.localizedDescription
         }

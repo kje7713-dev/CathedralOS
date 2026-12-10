@@ -43,13 +43,93 @@ struct GenerationModelOption: Codable, Equatable, Identifiable {
     }
 }
 
+/// Pure selection guards shared by model-picker surfaces and XCTest. The
+/// server catalog remains authoritative; this helper only prevents stale or
+/// incompatible client state from reaching a paid request.
+enum GenerationModelSelectionPolicy {
+    static func proseModels(_ models: [GenerationModelOption]) -> [GenerationModelOption] {
+        models.filter { $0.supportsProse != false }
+    }
+
+    static func canSubmit(
+        selectedID: String,
+        models: [GenerationModelOption],
+        catalogStatus: String?,
+        isRefreshing: Bool
+    ) -> Bool {
+        guard !isRefreshing, catalogStatus == "complete" || catalogStatus == "partial" else { return false }
+        return proseModels(models).contains { $0.id == selectedID }
+    }
+
+    static func preserveExplicitID(_ explicitID: String?, rememberedID: String, defaultID: String) -> String {
+        if let explicitID, !explicitID.isEmpty { return explicitID }
+        if !rememberedID.isEmpty { return rememberedID }
+        return defaultID
+    }
+
+    static func resolvedReasoningEffort(
+        explicit: String?,
+        remembered: String?,
+        catalogDefault: String?,
+        supported: [String]
+    ) -> String? {
+        [explicit, remembered, catalogDefault].compactMap { $0 }
+            .first(where: { supported.contains($0) }) ?? supported.first
+    }
+}
+
+struct GenerationModelCatalog: Equatable {
+    let status: String
+    let models: [GenerationModelOption]
+    let xaiStatus: String?
+    let xaiCorrelationID: String?
+    let xaiFailureCategory: String?
+    let xaiHTTPStatus: Int?
+    let xaiEligibleModelIDs: [String]
+    let functionVersion: String?
+    let databaseStatus: String?
+}
+
 private struct GenerationModelListResponse: Codable {
     let status: String
     let models: [GenerationModelOption]
+    let providerAvailability: ProviderAvailability?
+
+    struct ProviderAvailability: Codable {
+        let xai: XAIAvailability?
+    }
+    struct XAIAvailability: Codable {
+        let status: String
+        let correlationID: String?
+        let failureCategory: String?
+        let httpStatus: Int?
+        let eligibleModelIDs: [String]?
+        let functionVersion: String?
+        enum CodingKeys: String, CodingKey {
+            case status
+            case correlationID = "correlationID"
+            case failureCategory
+            case httpStatus
+            case eligibleModelIDs
+            case functionVersion
+        }
+    }
+    let diagnostics: Diagnostics?
+
+    struct Diagnostics: Codable {
+        let databaseStatus: String?
+    }
 }
 
 protocol GenerationModelServiceProtocol: AnyObject {
     func fetchEnabledModels() async throws -> [GenerationModelOption]
+    func fetchCatalog() async throws -> GenerationModelCatalog
+}
+
+extension GenerationModelServiceProtocol {
+    func fetchCatalog() async throws -> GenerationModelCatalog {
+        GenerationModelCatalog(status: "complete", models: try await fetchEnabledModels(), xaiStatus: nil, xaiCorrelationID: nil, xaiFailureCategory: nil, xaiHTTPStatus: nil, xaiEligibleModelIDs: [], functionVersion: nil, databaseStatus: nil)
+    }
 }
 
 enum GenerationModelServiceError: Error, LocalizedError {
@@ -94,6 +174,10 @@ final class BackendGenerationModelService: GenerationModelServiceProtocol {
     }
 
     func fetchEnabledModels() async throws -> [GenerationModelOption] {
+        (try await fetchCatalog()).models
+    }
+
+    func fetchCatalog() async throws -> GenerationModelCatalog {
         guard SupabaseConfiguration.isConfigured else {
             throw GenerationModelServiceError.notConfigured
         }
@@ -143,10 +227,21 @@ final class BackendGenerationModelService: GenerationModelServiceProtocol {
 
         do {
             let decoded = try JSONDecoder().decode(GenerationModelListResponse.self, from: data)
-            return decoded.models.sorted(by: {
+            let models = decoded.models.sorted(by: {
                 if $0.sortOrder == $1.sortOrder { return $0.id < $1.id }
                 return $0.sortOrder < $1.sortOrder
             })
+            return GenerationModelCatalog(
+                status: decoded.status,
+                models: models,
+                xaiStatus: decoded.providerAvailability?.xai?.status,
+                xaiCorrelationID: decoded.providerAvailability?.xai?.correlationID,
+                xaiFailureCategory: decoded.providerAvailability?.xai?.failureCategory,
+                xaiHTTPStatus: decoded.providerAvailability?.xai?.httpStatus,
+                xaiEligibleModelIDs: decoded.providerAvailability?.xai?.eligibleModelIDs ?? [],
+                functionVersion: decoded.providerAvailability?.xai?.functionVersion,
+                databaseStatus: decoded.diagnostics?.databaseStatus
+            )
         } catch {
             throw GenerationModelServiceError.decodingError(error)
         }

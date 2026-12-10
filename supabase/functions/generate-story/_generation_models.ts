@@ -6,8 +6,57 @@ export const MAX_BILLABLE_INPUT_TOKENS = 270_000;
 export const XAI_API_BASE_URL = "https://api.x.ai/v1";
 /** Conservative guard until tiered xAI pricing is modeled end-to-end. */
 export const XAI_MAX_BILLABLE_INPUT_TOKENS = 190_000;
+// Keep discovery below the iOS model-list request budget while allowing a
+// normal xAI control-plane response a little more room than the old 5s limit.
 export const XAI_DISCOVERY_TIMEOUT_MS = 5_000;
+export const XAI_DISCOVERY_MAX_ATTEMPTS = 2;
+/** Absolute budget for one catalog evaluation, including body reads and backoff. */
+export const XAI_DISCOVERY_DEADLINE_MS = 9_500;
 export const XAI_DISCOVERY_CACHE_TTL_MS = 60_000;
+const XAI_DISCOVERY_CACHE_MAX_ENTRIES = 8;
+
+export type XAIAvailabilityStatus =
+  | "success"
+  | "missing_credential"
+  | "authentication_failed"
+  | "permission_denied"
+  | "rate_limited"
+  | "provider_failure"
+  | "network_failure"
+  | "timeout"
+  | "deadline_exceeded"
+  | "permanent_request_failure"
+  | "endpoint_not_found"
+  | "malformed_response"
+  | "incompatible_response";
+
+export interface XAIAvailability {
+  status: XAIAvailabilityStatus;
+  modelIDs: string[];
+  checkedAt: string;
+  correlationID: string;
+  httpStatus: number | null;
+  failureCategory: XAIAvailabilityStatus | null;
+  durationMs: number;
+  cacheHit: boolean;
+  attempts: number;
+}
+
+export interface GenerationModelCatalogDiagnostics {
+  databaseStatus: "ok" | "failed";
+  databaseFailureCategory?: "query_failed";
+  xai?: XAIAvailability;
+}
+
+type XAIAvailabilityCacheEntry = { expiresAt: number; value: XAIAvailability };
+const xaiAvailabilityCache = new WeakMap<
+  object,
+  Map<string, XAIAvailabilityCacheEntry>
+>();
+const xaiDiscoveryInFlight = new WeakMap<
+  object,
+  Map<string, Promise<XAIAvailability>>
+>();
 
 export interface GenerationModel {
   id: string;
@@ -53,21 +102,33 @@ export interface GenerationModel {
   long_context_threshold_tokens?: number | null;
 }
 
-export type PublicGenerationModel = Pick<
-  GenerationModel,
-  | "id"
-  | "display_name"
-  | "description"
-  | "input_credit_rate"
-  | "output_credit_rate"
-  | "minimum_charge_credits"
-  | "max_output_tokens"
-  | "sort_order"
-> & { provider?: string; provider_model?: string; reasoning_efforts?: string[]; default_reasoning_effort?: string; supports_outline?: boolean; supports_prose?: boolean; context_window_tokens?: number | null; long_context_threshold_tokens?: number | null };
+export type PublicGenerationModel =
+  & Pick<
+    GenerationModel,
+    | "id"
+    | "display_name"
+    | "description"
+    | "input_credit_rate"
+    | "output_credit_rate"
+    | "minimum_charge_credits"
+    | "max_output_tokens"
+    | "sort_order"
+  >
+  & {
+    provider?: string;
+    provider_model?: string;
+    reasoning_efforts?: string[];
+    default_reasoning_effort?: string;
+    supports_outline?: boolean;
+    supports_prose?: boolean;
+    context_window_tokens?: number | null;
+    long_context_threshold_tokens?: number | null;
+  };
 
 export interface GenerationModelStore {
   getEnabledModelById(modelId: string): Promise<GenerationModel | null>;
   listEnabledModels(): Promise<PublicGenerationModel[]>;
+  getDiagnostics?(): GenerationModelCatalogDiagnostics;
 }
 
 function round6(value: number): number {
@@ -208,8 +269,12 @@ export function mapModelRow(row: Record<string, unknown>): GenerationModel {
       ? new Date(0).toISOString()
       : String(row.pricing_effective_at),
     cacheMode,
-    context_window_tokens: row.context_window_tokens == null ? null : Math.max(1, Math.round(toNumber(row.context_window_tokens, 1))),
-    long_context_threshold_tokens: row.long_context_threshold_tokens == null ? null : Math.max(1, Math.round(toNumber(row.long_context_threshold_tokens, 1))),
+    context_window_tokens: row.context_window_tokens == null
+      ? null
+      : Math.max(1, Math.round(toNumber(row.context_window_tokens, 1))),
+    long_context_threshold_tokens: row.long_context_threshold_tokens == null
+      ? null
+      : Math.max(1, Math.round(toNumber(row.long_context_threshold_tokens, 1))),
   };
 }
 
@@ -249,58 +314,100 @@ export async function getEnabledPricedModelByProviderModel(
 }
 
 export class SupabaseGenerationModelStore implements GenerationModelStore {
-  // deno-lint-ignore no-explicit-any
-  private xaiAvailability?: { expiresAt: number; models: Set<string> };
-  private xaiDiscovery?: Promise<Set<string>>;
+  private lastDiagnostics: GenerationModelCatalogDiagnostics = {
+    databaseStatus: "ok",
+  };
   constructor(
     private readonly db: any,
     private readonly fetchImpl: typeof fetch = fetch,
-    private readonly xaiApiKey: string | undefined = Deno.env.get("XAI_API_KEY") ?? undefined,
+    private readonly xaiApiKey: string | undefined =
+      Deno.env.get("XAI_API_KEY") ?? undefined,
   ) {}
 
-  private async availableXAIModels(): Promise<Set<string>> {
-    if (!this.xaiApiKey) return new Set();
-    if (this.xaiAvailability && this.xaiAvailability.expiresAt > Date.now()) return this.xaiAvailability.models;
-    if (this.xaiDiscovery) return await this.xaiDiscovery;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), XAI_DISCOVERY_TIMEOUT_MS);
-    this.xaiDiscovery = this.fetchImpl(`${XAI_API_BASE_URL}/models`, {
-      headers: { Authorization: `Bearer ${this.xaiApiKey}` }, signal: controller.signal,
-    }).then(async (response) => {
-      if (!response.ok) {
-        // Credential failures are safely cached briefly; transient transport
-        // failures are not cached so a later request can recover.
-        if (response.status === 401 || response.status === 403) {
-          const empty = new Set<string>();
-          this.xaiAvailability = { expiresAt: Date.now() + XAI_DISCOVERY_CACHE_TTL_MS, models: empty };
-          return empty;
-        }
-        throw new Error(`xAI discovery failed: ${response.status}`);
+  private async availableXAIModels(
+    deadlineAt?: number,
+  ): Promise<XAIAvailability> {
+    if (!this.xaiApiKey) {
+      const result: XAIAvailability = {
+        status: "missing_credential",
+        modelIDs: [],
+        checkedAt: new Date().toISOString(),
+        correlationID: crypto.randomUUID(),
+        httpStatus: null,
+        failureCategory: "missing_credential",
+        durationMs: 0,
+        cacheHit: false,
+        attempts: 0,
+      };
+      this.lastDiagnostics = { ...this.lastDiagnostics, xai: result };
+      return result;
+    }
+    const cacheKey = await credentialCacheKey(this.xaiApiKey);
+    const cache = xaiAvailabilityCache.get(this.fetchImpl) ?? new Map();
+    xaiAvailabilityCache.set(this.fetchImpl, cache);
+    for (const [key, entry] of cache) {
+      if (entry.expiresAt <= Date.now()) cache.delete(key);
+    }
+    const cached = cache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      const result = { ...cached.value, cacheHit: true };
+      this.lastDiagnostics = { ...this.lastDiagnostics, xai: result };
+      return result;
+    }
+    const inflight = xaiDiscoveryInFlight.get(this.fetchImpl) ?? new Map();
+    xaiDiscoveryInFlight.set(this.fetchImpl, inflight);
+    let discovery = inflight.get(cacheKey);
+    if (!discovery) {
+      discovery = discoverXAIModels(this.fetchImpl, this.xaiApiKey, deadlineAt);
+      inflight.set(cacheKey, discovery);
+    }
+    const result = await discovery;
+    // Only positive discovery is cached. A failed probe must be retried on a
+    // later catalog evaluation so transient outages and credential rotation
+    // cannot be mistaken for a durable empty model list.
+    if (result.status === "success") {
+      cache.set(cacheKey, {
+        value: result,
+        expiresAt: Date.now() + XAI_DISCOVERY_CACHE_TTL_MS,
+      });
+      while (cache.size > XAI_DISCOVERY_CACHE_MAX_ENTRIES) {
+        const oldest = cache.keys().next().value;
+        if (typeof oldest === "string") cache.delete(oldest);
+        else break;
       }
-      const json = await response.json() as { data?: Array<{ id?: string }> };
-      if (!Array.isArray(json.data)) throw new Error("xAI discovery response malformed");
-      const models = new Set(json.data.map((row) => row?.id).filter((id): id is string => typeof id === "string" && id.length > 0));
-      this.xaiAvailability = { expiresAt: Date.now() + XAI_DISCOVERY_CACHE_TTL_MS, models };
-      return models;
-    }).catch(() => new Set<string>()).finally(() => {
-      clearTimeout(timeout);
-      this.xaiDiscovery = undefined;
-    });
-    return await this.xaiDiscovery;
+    } else {
+      cache.delete(cacheKey);
+    }
+    inflight.delete(cacheKey);
+    this.lastDiagnostics = { ...this.lastDiagnostics, xai: result };
+    return result;
+  }
+
+  getDiagnostics(): GenerationModelCatalogDiagnostics {
+    return this.lastDiagnostics;
   }
 
   private async isRuntimeEligible(model: GenerationModel): Promise<boolean> {
+    return this.isRuntimeEligibleWithDiscovery(model);
+  }
+
+  private async isRuntimeEligibleWithDiscovery(
+    model: GenerationModel,
+    discovery?: XAIAvailability,
+  ): Promise<boolean> {
     if (model.provider !== "xai") return model.provider_available === true;
-    return (await this.availableXAIModels()).has(model.provider_model);
+    const result = discovery ?? await this.availableXAIModels();
+    return result.status === "success" &&
+      result.modelIDs.includes(model.provider_model);
   }
 
   private static structurallyBillable(model: GenerationModel): boolean {
     // xAI rows are intentionally seeded provider_available=false so direct
     // table reads remain fail-closed; the runtime Models API is the authority
     // once XAI_API_KEY is present.
-    return isBillableGenerationModel(model.provider === "xai"
-      ? { ...model, provider_available: true }
-      : model);
+    return isBillableGenerationModel(
+      model.provider === "xai" ? { ...model, provider_available: true } : model,
+    );
   }
 
   async getEnabledModelById(modelId: string): Promise<GenerationModel | null> {
@@ -308,48 +415,325 @@ export class SupabaseGenerationModelStore implements GenerationModelStore {
       .eq("id", modelId)
       .eq("enabled", true)
       .maybeSingle();
-    if (error || !data) return null;
+    if (error || !data) {
+      if (error) {
+        this.lastDiagnostics = {
+          databaseStatus: "failed",
+          databaseFailureCategory: "query_failed",
+        };
+      }
+      return null;
+    }
     const model = mapModelRow(data as Record<string, unknown>);
-    return SupabaseGenerationModelStore.structurallyBillable(model) && await this.isRuntimeEligible(model) ? model : null;
+    return SupabaseGenerationModelStore.structurallyBillable(model) &&
+        await this.isRuntimeEligible(model)
+      ? model
+      : null;
   }
 
   async listEnabledModels(): Promise<PublicGenerationModel[]> {
-    const { data, error } = await this.db.from("generation_models").select("*")
-      .eq("enabled", true)
-      .order("sort_order", { ascending: true })
-      .order("id", { ascending: true });
-    if (error || !data) return [];
+    // The catalog request has one absolute budget. Start it before the
+    // database read so a slow query cannot consume the entire iOS request
+    // budget and then start a fresh discovery deadline afterward.
+    const catalogDeadlineAt = performance.now() + XAI_DISCOVERY_DEADLINE_MS;
+    let data: unknown;
+    let error: unknown;
+    try {
+      ({ data, error } = await withDiscoveryDeadline<{
+        data: unknown;
+        error: unknown;
+      }>(
+        this.db.from("generation_models").select("*")
+          .eq("enabled", true)
+          .order("sort_order", { ascending: true })
+          .order("id", { ascending: true }),
+        new AbortController().signal,
+        catalogDeadlineAt,
+      ));
+    } catch {
+      data = null;
+      error = new Error("catalog deadline exceeded");
+    }
+    if (error || !data) {
+      this.lastDiagnostics = {
+        databaseStatus: "failed",
+        databaseFailureCategory: "query_failed",
+      };
+      return [];
+    }
+    this.lastDiagnostics = { databaseStatus: "ok" };
     const eligible: GenerationModel[] = [];
-    for (const row of data as Record<string, unknown>[]) {
-      const model = mapModelRow(row);
-      if (SupabaseGenerationModelStore.structurallyBillable(model) && await this.isRuntimeEligible(model)) eligible.push(model);
+    const structurallyEligible = (data as Record<string, unknown>[])
+      .map((row) => mapModelRow(row))
+      .filter((model) => SupabaseGenerationModelStore.structurallyBillable(model));
+    const requiresXAI = structurallyEligible.some((model) => model.provider === "xai");
+    // Resolve discovery once for this catalog evaluation and share the immutable
+    // result across every xAI row. Calling availableXAIModels per row can start
+    // a second request after the first promise is removed from the in-flight map.
+    const discovery = requiresXAI
+      ? await this.availableXAIModels(catalogDeadlineAt)
+      : undefined;
+    for (const model of structurallyEligible) {
+      if (
+        await this.isRuntimeEligibleWithDiscovery(model, discovery)
+      ) eligible.push(model);
     }
     return eligible.map((model) => {
-        // The model picker is also consumed by Generate's budget labels.
-        // Publish rates from the same canonical snapshot used by preflight
-        // and settlement; never expose the legacy catalog rate columns as
-        // customer-facing pricing.
-        const pricing = snapshotPricing(model);
-        return {
-          id: model.id,
-          display_name: model.display_name,
-          description: model.description,
-          input_credit_rate: pricing.inputCreditRatePer1k,
-          output_credit_rate: pricing.outputCreditRatePer1k,
-          minimum_charge_credits: pricing.minimumChargeCredits,
-          max_output_tokens: model.max_output_tokens,
-          sort_order: model.sort_order,
-          provider: model.provider,
-          provider_model: model.provider_model,
-          reasoning_efforts: model.provider === "xai" ? ["low", "medium", "high"] : undefined,
-          default_reasoning_effort: model.provider === "xai" ? "low" : undefined,
-          supports_outline: model.model_kind === "text_generation",
-          supports_prose: model.model_kind === "text_generation",
-          context_window_tokens: model.context_window_tokens,
-          long_context_threshold_tokens: model.long_context_threshold_tokens,
-        };
-      });
+      // The model picker is also consumed by Generate's budget labels.
+      // Publish rates from the same canonical snapshot used by preflight
+      // and settlement; never expose the legacy catalog rate columns as
+      // customer-facing pricing.
+      const pricing = snapshotPricing(model);
+      return {
+        id: model.id,
+        display_name: model.display_name,
+        description: model.description,
+        input_credit_rate: pricing.inputCreditRatePer1k,
+        output_credit_rate: pricing.outputCreditRatePer1k,
+        minimum_charge_credits: pricing.minimumChargeCredits,
+        max_output_tokens: model.max_output_tokens,
+        sort_order: model.sort_order,
+        provider: model.provider,
+        provider_model: model.provider_model,
+        reasoning_efforts: model.provider === "xai"
+          ? ["low", "medium", "high"]
+          : undefined,
+        default_reasoning_effort: model.provider === "xai" ? "low" : undefined,
+        supports_outline: model.model_kind === "text_generation",
+        supports_prose: model.model_kind === "text_generation",
+        context_window_tokens: model.context_window_tokens,
+        long_context_threshold_tokens: model.long_context_threshold_tokens,
+      };
+    });
   }
+}
+
+async function credentialCacheKey(apiKey: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(apiKey),
+  );
+  return Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0")
+  ).join("");
+}
+
+function classifyXAIStatus(status: number): XAIAvailabilityStatus {
+  if (status === 401) return "authentication_failed";
+  if (status === 403) return "permission_denied";
+  if (status === 429) return "rate_limited";
+  if (status === 404) return "endpoint_not_found";
+  if (status === 408) return "timeout";
+  if (status >= 400 && status < 500) return "permanent_request_failure";
+  if (status >= 500) return "provider_failure";
+  return "network_failure";
+}
+
+function retryableXAIStatus(status: XAIAvailabilityStatus): boolean {
+  return status === "rate_limited" || status === "provider_failure" ||
+    status === "network_failure" || status === "timeout";
+}
+
+async function withDiscoveryDeadline<T>(
+  operation: Promise<T>,
+  signal: AbortSignal,
+  deadlineAt: number,
+): Promise<T> {
+  const remainingMs = Math.max(0, deadlineAt - performance.now());
+  if (remainingMs <= 0) throw new DOMException("deadline", "AbortError");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new DOMException("aborted", "AbortError"));
+    if (signal.aborted) onAbort!();
+    else signal.addEventListener("abort", onAbort!, { once: true });
+    timer = setTimeout(() => reject(new DOMException("deadline", "AbortError")), remainingMs);
+  });
+  try {
+    return await Promise.race([operation, aborted]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
+function retryAfterMs(response: Response): number {
+  const value = response.headers.get("retry-after")?.trim();
+  if (!value) return 0;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds * 1000);
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? Math.max(0, date - Date.now()) : 0;
+}
+
+async function discoverXAIModels(
+  fetchImpl: typeof fetch,
+  apiKey: string,
+  absoluteDeadlineAt?: number,
+): Promise<XAIAvailability> {
+  const startedAt = performance.now();
+  const deadlineAt = absoluteDeadlineAt ??
+    startedAt + XAI_DISCOVERY_DEADLINE_MS;
+  const correlationID = crypto.randomUUID();
+  let attempts = 0;
+  let lastFailure: XAIAvailability | null = null;
+  for (let attempt = 1; attempt <= XAI_DISCOVERY_MAX_ATTEMPTS; attempt++) {
+    attempts = attempt;
+    const remainingMs = Math.max(0, deadlineAt - performance.now());
+    if (remainingMs <= 0) break;
+    const controller = new AbortController();
+    const attemptTimeoutMs = Math.min(XAI_DISCOVERY_TIMEOUT_MS, remainingMs);
+    const timeout = setTimeout(
+      () => controller.abort(),
+      attemptTimeoutMs,
+    );
+    let retryDelayMs = 0;
+    try {
+      const response = await withDiscoveryDeadline(
+        fetchImpl(`${XAI_API_BASE_URL}/models`, {
+          headers: { Authorization: `Bearer ${apiKey}` },
+          signal: controller.signal,
+        }),
+        controller.signal,
+        deadlineAt,
+      );
+      if (!response.ok) {
+        const status = classifyXAIStatus(response.status);
+        retryDelayMs = retryAfterMs(response);
+        lastFailure = {
+          status,
+          modelIDs: [],
+          checkedAt: new Date().toISOString(),
+          correlationID,
+          httpStatus: response.status,
+          failureCategory: status,
+          durationMs: Math.round(performance.now() - startedAt),
+          cacheHit: false,
+          attempts,
+        };
+        if (!retryableXAIStatus(status)) return lastFailure;
+      } else {
+        let json: unknown;
+        try {
+          json = await withDiscoveryDeadline(
+            response.json(),
+            controller.signal,
+            deadlineAt,
+          );
+        } catch (error) {
+          const timeoutStatus: XAIAvailabilityStatus = performance.now() >= deadlineAt
+            ? "deadline_exceeded"
+            : error instanceof DOMException && error.name === "AbortError"
+            ? "timeout"
+            : "malformed_response";
+          const failure = {
+            status: timeoutStatus,
+            modelIDs: [],
+            checkedAt: new Date().toISOString(),
+            correlationID,
+            httpStatus: response.status,
+            failureCategory: timeoutStatus,
+            durationMs: Math.round(performance.now() - startedAt),
+            cacheHit: false,
+            attempts,
+          };
+          if (retryableXAIStatus(timeoutStatus)) {
+            lastFailure = failure;
+            continue;
+          }
+          return failure;
+        }
+        const data = (json as { data?: unknown })?.data;
+        if (
+          !Array.isArray(data) ||
+          data.some((row) =>
+            !row || typeof row !== "object" ||
+            typeof (row as { id?: unknown }).id !== "string"
+          ) ||
+          data.some((row) => (row as { id: string }).id.trim().length === 0)
+        ) {
+          return {
+            status: "incompatible_response",
+            modelIDs: [],
+            checkedAt: new Date().toISOString(),
+            correlationID,
+            httpStatus: response.status,
+            failureCategory: "incompatible_response",
+            durationMs: Math.round(performance.now() - startedAt),
+            cacheHit: false,
+            attempts,
+          };
+        }
+        const modelIDs = data.map((row) => (row as { id: string }).id);
+        return {
+          status: "success",
+          // Preserve provider spelling and case. Eligibility is exact-ID
+          // based; aliases are never inferred locally.
+          modelIDs,
+          checkedAt: new Date().toISOString(),
+          correlationID,
+          httpStatus: response.status,
+          failureCategory: null,
+          durationMs: Math.round(performance.now() - startedAt),
+          cacheHit: false,
+          attempts,
+        };
+      }
+    } catch (error) {
+      const status: XAIAvailabilityStatus = performance.now() >= deadlineAt
+        ? "deadline_exceeded"
+        : error instanceof DOMException && error.name === "AbortError"
+        ? "timeout"
+        : "network_failure";
+      lastFailure = {
+        status,
+        modelIDs: [],
+        checkedAt: new Date().toISOString(),
+        correlationID,
+        httpStatus: null,
+        failureCategory: status,
+        durationMs: Math.round(performance.now() - startedAt),
+        cacheHit: false,
+        attempts,
+      };
+    } finally {
+      clearTimeout(timeout);
+    }
+    if (attempt < XAI_DISCOVERY_MAX_ATTEMPTS) {
+      const delayMs = Math.min(
+        Math.max(100, retryDelayMs),
+        Math.max(0, deadlineAt - performance.now()),
+      );
+      if (delayMs <= 0) break;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  if (performance.now() >= deadlineAt) {
+    return lastFailure && lastFailure.status === "deadline_exceeded"
+      ? lastFailure
+      : {
+        status: "deadline_exceeded",
+        modelIDs: [],
+        checkedAt: new Date().toISOString(),
+        correlationID,
+        httpStatus: lastFailure?.httpStatus ?? null,
+        failureCategory: "deadline_exceeded",
+        durationMs: Math.round(performance.now() - startedAt),
+        cacheHit: false,
+        attempts,
+      };
+  }
+  return lastFailure ?? {
+    status: "network_failure",
+    modelIDs: [],
+    checkedAt: new Date().toISOString(),
+    correlationID,
+    httpStatus: null,
+    failureCategory: "network_failure",
+    durationMs: Math.round(performance.now() - startedAt),
+    cacheHit: false,
+    attempts,
+  };
 }
 
 export function normalizedModelId(selectedModelId: unknown): string {

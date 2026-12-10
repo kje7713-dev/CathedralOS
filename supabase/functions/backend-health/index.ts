@@ -150,7 +150,8 @@ export async function handler(
   // -------------------------------------------------------------------------
 
   const generationProviderConfigured = openaiKeyPresent || xaiKeyPresent;
-  const generationFunctionConfigured = generationProviderConfigured && supabaseURLPresent &&
+  const generationFunctionConfigured = generationProviderConfigured &&
+    supabaseURLPresent &&
     serviceRoleKeyPresent && dbReachable;
 
   const healthPayload = {
@@ -159,6 +160,10 @@ export async function handler(
     checks: {
       openaiKeyConfigured: openaiKeyPresent,
       xaiKeyConfigured: xaiKeyPresent,
+      // Presence is intentionally not provider validation. The authenticated
+      // generation-models endpoint performs the protected xAI discovery probe
+      // and returns sanitized diagnostics/correlation data.
+      xaiValidation: "presence_only",
       openaiModel,
       supabaseURLConfigured: supabaseURLPresent,
       serviceRoleKeyConfigured: serviceRoleKeyPresent,
