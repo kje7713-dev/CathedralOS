@@ -2504,7 +2504,7 @@ struct KickoffConfirmationSheet: View {
             if catalog.status == "failed" {
                 catalogFailure = "The model catalog could not be verified. Retry before starting."
             } else if let xaiStatus = catalog.xaiStatus, xaiStatus != "success" {
-                catalogFailure = "Grok status: (xaiStatus.replacingOccurrences(of: "_", with: " ")). OpenAI remains available."
+                catalogFailure = "Grok status: \(xaiStatus.replacingOccurrences(of: "_", with: " ")). OpenAI remains available."
             }
             if modelID == nil {
                 selectedModelId = rememberedModelID
