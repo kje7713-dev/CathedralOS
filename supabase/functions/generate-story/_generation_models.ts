@@ -324,7 +324,9 @@ export class SupabaseGenerationModelStore implements GenerationModelStore {
       Deno.env.get("XAI_API_KEY") ?? undefined,
   ) {}
 
-  private async availableXAIModels(): Promise<XAIAvailability> {
+  private async availableXAIModels(
+    deadlineAt?: number,
+  ): Promise<XAIAvailability> {
     if (!this.xaiApiKey) {
       const result: XAIAvailability = {
         status: "missing_credential",
@@ -356,7 +358,7 @@ export class SupabaseGenerationModelStore implements GenerationModelStore {
     xaiDiscoveryInFlight.set(this.fetchImpl, inflight);
     let discovery = inflight.get(cacheKey);
     if (!discovery) {
-      discovery = discoverXAIModels(this.fetchImpl, this.xaiApiKey);
+      discovery = discoverXAIModels(this.fetchImpl, this.xaiApiKey, deadlineAt);
       inflight.set(cacheKey, discovery);
     }
     const result = await discovery;
@@ -430,10 +432,28 @@ export class SupabaseGenerationModelStore implements GenerationModelStore {
   }
 
   async listEnabledModels(): Promise<PublicGenerationModel[]> {
-    const { data, error } = await this.db.from("generation_models").select("*")
-      .eq("enabled", true)
-      .order("sort_order", { ascending: true })
-      .order("id", { ascending: true });
+    // The catalog request has one absolute budget. Start it before the
+    // database read so a slow query cannot consume the entire iOS request
+    // budget and then start a fresh discovery deadline afterward.
+    const catalogDeadlineAt = performance.now() + XAI_DISCOVERY_DEADLINE_MS;
+    let data: unknown;
+    let error: unknown;
+    try {
+      ({ data, error } = await withDiscoveryDeadline<{
+        data: unknown;
+        error: unknown;
+      }>(
+        this.db.from("generation_models").select("*")
+          .eq("enabled", true)
+          .order("sort_order", { ascending: true })
+          .order("id", { ascending: true }),
+        new AbortController().signal,
+        catalogDeadlineAt,
+      ));
+    } catch {
+      data = null;
+      error = new Error("catalog deadline exceeded");
+    }
     if (error || !data) {
       this.lastDiagnostics = {
         databaseStatus: "failed",
@@ -450,7 +470,9 @@ export class SupabaseGenerationModelStore implements GenerationModelStore {
     // Resolve discovery once for this catalog evaluation and share the immutable
     // result across every xAI row. Calling availableXAIModels per row can start
     // a second request after the first promise is removed from the in-flight map.
-    const discovery = requiresXAI ? await this.availableXAIModels() : undefined;
+    const discovery = requiresXAI
+      ? await this.availableXAIModels(catalogDeadlineAt)
+      : undefined;
     for (const model of structurallyEligible) {
       if (
         await this.isRuntimeEligibleWithDiscovery(model, discovery)
@@ -547,9 +569,11 @@ function retryAfterMs(response: Response): number {
 async function discoverXAIModels(
   fetchImpl: typeof fetch,
   apiKey: string,
+  absoluteDeadlineAt?: number,
 ): Promise<XAIAvailability> {
   const startedAt = performance.now();
-  const deadlineAt = startedAt + XAI_DISCOVERY_DEADLINE_MS;
+  const deadlineAt = absoluteDeadlineAt ??
+    startedAt + XAI_DISCOVERY_DEADLINE_MS;
   const correlationID = crypto.randomUUID();
   let attempts = 0;
   let lastFailure: XAIAvailability | null = null;
