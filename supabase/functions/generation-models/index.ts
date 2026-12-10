@@ -96,6 +96,11 @@ export async function handler(
   const models = await effectiveModelStore.listEnabledModels();
   const diagnostics = effectiveModelStore.getDiagnostics?.();
   const xai = diagnostics?.xai;
+  const xaiEligibleModelIDs = models
+    .filter((model) => model.provider === "xai")
+    .map((model) => model.id);
+  const functionVersion = Deno.env.get("DENO_DEPLOYMENT_ID") ??
+    Deno.env.get("SUPABASE_FUNCTION_VERSION") ?? null;
   const status = diagnostics?.databaseStatus === "failed"
     ? "failed"
     : xai && xai.status !== "success"
@@ -112,6 +117,8 @@ export async function handler(
         durationMs: xai.durationMs,
         cacheHit: xai.cacheHit,
         modelCount: xai.modelIDs.length,
+        eligibleModelIDs: xaiEligibleModelIDs,
+        functionVersion,
         correlationID: xai.correlationID,
       }),
     );
@@ -130,6 +137,8 @@ export async function handler(
             httpStatus: xai.httpStatus,
             durationMs: xai.durationMs,
             cacheHit: xai.cacheHit,
+            eligibleModelIDs: xaiEligibleModelIDs,
+            functionVersion,
           },
         }
         : undefined,

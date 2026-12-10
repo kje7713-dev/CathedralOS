@@ -80,6 +80,62 @@ Deno.test("generation-models: reports partial xAI discovery without hiding OpenA
   assertEquals(body.providerAvailability.xai.correlationID, "corr-test");
 });
 
+Deno.test("generation-models: diagnostics expose sanitized eligibility and deployment metadata", async () => {
+  Deno.env.set("DENO_DEPLOYMENT_ID", "deployment-test");
+  const store: GenerationModelStore = {
+    ...mockModelStore,
+    listEnabledModels() {
+      return Promise.resolve([
+        {
+          id: "gpt-4o-mini",
+          display_name: "GPT-4o mini",
+          description: "Fast",
+          input_credit_rate: 1,
+          output_credit_rate: 1,
+          minimum_charge_credits: 1,
+          max_output_tokens: null,
+          sort_order: 10,
+        },
+        {
+          id: "grok-4.3",
+          provider: "xai",
+          provider_model: "grok-4.3",
+          display_name: "Grok 4.3",
+          description: null,
+          input_credit_rate: 1,
+          output_credit_rate: 1,
+          minimum_charge_credits: 1,
+          max_output_tokens: null,
+          sort_order: 20,
+        },
+      ]);
+    },
+    getDiagnostics() {
+      return {
+        databaseStatus: "ok",
+        xai: {
+          status: "success",
+          modelIDs: ["grok-4.3"],
+          checkedAt: "2026-12-10T00:00:00.000Z",
+          correlationID: "corr-success",
+          httpStatus: 200,
+          failureCategory: null,
+          durationMs: 12,
+          cacheHit: false,
+          attempts: 1,
+        },
+      };
+    },
+  };
+  const body = await (await handler(
+    new Request("https://test.example.com/generation-models"),
+    { modelStore: store, authenticatedUserId: "user" },
+  )).json();
+  assertEquals(body.providerAvailability.xai.eligibleModelIDs, ["grok-4.3"]);
+  assertEquals(body.providerAvailability.xai.functionVersion, "deployment-test");
+  Deno.env.delete("DENO_DEPLOYMENT_ID");
+});
+
 function rawModel(
   providerModel: string,
   overrides: Record<string, unknown> = {},
