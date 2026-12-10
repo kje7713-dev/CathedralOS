@@ -586,6 +586,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                     rememberedModelID: preferredOutlineModelID,
                     rememberedReasoningEffort: preferredOutlineReasoningEffort,
                     onConfirm: { modelID, reasoningEffort in
+                        DiagnosticLog.write("outline-picker-confirm modelID=\(modelID) reasoningEffort=\(reasoningEffort ?? \"nil\")")
                         preferredOutlineModelID = modelID
                         if let reasoningEffort {
                             preferredOutlineReasoningEffort = reasoningEffort
@@ -1087,6 +1088,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 reasoningEffort: reasoningEffort,
                 planningPath: OutlineSuggestionService.productionPlanningPath
             )
+            DiagnosticLog.write("outline-request-encoded modelID=\(request.modelID ?? \"nil\") reasoningEffort=\(request.reasoningEffort ?? \"nil\")")
             suggestionsError = nil
             suggestionsNotice = nil
             suggestionsLoading = true
@@ -1976,7 +1978,9 @@ struct OutlinePlanningModelSheet: View {
 
     private let generationModelService: any GenerationModelServiceProtocol = BackendGenerationModelService()
     @State private var generationModels: [GenerationModelOption] = []
-    @State private var selectedModelID: String?
+    // Keep the picker selection concrete across async catalog loading. The
+    // request boundary must never receive an implicit optional fallback.
+    @State private var selectedModelID = OutlineSectionsModelCatalog.defaultID
     @State private var selectedReasoningEffort: String?
     @State private var loadError: String?
     @State private var isLoading = true
@@ -1993,7 +1997,7 @@ struct OutlinePlanningModelSheet: View {
 
     private var reasoningEfforts: [String] {
         selectedOption?.catalogModel?.reasoningEfforts
-            ?? (selectedModelID.map { OutlineSectionsModelCatalog.supportsReasoning(for: $0) } == true
+            ?? (OutlineSectionsModelCatalog.supportsReasoning(for: selectedModelID)
                 ? OutlineSectionsModelCatalog.reasoningEfforts
                 : [])
     }
@@ -2019,7 +2023,7 @@ struct OutlinePlanningModelSheet: View {
             } else {
                 Picker("Model", selection: $selectedModelID) {
                     ForEach(availableOptions) { option in
-                        Text("\(option.displayName) · \(option.tier)").tag(Optional(option.id))
+                        Text("\(option.displayName) · \(option.tier)").tag(option.id)
                     }
                 }
                 .pickerStyle(.menu)
@@ -2039,26 +2043,31 @@ struct OutlinePlanningModelSheet: View {
                     .buttonStyle(.bordered)
                 Spacer()
                 Button {
-                    guard let selectedModelID else { return }
+                    guard availableOptions.contains(where: { $0.id == selectedModelID }) else { return }
                     isStarting = true
                     Task {
                         await onConfirm(selectedModelID, selectedReasoningEffort)
                         isStarting = false
                     }
                 } label: {
-                    if isStarting { ProgressView() } else { Text("Continue") }
+                    if isStarting {
+                        ProgressView()
+                    } else {
+                        Text("Continue with \(selectedOption?.displayName ?? "selected model")")
+                    }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isLoading || isStarting || selectedModelID == nil)
+                .disabled(isLoading || isStarting || selectedOption == nil)
             }
         }
         .padding(CathedralTheme.Spacing.lg)
         .presentationDetents([.medium])
         .presentationDragIndicator(.visible)
         .task { await loadModels() }
-        .onChange(of: selectedModelID) { _, _ in
+        .onChange(of: selectedModelID) { _, newModelID in
+            DiagnosticLog.write("outline-picker-selection modelID=\(newModelID)")
             let defaultEffort = selectedOption?.catalogModel?.defaultReasoningEffort
-                ?? (OutlineSectionsModelCatalog.supportsReasoning(for: selectedModelID ?? "") ? rememberedReasoningEffort : nil)
+                ?? (OutlineSectionsModelCatalog.supportsReasoning(for: newModelID) ? rememberedReasoningEffort : nil)
             selectedReasoningEffort = reasoningEfforts.contains(defaultEffort ?? "") ? defaultEffort : reasoningEfforts.first
         }
     }
@@ -2072,9 +2081,9 @@ struct OutlinePlanningModelSheet: View {
                 : OutlineSectionsModelCatalog.defaultID
             selectedModelID = availableOptions.contains(where: { $0.id == preferred })
                 ? preferred
-                : availableOptions.first?.id
+                : (availableOptions.first?.id ?? OutlineSectionsModelCatalog.defaultID)
             let defaultEffort = selectedOption?.catalogModel?.defaultReasoningEffort
-                ?? (OutlineSectionsModelCatalog.supportsReasoning(for: selectedModelID ?? "") ? rememberedReasoningEffort : nil)
+                ?? (OutlineSectionsModelCatalog.supportsReasoning(for: selectedModelID) ? rememberedReasoningEffort : nil)
             selectedReasoningEffort = reasoningEfforts.contains(defaultEffort ?? "") ? defaultEffort : reasoningEfforts.first
         } catch {
             loadError = error.localizedDescription
