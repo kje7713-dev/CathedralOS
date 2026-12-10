@@ -65,6 +65,24 @@ Deno.test("XAIProvider serializes Responses requests without OpenAI-only fields"
   assertEquals(result.cachedInputTokens, 2);
 });
 
+Deno.test("XAIProvider preserves Grok 4.7 provider identity in request and response accounting", async () => {
+  let request: Request | undefined;
+  const provider = new XAIProvider("xai-test-key", "grok-4.7", 1000, async (input, init) => {
+    request = new Request(input, init);
+    return new Response(JSON.stringify({
+      status: "completed",
+      model: "grok-4.7",
+      output_text: "{}",
+      usage: { input_tokens: 4, output_tokens: 2, total_tokens: 6 },
+    }), { status: 200 });
+  });
+  await provider.complete([{ role: "user", content: "identity" }], 64, "grok-4.7", { reasoningEffort: "high" });
+  const body = JSON.parse(await request!.text());
+  assertEquals(request!.url, "https://api.x.ai/v1/responses");
+  assertEquals(body.model, "grok-4.7");
+  assertEquals(body.reasoning, { effort: "high" });
+});
+
 Deno.test("XAIProvider deadline covers response-body consumption", async () => {
   const provider = new XAIProvider("key", "grok-4.3", 10, async (_input, init) => {
     const signal = init?.signal as AbortSignal;
