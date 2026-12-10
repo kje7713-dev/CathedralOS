@@ -7,7 +7,7 @@ secret presence; authenticated `generation-models` performs discovery.
 
 ## Acceptance gates
 
-### Gate A — live credential and discovery validation (**NOT EXECUTED**)
+### Gate A — live credential and discovery validation (**OWNER HANDOFF — NOT EXECUTED BY AGENT**)
 
 Using the configured credential, call `/me`, `/models`,
 `/language-models`, and exact model-detail endpoints where supported. Record
@@ -15,7 +15,7 @@ only status, duration, sanitized category, exact returned IDs, and correlation
 ID. Never print keys, headers, raw bodies, or account identifiers. Confirm no
 generation credits are consumed.
 
-### Gate B — backend capability validation (**NOT EXECUTED**)
+### Gate B — backend capability validation (**OWNER HANDOFF — NOT EXECUTED BY AGENT**)
 
 Call the authenticated `generation-models` endpoint. Confirm both Grok rows
 appear only when the provider returns their exact IDs, verified pricing is
@@ -23,21 +23,21 @@ present, OpenAI remains available during xAI failure, and the deployed
 function version matches the tested implementation. Inspect protected logs
 using the returned correlation ID.
 
-### Gate C — minimal live inference (**NOT EXECUTED; separate budget required**)
+### Gate C — minimal live inference (**OWNER HANDOFF — NOT EXECUTED BY AGENT; separate budget required**)
 
 With explicit provider-cost approval, execute one bounded inference per
 accessible Grok model through the existing adapter. Verify request/response
 model identity, reasoning configuration, parsing, usage, and settlement. Do
 not charge customer credits.
 
-### Gate D — actual application workflow (**NOT EXECUTED**)
+### Gate D — actual application workflow (**OWNER HANDOFF — NOT EXECUTED BY AGENT**)
 
 In an authorized TestFlight build, select Grok explicitly in outline and prose
 pickers, verify the exact submitted model ID and backend resolution, then run
 the New Street Boys outline only under a separately approved generation budget.
 Compare against the unchanged Luna baseline; do not alter creative prompts.
 
-No gate is complete from mocked tests or green CI alone.
+The four gates remain owner handoff actions. No live gate is claimed complete from mocked tests or green CI.
 
 Rollback: remove `XAI_API_KEY` or disable the xAI catalog rows; OpenAI models
 remain available and existing persisted Grok/OpenAI run identities are not

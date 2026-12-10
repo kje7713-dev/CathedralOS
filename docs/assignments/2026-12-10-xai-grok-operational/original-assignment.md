@@ -18,3 +18,7 @@ Implement a narrowly scoped correction to the existing Grok integration so Grok 
 12. Update `docs/pr-plans/2026-12-08-xai-grok-activation-smoke-test.md` with four gates: A live credential/discovery, B backend capability, C minimal authorized inference, D actual TestFlight workflow; compare unchanged New Street Boys workflow with Luna only under authorization.
 13. Do not rewrite pipeline/prompts, force DB availability, invent pricing/capabilities, rotate credentials, run expensive generations, modify production outputs, deploy/merge without authorization, or claim operational success from mocks/CI alone. Prefer narrow fix.
 14. Deliver one focused PR, file/requirement evidence matrix, PR URL/head, function versions, exact-head CI results, each gate PASS/FAIL/NOT EXECUTED, and do not call complete until authenticated capability endpoint returns Grok and authorized live inference confirms identity. Valid key alone should activate supported models without manual DB changes.
+
+## Owner-authorized scope revision — 2026-12-10
+
+Kevin revised the completion boundary: live xAI discovery, live inference, deployed smoke tests, and TestFlight workflow execution are owner-conducted handoff requirements, not agent completion blockers. The agent must prepare and preserve the smoke-test procedure and verify all mandatory engineering requirements deterministically. This revision does not authorize secret access, live provider calls, deployment, or production execution by the agent.

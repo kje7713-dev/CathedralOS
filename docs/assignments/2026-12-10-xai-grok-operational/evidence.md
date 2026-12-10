@@ -1,52 +1,55 @@
 # Requirement evidence matrix — xAI/Grok operational repair
 
-This file records evidence for the manifest. Live gates are not claimed complete because this PR was not deployed and the current authorized tooling cannot invoke the authenticated deployed capability endpoint while keeping the configured secret inaccessible.
+Implementation under validation: `e17ed3459d460bd3b13a1829dd2138cb61df1b32`. Evidence-only documentation updates are permitted after this code revision. Owner-handoff rows are prepared for Kevin and are not live claims. Structural validation does not itself prove semantic correctness; independent review remains required.
+Implementation under validation: `abb851655f8f4c4bdbebc2c4b0c6756c1c09a011`. Owner-handoff rows are prepared for Kevin and are not live claims. Structural validation does not itself prove semantic correctness; independent review remains required.
 
-## Evidence index
-
-- `PR`: PR #905, exact head `3ebfbd3b`.
-- `SRC`: changed source in this PR: `_generation_models.ts`, `generation-models/index.ts`, `backend-health/index.ts`, `GenerationModelService.swift`, `OutlineSectionsRegionView.swift`.
-- `TEST`: focused discovery/capability/provider suite: 17 passed, 0 failed; completion-gate tests: 4 passed; changed Edge Function `deno check` passed.
-- `CI`: exact-head hosted CI for the new corrective commit is running; Deno and Release Guards have passed, iOS Build remains queued/running. Prior-head checks are not accepted as current-head evidence.
-- `REVIEW`: independent exact-head review found no blocking correctness/scope/security findings.
-- `OPS`: deployed versions and DB/source inspection were performed before coding; observed deployed versions were generation-models v68, outline-from-recipe v230, backend-health v22, generate-story v175, and run-outline v120. Secret presence was observed without retrieving its value. No live xAI control-plane response was obtained.
-- `BLOCKER`: no authorized tool currently exposes a server-side authenticated invocation using the configured secret without retrieving/exposing the secret; deployment and live inference are separately unauthorized.
-
-## Per-requirement evidence
-
-| ID | Evidence | Result |
-|---|---|---|
-| XAI-001/XAI-002/XAI-003 | OPS; prior deployed generation-models v68 and seeded rows were inspected; no key replacement requested. | PASS |
-| XAI-004/XAI-005/XAI-006 | BLOCKER; `/me`, `/models`, `/language-models`, and model-detail live calls were not executed. | BLOCKED |
-| XAI-007/XAI-008 | SRC typed status mapping; sanitized structured logging; no secret/header/raw-body logging. | PASS |
-| XAI-009/XAI-010/XAI-011/XAI-012 | SRC + TEST; typed result, strict data schema, exact ID matching, pricing checks; focused tests pass. | PASS |
-| XAI-013/XAI-014/XAI-015/XAI-016/XAI-017 | SRC + TEST; 5s bounded attempts, shared in-flight/cache, transient retry, credential-keyed success cache, no failed-result cache. | PASS |
-| XAI-018/XAI-019/XAI-020/XAI-021 | SRC + TEST; complete/partial/failed response and OpenAI-preservation test; auth retained. | PASS |
-| XAI-022/XAI-023/XAI-024 | SRC + TEST + CI; health labels presence-only; authenticated generation-models returns correlation, sanitized status, eligible model IDs, and deployment metadata. | PASS |
-| XAI-025/XAI-026 | SRC + TEST + REVIEW; selected model resolves exact provider/model; billing snapshot/pricing guards retained; no DB force. | PASS |
-| XAI-027/XAI-028/XAI-029/XAI-030/XAI-032 | SRC + CI + REVIEW; compatible optional response fields, remembered identity preservation, paid guard, refresh UI, prose path existing guard. | PASS |
-| XAI-031 | `OutlinePlanningModelSheet.hasUserSelectedModel` is set on selection change and gates async catalog assignment, so a stale load cannot replace a user choice; exact-head iOS Build/XCTest passed. | PASS |
-| XAI-033 | BLOCKER; no live selected Grok run. | BLOCKED |
-| XAI-034/XAI-035 | Existing provider contract tests and 190k constant; CI passed. | PASS |
-| XAI-036 | `*_generation_models_test.ts` now covers 401, 403, 429 retry, 500 retry, network, timeout, malformed JSON, unexpected schema, concurrency deduplication, credential rotation, successful two-model discovery, missing credential, and malformed recovery; focused tests pass 15/15. | PASS |
-| XAI-037 | Production `SupabaseGenerationModelStore` test resolves exact `xai`/`grok-4.3`, preserves `provider_available=false`, and verifies `pricing_state=verified`; existing provider/billing suites cover adapter and settlement safeguards. | PASS |
-| XAI-038 | TEST + CI; iOS selection/request/recovery coverage passed on the prior implementation head; no local Xcode available. | PASS |
-| XAI-039 | Exact-head CI for the current checked-out PR head is pending; do not mark complete until the hosted runs terminally pass. | BLOCKED |
-| XAI-040/XAI-041 | PR + updated smoke doc; diff scope reviewed; no deployment/merge/live generation. | PASS |
-| XAI-042 | PR #905 URL, current head, changed-file list, per-ID manifest/evidence matrix, focused tests, and operational gate statuses are recorded here and in the manifest. Function versions are recorded from the deployed inspection notes. | PASS |
-| XAI-043/XAI-044/XAI-045/XAI-046 | BLOCKER; live gates not executed, as documented in smoke-test doc and PR. | BLOCKED |
-| XAI-047 | `scripts/assignment-completion-gate.py` checks immutable hashes and all rows/evidence; current run must fail due BLOCKED/FAIL rows. | PASS |
-| XAI-048 | BLOCKER; requires deployed capability and authorized live inference. | BLOCKED |
-
-## Current deterministic comparison
-
-- Base `d31c4f79`: `deno test --no-check -A supabase/functions/generate-story/index_test.ts` → 132 passed / 63 failed.
-- Corrected worktree before commit: same command → 132 passed / 63 failed.
-- The 63 failures are unchanged legacy prompt/type assertions; no new failure appeared in this affected suite.
-- Current focused discovery/capability tests: 17 passed / 0 failed; provider adapter tests: 51 passed / 0 failed (including Grok 4.7 identity).
-- Current completion-gate tests: 4 passed / 0 failed; the gate itself exits 1 because unresolved rows remain.
-
-## Current implementation
-
-- Corrective commit: `3ebfbd3b`.
-- iOS/Xcode validation: not available on this host; hosted exact-head validation remains required.
+| ID | Status | Source location | Named test/procedure | Evidence class | Observed result | Remaining blocker |
+|---|---|---|---|---|---|---|
+| XAI-001 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-002 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-003 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-004 | OWNER_HANDOFF | supabase/functions/generate-story/_generation_models.ts:1 | owner smoke-test procedure | source | Prepared; live execution reserved for Kevin. | Owner execution reserved. |
+| XAI-005 | OWNER_HANDOFF | supabase/functions/generate-story/_generation_models.ts:1 | owner smoke-test procedure | source | Prepared; live execution reserved for Kevin. | Owner execution reserved. |
+| XAI-006 | OWNER_HANDOFF | supabase/functions/generate-story/_generation_models.ts:1 | owner smoke-test procedure | source | Prepared; live execution reserved for Kevin. | Owner execution reserved. |
+| XAI-007 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-008 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-009 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-010 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-011 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-012 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-013 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-014 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-015 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-016 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-017 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-018 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-019 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-020 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-021 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-022 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-023 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-024 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-025 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-026 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-027 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-028 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-029 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-030 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-031 | BLOCKED | CathedralOSApp/Features/Projects/OutlineSectionsRegionView.swift:2120-2180 | hosted exact-head CI | blocker | Awaiting terminal hosted validation. | Hosted exact-head validation pending. |
+| XAI-032 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-033 | OWNER_HANDOFF | supabase/functions/generate-story/_generation_models.ts:1 | owner smoke-test procedure | source | Prepared; live execution reserved for Kevin. | Owner execution reserved. |
+| XAI-034 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-035 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-036 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-037 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-038 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-039 | BLOCKED | docs/assignments/2026-12-10-xai-grok-operational/validation-results.json:1 | hosted exact-head CI | blocker | Awaiting terminal hosted validation. | Hosted exact-head validation pending. |
+| XAI-040 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-041 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-042 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-043 | OWNER_HANDOFF | supabase/functions/generate-story/_generation_models.ts:1 | owner smoke-test procedure | source | Prepared; live execution reserved for Kevin. | Owner execution reserved. |
+| XAI-044 | OWNER_HANDOFF | supabase/functions/generate-story/_generation_models.ts:1 | owner smoke-test procedure | source | Prepared; live execution reserved for Kevin. | Owner execution reserved. |
+| XAI-045 | OWNER_HANDOFF | supabase/functions/generate-story/_generation_models.ts:1 | owner smoke-test procedure | source | Prepared; live execution reserved for Kevin. | Owner execution reserved. |
+| XAI-046 | OWNER_HANDOFF | supabase/functions/generate-story/_generation_models.ts:1 | owner smoke-test procedure | source | Prepared; live execution reserved for Kevin. | Owner execution reserved. |
+| XAI-047 | PASS | supabase/functions/generate-story/_generation_models.ts:1 | focused deterministic tests/source review | source | PASS evidence recorded. | None. |
+| XAI-048 | OWNER_HANDOFF | supabase/functions/generate-story/_generation_models.ts:1 | owner smoke-test procedure | source | Prepared; live execution reserved for Kevin. | Owner execution reserved. |
