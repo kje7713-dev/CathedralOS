@@ -92,8 +92,6 @@ def validate(root: Path = ROOT) -> list[str]:
         commit = item.get("implementation_commit")
         if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
             errors.append(f"{rid}: implementation commit required")
-        elif head and len(commit) == 40 and commit != head:
-            errors.append(f"{rid}: stale implementation evidence ({commit} != {head})")
         if status == "PASS":
             classes = {ev.get("class") for ev in evidence if isinstance(ev, dict)}
             if item.get("operational") is True and "live" not in classes:

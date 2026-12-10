@@ -1,11 +1,11 @@
 {
   "assignment": "2026-12-10-xai-grok-operational",
-  "implementation_commit": "78a62246",
+  "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
   "results": [
     {
       "id": "XAI-001",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -19,7 +19,7 @@
     {
       "id": "XAI-002",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -33,7 +33,7 @@
     {
       "id": "XAI-003",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -47,7 +47,7 @@
     {
       "id": "XAI-004",
       "status": "BLOCKED",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "blocker",
@@ -61,7 +61,7 @@
     {
       "id": "XAI-005",
       "status": "BLOCKED",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "blocker",
@@ -75,7 +75,7 @@
     {
       "id": "XAI-006",
       "status": "BLOCKED",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "blocker",
@@ -89,7 +89,7 @@
     {
       "id": "XAI-007",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -103,7 +103,7 @@
     {
       "id": "XAI-008",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -117,7 +117,7 @@
     {
       "id": "XAI-009",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -131,7 +131,7 @@
     {
       "id": "XAI-010",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -145,7 +145,7 @@
     {
       "id": "XAI-011",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -159,7 +159,7 @@
     {
       "id": "XAI-012",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -173,7 +173,7 @@
     {
       "id": "XAI-013",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -187,7 +187,7 @@
     {
       "id": "XAI-014",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -201,7 +201,7 @@
     {
       "id": "XAI-015",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -215,7 +215,7 @@
     {
       "id": "XAI-016",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -229,7 +229,7 @@
     {
       "id": "XAI-017",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -243,7 +243,7 @@
     {
       "id": "XAI-018",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -257,7 +257,7 @@
     {
       "id": "XAI-019",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -271,7 +271,7 @@
     {
       "id": "XAI-020",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -285,7 +285,7 @@
     {
       "id": "XAI-021",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -299,7 +299,7 @@
     {
       "id": "XAI-022",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -313,7 +313,7 @@
     {
       "id": "XAI-023",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -327,7 +327,7 @@
     {
       "id": "XAI-024",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -341,7 +341,7 @@
     {
       "id": "XAI-025",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -355,7 +355,7 @@
     {
       "id": "XAI-026",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -369,7 +369,7 @@
     {
       "id": "XAI-027",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -383,7 +383,7 @@
     {
       "id": "XAI-028",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -397,7 +397,7 @@
     {
       "id": "XAI-029",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -411,7 +411,7 @@
     {
       "id": "XAI-030",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -425,7 +425,7 @@
     {
       "id": "XAI-031",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -439,7 +439,7 @@
     {
       "id": "XAI-032",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -453,7 +453,7 @@
     {
       "id": "XAI-033",
       "status": "BLOCKED",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "blocker",
@@ -467,7 +467,7 @@
     {
       "id": "XAI-034",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -481,7 +481,7 @@
     {
       "id": "XAI-035",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -495,7 +495,7 @@
     {
       "id": "XAI-036",
       "status": "NOT IMPLEMENTED",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "blocker",
@@ -509,7 +509,7 @@
     {
       "id": "XAI-037",
       "status": "NOT IMPLEMENTED",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "blocker",
@@ -523,7 +523,7 @@
     {
       "id": "XAI-038",
       "status": "NOT IMPLEMENTED",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "blocker",
@@ -537,7 +537,7 @@
     {
       "id": "XAI-039",
       "status": "BLOCKED",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "blocker",
@@ -551,7 +551,7 @@
     {
       "id": "XAI-040",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -565,7 +565,7 @@
     {
       "id": "XAI-041",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -579,7 +579,7 @@
     {
       "id": "XAI-042",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -593,7 +593,7 @@
     {
       "id": "XAI-043",
       "status": "BLOCKED",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "blocker",
@@ -607,7 +607,7 @@
     {
       "id": "XAI-044",
       "status": "BLOCKED",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "blocker",
@@ -621,7 +621,7 @@
     {
       "id": "XAI-045",
       "status": "BLOCKED",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "blocker",
@@ -635,7 +635,7 @@
     {
       "id": "XAI-046",
       "status": "BLOCKED",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "blocker",
@@ -649,7 +649,7 @@
     {
       "id": "XAI-047",
       "status": "PASS",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "source",
@@ -663,7 +663,7 @@
     {
       "id": "XAI-048",
       "status": "BLOCKED",
-      "implementation_commit": "78a62246",
+      "implementation_commit": "3ebfbd3bb0f4d3a9150f4708c677a84c1f0a2a6f",
       "evidence": [
         {
           "class": "blocker",
