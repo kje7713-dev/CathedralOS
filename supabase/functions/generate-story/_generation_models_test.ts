@@ -117,6 +117,17 @@ Deno.test("xAI discovery distinguishes authentication failure from an empty cata
   assertEquals(store.getDiagnostics()?.xai?.httpStatus, 401);
 });
 
+Deno.test("xAI discovery distinguishes a successful empty catalog from a failed request", async () => {
+  const store = new SupabaseGenerationModelStore(
+    dbFor(grokRow),
+    async () => new Response(JSON.stringify({ data: [] }), { status: 200 }),
+    `empty-${crypto.randomUUID()}`,
+  );
+  assertEquals(await store.getEnabledModelById("grok-4.3"), null);
+  assertEquals(store.getDiagnostics()?.xai?.status, "success");
+  assertEquals(store.getDiagnostics()?.xai?.modelIDs, []);
+});
+
 Deno.test("xAI transient failure is retried once and successful discovery exposes both exact IDs", async () => {
   let calls = 0;
   const store = new SupabaseGenerationModelStore(
