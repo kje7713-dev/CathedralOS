@@ -43,13 +43,40 @@ struct GenerationModelOption: Codable, Equatable, Identifiable {
     }
 }
 
+struct GenerationModelCatalog: Equatable {
+    let status: String
+    let models: [GenerationModelOption]
+    let xaiStatus: String?
+    let xaiCorrelationID: String?
+}
+
 private struct GenerationModelListResponse: Codable {
     let status: String
     let models: [GenerationModelOption]
+    let providerAvailability: ProviderAvailability?
+
+    struct ProviderAvailability: Codable {
+        let xai: XAIAvailability?
+    }
+    struct XAIAvailability: Codable {
+        let status: String
+        let correlationID: String?
+        enum CodingKeys: String, CodingKey {
+            case status
+            case correlationID = "correlationID"
+        }
+    }
 }
 
 protocol GenerationModelServiceProtocol: AnyObject {
     func fetchEnabledModels() async throws -> [GenerationModelOption]
+    func fetchCatalog() async throws -> GenerationModelCatalog
+}
+
+extension GenerationModelServiceProtocol {
+    func fetchCatalog() async throws -> GenerationModelCatalog {
+        GenerationModelCatalog(status: "complete", models: try await fetchEnabledModels(), xaiStatus: nil, xaiCorrelationID: nil)
+    }
 }
 
 enum GenerationModelServiceError: Error, LocalizedError {
@@ -94,6 +121,10 @@ final class BackendGenerationModelService: GenerationModelServiceProtocol {
     }
 
     func fetchEnabledModels() async throws -> [GenerationModelOption] {
+        (try await fetchCatalog()).models
+    }
+
+    func fetchCatalog() async throws -> GenerationModelCatalog {
         guard SupabaseConfiguration.isConfigured else {
             throw GenerationModelServiceError.notConfigured
         }
@@ -143,10 +174,16 @@ final class BackendGenerationModelService: GenerationModelServiceProtocol {
 
         do {
             let decoded = try JSONDecoder().decode(GenerationModelListResponse.self, from: data)
-            return decoded.models.sorted(by: {
+            let models = decoded.models.sorted(by: {
                 if $0.sortOrder == $1.sortOrder { return $0.id < $1.id }
                 return $0.sortOrder < $1.sortOrder
             })
+            return GenerationModelCatalog(
+                status: decoded.status,
+                models: models,
+                xaiStatus: decoded.providerAvailability?.xai?.status,
+                xaiCorrelationID: decoded.providerAvailability?.xai?.correlationID
+            )
         } catch {
             throw GenerationModelServiceError.decodingError(error)
         }

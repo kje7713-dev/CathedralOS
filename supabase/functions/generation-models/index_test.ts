@@ -47,6 +47,39 @@ Deno.test("generation-models: returns only enabled model list payload", async ()
   assertEquals(body.models[0].id, "gpt-4o-mini");
 });
 
+Deno.test("generation-models: reports partial xAI discovery without hiding OpenAI", async () => {
+  const store: GenerationModelStore = {
+    ...mockModelStore,
+    getDiagnostics() {
+      return {
+        databaseStatus: "ok",
+        xai: {
+          status: "authentication_failed",
+          modelIDs: [],
+          checkedAt: "2026-12-10T00:00:00.000Z",
+          correlationID: "corr-test",
+          httpStatus: 401,
+          failureCategory: "authentication_failed",
+          durationMs: 42,
+          cacheHit: false,
+          attempts: 1,
+        },
+      };
+    },
+  };
+  const res = await handler(
+    new Request("https://test.example.com/generation-models"),
+    {
+      modelStore: store,
+      authenticatedUserId: "00000000-0000-0000-0000-000000000001",
+    },
+  );
+  const body = await res.json();
+  assertEquals(body.status, "partial");
+  assertEquals(body.models[0].id, "gpt-4o-mini");
+  assertEquals(body.providerAvailability.xai.correlationID, "corr-test");
+});
+
 function rawModel(
   providerModel: string,
   overrides: Record<string, unknown> = {},

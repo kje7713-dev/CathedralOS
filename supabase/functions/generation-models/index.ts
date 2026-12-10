@@ -94,9 +94,58 @@ export async function handler(
   const effectiveModelStore = modelStore ??
     new SupabaseGenerationModelStore(createClient(supabaseURL, serviceRoleKey));
   const models = await effectiveModelStore.listEnabledModels();
-  return corsResponse(JSON.stringify({ status: "complete", models }), {
-    status: 200,
-  });
+  const diagnostics = effectiveModelStore.getDiagnostics?.();
+  const xai = diagnostics?.xai;
+  const status = diagnostics?.databaseStatus === "failed"
+    ? "failed"
+    : xai && xai.status !== "success"
+    ? "partial"
+    : "complete";
+  if (xai) {
+    console.log(
+      "[generation-models]",
+      JSON.stringify({
+        provider: "xai",
+        operation: "model_discovery",
+        resultCategory: xai.status,
+        httpStatus: xai.httpStatus,
+        durationMs: xai.durationMs,
+        cacheHit: xai.cacheHit,
+        modelCount: xai.modelIDs.length,
+        correlationID: xai.correlationID,
+      }),
+    );
+  }
+  return corsResponse(
+    JSON.stringify({
+      status,
+      models,
+      providerAvailability: xai
+        ? {
+          xai: {
+            status: xai.status,
+            modelIDs: xai.modelIDs,
+            checkedAt: xai.checkedAt,
+            correlationID: xai.correlationID,
+            httpStatus: xai.httpStatus,
+            durationMs: xai.durationMs,
+            cacheHit: xai.cacheHit,
+          },
+        }
+        : undefined,
+      ...(diagnostics?.databaseStatus === "failed"
+        ? {
+          diagnostics: {
+            databaseStatus: "failed",
+            failureCategory: diagnostics.databaseFailureCategory,
+          },
+        }
+        : {}),
+    }),
+    {
+      status: 200,
+    },
+  );
 }
 
 Deno.serve((req) => handler(req));

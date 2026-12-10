@@ -1985,6 +1985,7 @@ struct OutlinePlanningModelSheet: View {
     @State private var loadError: String?
     @State private var isLoading = true
     @State private var isStarting = false
+    @State private var hasUserSelectedModel = false
 
     private var availableOptions: [OutlineSectionsModelCatalog.Option] {
         OutlineSectionsModelCatalog.options(catalogModels: generationModels)
@@ -2020,6 +2021,12 @@ struct OutlinePlanningModelSheet: View {
                 Text("No approved outline model is currently available. Try again after the server catalog refreshes.")
                     .font(CathedralTheme.Typography.caption())
                     .foregroundStyle(CathedralTheme.Colors.destructive)
+                if !rememberedModelID.isEmpty {
+                    Text("Saved model \(rememberedModelID) was preserved and will not be replaced automatically.")
+                        .font(CathedralTheme.Typography.caption())
+                    Button("Refresh model availability") { Task { await loadModels() } }
+                        .buttonStyle(.bordered)
+                }
             } else {
                 Picker("Model", selection: $selectedModelID) {
                     ForEach(availableOptions) { option in
@@ -2027,6 +2034,14 @@ struct OutlinePlanningModelSheet: View {
                     }
                 }
                 .pickerStyle(.menu)
+
+                if !availableOptions.contains(where: { $0.id == selectedModelID }) {
+                    Text("Saved model \(selectedModelID) is temporarily unavailable. Refresh or choose another model; it will not be replaced automatically.")
+                        .font(CathedralTheme.Typography.caption())
+                        .foregroundStyle(CathedralTheme.Colors.destructive)
+                    Button("Refresh model availability") { Task { await loadModels() } }
+                        .buttonStyle(.bordered)
+                }
 
                 if reasoningEfforts.count > 1 {
                     Picker("Reasoning", selection: $selectedReasoningEffort) {
@@ -2065,6 +2080,7 @@ struct OutlinePlanningModelSheet: View {
         .presentationDragIndicator(.visible)
         .task { await loadModels() }
         .onChange(of: selectedModelID) { _, newModelID in
+            hasUserSelectedModel = true
             DiagnosticLog.write("outline-picker-selection modelID=\(newModelID)")
             let defaultEffort = selectedOption?.catalogModel?.defaultReasoningEffort
                 ?? (OutlineSectionsModelCatalog.supportsReasoning(for: newModelID) ? rememberedReasoningEffort : nil)
@@ -2075,13 +2091,20 @@ struct OutlinePlanningModelSheet: View {
     @MainActor
     private func loadModels() async {
         do {
-            generationModels = try await generationModelService.fetchEnabledModels()
-            let preferred = availableOptions.contains(where: { $0.id == rememberedModelID })
-                ? rememberedModelID
-                : OutlineSectionsModelCatalog.defaultID
-            selectedModelID = availableOptions.contains(where: { $0.id == preferred })
-                ? preferred
-                : (availableOptions.first?.id ?? OutlineSectionsModelCatalog.defaultID)
+            let catalog = try await generationModelService.fetchCatalog()
+            generationModels = catalog.models
+            // An explicit remembered choice is an identity contract. Keep it
+            // even when the provider is temporarily absent; the Continue
+            // guard below prevents a paid request until it is verified.
+            if !hasUserSelectedModel {
+                if !rememberedModelID.isEmpty {
+                    selectedModelID = rememberedModelID
+                } else if availableOptions.contains(where: { $0.id == OutlineSectionsModelCatalog.defaultID }) {
+                    selectedModelID = OutlineSectionsModelCatalog.defaultID
+                } else {
+                    selectedModelID = availableOptions.first?.id ?? OutlineSectionsModelCatalog.defaultID
+                }
+            }
             let defaultEffort = selectedOption?.catalogModel?.defaultReasoningEffort
                 ?? (OutlineSectionsModelCatalog.supportsReasoning(for: selectedModelID) ? rememberedReasoningEffort : nil)
             selectedReasoningEffort = reasoningEfforts.contains(defaultEffort ?? "") ? defaultEffort : reasoningEfforts.first
