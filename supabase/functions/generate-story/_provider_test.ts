@@ -36,7 +36,7 @@ Deno.test("xAI cost ticks normalize documented nano-dollar units without conflat
   }
 });
 
-Deno.test("XAIProvider serializes Responses requests without OpenAI-only fields", async () => {
+Deno.test("XAIProvider serializes Responses requests without deprecated search controls", async () => {
   let request: Request | undefined;
   const provider = new XAIProvider("xai-test-key", "grok-4.3", 1000, async (input, init) => {
     request = new Request(input, init);
@@ -55,7 +55,7 @@ Deno.test("XAIProvider serializes Responses requests without OpenAI-only fields"
   assertEquals(request!.url, "https://api.x.ai/v1/responses");
   assertEquals(request!.headers.get("authorization"), "Bearer xai-test-key");
   assertEquals(body.store, false);
-  assertEquals(body.search_parameters, { mode: "off" });
+  assertEquals("search_parameters" in body, false);
   assertEquals(body.max_output_tokens, 800);
   assertEquals(body.reasoning, { effort: "low" });
   assertEquals(body.text.format.type, "json_schema");
