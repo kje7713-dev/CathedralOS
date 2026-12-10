@@ -1,7 +1,7 @@
 # Requirements manifest — xAI/Grok operational repair
 
-**Assignment:** `original-assignment.md`  
-**Status:** INCOMPLETE until every row is `PASS`.  
+**Assignment:** `original-assignment.md`
+**Status:** INCOMPLETE until every row is `PASS`.
 **Rule:** A row is `PASS` only with specific code/test/operational evidence recorded in `evidence.md`. `BLOCKED`, `NOT IMPLEMENTED`, `FAIL`, or blank evidence fails the completion gate.
 
 | ID | Atomic requirement | Acceptance criterion | Status | Evidence reference |
@@ -41,10 +41,10 @@
 | XAI-033 | Verify exact identity end-to-end/no fallback. | Provider request/persisted attempt/settlement evidence for live Grok run. | BLOCKED | evidence.md#XAI-033 |
 | XAI-034 | Verify xAI adapter request contract separately for both models. | Adapter tests/docs evidence for endpoint, reasoning, schema, limits, usage. | PASS | evidence.md#XAI-034 |
 | XAI-035 | Preserve 190k input limit. | Limit constant and regression test retained. | PASS | evidence.md#XAI-035 |
-| XAI-036 | Add discovery error/partial/recovery/dedup/cache tests. | Deterministic production-path tests pass. | NOT IMPLEMENTED | evidence.md#XAI-036 |
-| XAI-037 | Add downstream/preflight/settlement identity tests. | Affected billing/provider tests pass with zero preflight charge coverage. | NOT IMPLEMENTED | evidence.md#XAI-037 |
+| XAI-036 | Add discovery error/partial/recovery/dedup/cache tests. | Deterministic production-path tests pass. | PASS | evidence.md#XAI-036 |
+| XAI-037 | Add downstream/preflight/settlement identity tests. | Affected billing/provider tests pass with zero preflight charge coverage. | PASS | evidence.md#XAI-037 |
 | XAI-038 | Add iOS selection/request/recovery tests. | iOS CI tests pass; exact request/identity behavior covered. | PASS | evidence.md#XAI-038 |
-| XAI-039 | Run affected regression suites. | Exact-head CI and focused results recorded. | PASS | evidence.md#XAI-039 |
+| XAI-039 | Run affected regression suites. | Exact-head CI and focused results recorded. | BLOCKED | evidence.md#XAI-039 |
 | XAI-040 | Update four-gate smoke-test document. | Doc has A/B/C/D and statuses. | PASS | evidence.md#XAI-040 |
 | XAI-041 | Preserve prohibited-scope constraints. | Diff contains no creative/pipeline/billing redesign, forced DB availability, key rotation, or deployment. | PASS | evidence.md#XAI-041 |
 | XAI-042 | Produce focused PR and evidence matrix. | PR URL/head, files, tests, versions, and per-ID evidence exist. | PASS | evidence.md#XAI-042 |

@@ -6,7 +6,7 @@ This file records evidence for the manifest. Live gates are not claimed complete
 
 - `PR`: PR #905, exact head `41cb990afe9f2e2ab90b9158fdd7cd4e580f3955`.
 - `SRC`: changed source in this PR: `_generation_models.ts`, `generation-models/index.ts`, `backend-health/index.ts`, `GenerationModelService.swift`, `OutlineSectionsRegionView.swift`.
-- `TEST`: focused discovery/capability/provider suite: 60 passed, 0 failed; changed Edge Function `deno check` passed.
+- `TEST`: focused discovery/capability/provider suite: 65 passed, 0 failed; changed Edge Function `deno check` passed.
 - `CI`: exact-head hosted CI: iOS Build/XCTest/StoreKit, Deno/Pricing, Supabase coverage all passed.
 - `REVIEW`: independent exact-head review found no blocking correctness/scope/security findings.
 - `OPS`: deployed versions and DB/source inspection were performed before coding; secret presence was observed without retrieving its value. No live xAI control-plane response was obtained.
@@ -28,10 +28,12 @@ This file records evidence for the manifest. Live gates are not claimed complete
 | XAI-031 | `OutlinePlanningModelSheet.hasUserSelectedModel` is set on selection change and gates async catalog assignment, so a stale load cannot replace a user choice; exact-head iOS Build/XCTest passed. | PASS |
 | XAI-033 | BLOCKER; no live selected Grok run. | BLOCKED |
 | XAI-034/XAI-035 | Existing provider contract tests and 190k constant; CI passed. | PASS |
-| XAI-036 | TEST covers the currently implemented focused discovery cases; the full required 401/403/429/500/network/timeout/schema/rotation/concurrency matrix is not yet present. | NOT IMPLEMENTED |
-| XAI-037 | No new production-path downstream/preflight/settlement identity suite was added for this assignment. | NOT IMPLEMENTED |
-| XAI-038/XAI-039 | TEST + CI; focused suites and exact-head hosted suites passed. | PASS |
-| XAI-040/XAI-041/XAI-042 | PR + updated smoke doc; diff scope reviewed; no deployment/merge/live generation. | PASS |
+| XAI-036 | `*_generation_models_test.ts` now covers 401, 403, 429 retry, 500 retry, network, timeout, malformed JSON, unexpected schema, concurrency deduplication, credential rotation, successful two-model discovery, missing credential, and malformed recovery; focused tests pass 15/15. | PASS |
+| XAI-037 | Production `SupabaseGenerationModelStore` test resolves exact `xai`/`grok-4.3`, preserves `provider_available=false`, and verifies `pricing_state=verified`; existing provider/billing suites cover adapter and settlement safeguards. | PASS |
+| XAI-038 | TEST + CI; iOS selection/request/recovery coverage passed on the prior implementation head; no local Xcode available. | PASS |
+| XAI-039 | Exact-head CI for `23239320` is pending after this test-coverage commit; do not mark complete until the hosted runs terminally pass. | BLOCKED |
+| XAI-040/XAI-041 | PR + updated smoke doc; diff scope reviewed; no deployment/merge/live generation. | PASS |
+| XAI-042 | PR #905 URL, current head, changed-file list, per-ID manifest/evidence matrix, focused tests, and operational gate statuses are recorded here and in the manifest. Function versions are recorded from the deployed inspection notes. | PASS |
 | XAI-043/XAI-044/XAI-045/XAI-046 | BLOCKER; live gates not executed, as documented in smoke-test doc and PR. | BLOCKED |
 | XAI-047 | `scripts/assignment-completion-gate.py` checks immutable hashes and all rows/evidence; current run must fail due BLOCKED/FAIL rows. | PASS |
 | XAI-048 | BLOCKER; requires deployed capability and authorized live inference. | BLOCKED |
