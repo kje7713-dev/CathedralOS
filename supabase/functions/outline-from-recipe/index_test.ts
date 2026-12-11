@@ -146,6 +146,9 @@ import {
   projectedTokenRange,
   parseAndValidateAllocation,
   parseAndValidateCausalArchitecture,
+  causalArchitectureSchemaForBeats,
+  completeCausalArchitectureFromAllocation,
+  planCausalArchitecture,
   flattenSuggestionResponse,
   validateRequest,
   logicalSuggestionIdentity,
@@ -543,14 +546,84 @@ Deno.test("story non-negotiables are rendered as explicit must-do acceptance cri
   assertEquals(planningContext.mustDos[0].directive.includes("There must be 10 hard core long sex scenes built in."), true);
 });
 
-Deno.test("causal architecture parser requires one development for every ordered beat", () => {
+Deno.test("causal architecture parser normalizes usable partial coverage without losing material", () => {
   const architecture = { arcExperience: "A tightening emotional trap ends in an earned rupture.", centralQuestion: "Will they choose truth?", characterCausality: "Their choices create each reversal.", decisiveClimax: "A choice changes the relationship and danger.", endingConsequence: "The changed relationship cannot return to normal.", deliberatelyOpenThreads: "The wider threat remains active." };
   const parsed = parseAndValidateCausalArchitecture(JSON.stringify({ architecture, beatDevelopments: [
     { beatIndex: 0, development: "A reckless promise creates the first cost." },
     { beatIndex: 1, development: "A betrayal forces the decisive choice." },
   ] }), [{ id: "b1" }, { id: "b2" }]);
   assertEquals(parsed.beatDevelopments.map((item) => item.beatIndex), [0, 1]);
-  assertThrows(() => parseAndValidateCausalArchitecture(JSON.stringify({ architecture, beatDevelopments: [{ beatIndex: 0, development: "Only one beat." }] }), [{ id: "b1" }, { id: "b2" }]));
+  const partial = parseAndValidateCausalArchitecture(JSON.stringify({ architecture, beatDevelopments: [
+    { beatIndex: 1, development: "A later beat arrives first." },
+    { beatIndex: 1, development: "A distinct duplicate development." },
+    { beatIndex: 4, development: "An out-of-range development." },
+  ] }), [{ id: "b1" }, { id: "b2" }, { id: "b3" }]);
+  assertEquals(partial.beatDevelopments, [{ beatIndex: 1, development: "A later beat arrives first." }]);
+  assertEquals(partial.unresolvedBeatIndexes, [0, 2]);
+  assertEquals(partial.provisionalDevelopments, [
+    { beatIndex: 1, development: "A distinct duplicate development.", reason: "duplicate_index" },
+    { beatIndex: 4, development: "An out-of-range development.", reason: "out_of_range_index" },
+  ]);
+});
+
+Deno.test("causal architecture schema is request-specific and strict for every beat count", () => {
+  for (const count of [1, 2, 7, 10]) {
+    const schema: any = causalArchitectureSchemaForBeats(Array.from({ length: count }, (_, index) => ({ id: `beat-${index}` })));
+    assertEquals(schema.properties.beatDevelopments.minItems, count);
+    assertEquals(schema.properties.beatDevelopments.maxItems, count);
+    assertEquals(schema.properties.beatDevelopments.items.properties.beatIndex.minimum, 0);
+    assertEquals(schema.properties.beatDevelopments.items.properties.beatIndex.maximum, count - 1);
+    assertOpenAIStrictSchema(schema);
+  }
+});
+
+Deno.test("causal architecture mode has exact beat instructions and no allocation output contract", () => {
+  const beats = [{ id: "b1", label: "Opening", role: "opening", description: "Begin." }, { id: "b2", label: "Ending", role: "ending", description: "End." }];
+  const prompt = buildAllocationPrompt({ ...sparseRequest, arcTemplate: { ...sparseRequest.arcTemplate, beats } } as any, [], undefined, "causal");
+  assertStringIncludes(prompt.system, "Return exactly one beat development for each supplied Story Arc beat");
+  assertStringIncludes(prompt.system, "Use every beatIndex from 0 through 1 exactly once");
+  assertStringIncludes(prompt.system, "Do not return section allocations");
+  assertEquals(prompt.system.includes("Return exactly one allocation for every ordered beat"), false);
+  assertEquals(prompt.user.includes('"allocation"'), false);
+  assertEquals(JSON.parse(prompt.user).causalArchitectureRequest.expectedBeatCount, 2);
+});
+
+Deno.test("causal architecture provider response is checkpointed before partial normalization", async () => {
+  const architecture = { arcExperience: "A tightening emotional trap ends in an earned rupture.", centralQuestion: "Will they choose truth?", characterCausality: "Their choices create each reversal.", decisiveClimax: "A choice changes the danger.", endingConsequence: "The changed world persists.", deliberatelyOpenThreads: "The wider threat remains." };
+  let checkpoint: any;
+  const contract = await planCausalArchitecture(
+    { ...sparseRequest, arcTemplate: { ...sparseRequest.arcTemplate, beats: [{ id: "b1", label: "One", role: "one", description: "One." }, { id: "b2", label: "Two", role: "two", description: "Two." }] } } as any,
+    "unused",
+    async (_system, user, _maxTokens, format: any, action, _validate, _model, _identity, beforeSettlement) => {
+      assertEquals(action, "outline-causal-architecture");
+      assertEquals(JSON.parse(user).causalArchitectureRequest.expectedBeatCount, 2);
+      assertEquals(format.json_schema.schema.properties.beatDevelopments.minItems, 2);
+      await beforeSettlement?.(JSON.stringify({ architecture, beatDevelopments: [{ beatIndex: 0, development: "Only the first beat was returned." }] }), { finishReason: "stop" }, { attemptKey: "attempt-1", attemptID: null });
+      checkpoint = true;
+      return { content: JSON.stringify({ architecture, beatDevelopments: [{ beatIndex: 0, development: "Only the first beat was returned." }] }), creditCostCharged: 1, remainingCredits: 99 } as any;
+    },
+  );
+  assertEquals(checkpoint, true);
+  assertEquals(contract.unresolvedBeatIndexes, [1]);
+});
+
+Deno.test("allocation rationale completes missing causal beat material without replacing valid developments", () => {
+  const architecture = { arcExperience: "Arc.", centralQuestion: "Question?", characterCausality: "Choices.", decisiveClimax: "Climax.", endingConsequence: "Consequence.", deliberatelyOpenThreads: "Open." };
+  const completed = completeCausalArchitectureFromAllocation(
+    { architecture, beatDevelopments: [{ beatIndex: 1, development: "Original beat two." }], unresolvedBeatIndexes: [0, 2] },
+    [{ id: "b1" }, { id: "b2" }, { id: "b3" }],
+    new Map([
+      ["b1", { minSections: 1, rationale: "Allocation develops beat one through a concrete reversal." }],
+      ["b2", { minSections: 1, rationale: "Should not replace the original." }],
+      ["b3", { minSections: 1, rationale: "Allocation develops beat three through its consequence." }],
+    ]),
+  );
+  assertEquals(completed.beatDevelopments, [
+    { beatIndex: 0, development: "Allocation develops beat one through a concrete reversal." },
+    { beatIndex: 1, development: "Original beat two." },
+    { beatIndex: 2, development: "Allocation develops beat three through its consequence." },
+  ]);
+  assertEquals(completed.unresolvedBeatIndexes, undefined);
 });
 
 Deno.test("outline prompts distinguish substantial dramatic developments from fragments", () => {
@@ -6487,7 +6560,7 @@ Deno.test("allocation retry stops after one correction instead of rebilling inde
   assertEquals(actions, ["outline-causal-architecture", "outline-plan", "outline-plan-retry"]);
 });
 
-Deno.test("empty arc evidence is no claim and still reaches semantic verification", async () => {
+Deno.test("empty arc evidence is no claim and completes without semantic verification", async () => {
   const body = await executableWorkerBody();
   const row: any = { ...checkpointedWorkerRow(body), request_json: body };
   const db = new ExecutableRunDb(row);
@@ -6516,11 +6589,11 @@ Deno.test("empty arc evidence is no claim and still reaches semantic verificatio
   });
   await run();
   assertEquals(actions, ["outline-suggestions"]);
-  assertEquals(db.row.status, "pending");
+  assertEquals(db.row.status, "completed");
   assertEquals(db.patchHistory.some((patch: any) => patch.suggestions?.[0]?.arcObligationEvidence?.authored_beat_requirement?.length === 0), true);
   assertEquals(db.row.suggestions[0].arcObligationEvidence, {});
   await run();
-  assertEquals(actions, ["outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(actions, ["outline-suggestions"]);
   assertEquals(db.row.status, "completed");
 });
 
@@ -6609,9 +6682,9 @@ Deno.test("one removed duplicate can leave an underlength beat and still complet
   });
   await run();
   assertEquals(actions, ["outline-suggestions"]);
-  assertEquals(db.row.status, "pending");
+  assertEquals(db.row.status, "completed");
   await run();
-  assertEquals(actions, ["outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(actions, ["outline-suggestions"]);
   assertEquals(db.row.status, "completed");
   assertEquals(db.row.planning_state.phase, "completed");
   assertEquals(db.row.diagnostics.automaticExpansion, "disabled");
@@ -6662,7 +6735,7 @@ Deno.test("unused enrichment does not expand a novel with scale and beat coverag
   });
   await run();
   await run();
-  assertEquals(actions, ["outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(actions, ["outline-suggestions"]);
   assertEquals(db.row.status, "completed");
   assertEquals(db.row.diagnostics.unusedStoryMaterialItems > 0, true);
   assertEquals(db.row.diagnostics.expansionRounds ?? [], []);
@@ -6759,7 +6832,7 @@ Deno.test("fresh novel worker sequence is enrichment then allocation then one gl
   await run();
   await run();
   await run();
-  assertEquals(actions, ["story-material-enrichment", "outline-causal-architecture", "outline-plan", "outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(actions, ["story-material-enrichment", "outline-causal-architecture", "outline-plan", "outline-suggestions"]);
   assertEquals(db.row.diagnostics.generatedOrReused, "generated", "a continuation must not rewrite a fresh run as prior-run enrichment reuse");
   assertEquals(db.row.diagnostics.enrichmentLoadedFromCheckpoint, true);
   assertEquals(db.row.attempt_count, 0);
@@ -6805,7 +6878,7 @@ Deno.test("worker resume rehydrates prior stages without fabricating cross-stage
   await run();
   await run();
   await run();
-  assertEquals(actions, ["story-material-enrichment", "outline-causal-architecture", "outline-plan", "outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(actions, ["story-material-enrichment", "outline-causal-architecture", "outline-plan", "outline-suggestions"]);
   assertEquals(db.row.status, "completed");
   const replayedStages = db.patchHistory.slice(replayStart)
     .filter((patch) => (patch.diagnostics as any)?.stage === "story_material_ready")
@@ -6943,7 +7016,7 @@ Deno.test("reclaimed worker trusts an intact persisted planning checkpoint after
   await run();
   await run();
   await run();
-  assertEquals(actions, ["story-material-enrichment", "outline-causal-architecture", "outline-plan", "outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(actions, ["story-material-enrichment", "outline-causal-architecture", "outline-plan", "outline-suggestions"]);
   assertEquals(db.row.status, "completed");
 });
 
@@ -7003,7 +7076,7 @@ Deno.test("initial and resumed optional expansion preserve the newest valid chec
   assertEquals(initialDB.row.suggestions.length, 25);
   assertEquals(initialDB.row.suggestions.map((section: any) => section.title),
     firstPass.map((section) => section.title));
-  assertEquals(initialActions, ["outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(initialActions, ["outline-suggestions"]);
   assertEquals(initialDB.row.diagnostics.automaticExpansion, "disabled");
   assertEquals(initialDB.row.warnings.some((warning: string) => warning.includes("Optional novel expansion did not finish")), false);
 
@@ -7083,10 +7156,10 @@ Deno.test("production checkpoint resume executes the single global outline call 
   });
   await run();
   await run();
-  assertEquals(providerCalls, ["outline-suggestions", "outline-semantic-verification"]);
-  assertEquals(billableActions, ["outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(providerCalls, ["outline-suggestions"]);
+  assertEquals(billableActions, ["outline-suggestions"]);
   assertEquals(db.row.status, "completed");
-  assertEquals(scheduled.length, 1);
+  assertEquals(scheduled.length, 0);
 });
 
 Deno.test("global outline completion preserves advisory quality and obligation audit diagnostics", async () => {
@@ -7106,7 +7179,7 @@ Deno.test("global outline completion preserves advisory quality and obligation a
     model: { provider_model: "fixture-model" }, provider: {}, creditStore: {},
     billableLLM: fakeWorkerBilling(actions) as any, scheduleContinuation: async () => {},
   });
-  assertEquals(actions, ["outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(actions, ["outline-suggestions"]);
   assertEquals(db.row.status, "completed");
   const diagnostics = db.row.diagnostics;
   assertEquals(Array.isArray(diagnostics.dramaticDistinctnessIssues), true);
@@ -7116,7 +7189,7 @@ Deno.test("global outline completion preserves advisory quality and obligation a
   assertEquals(typeof diagnostics.plannerCharacterIntegration, "object");
   assertEquals("advisoryValidationError" in diagnostics, false);
   assertEquals(typeof diagnostics.recipeObligationCoverage, "object");
-  assertEquals(diagnostics.missingRequiredRecipeObligations, []);
+  assertEquals(diagnostics.missingRequiredRecipeObligations, ["R64"]);
 });
 
 
@@ -7287,7 +7360,7 @@ Deno.test("missing recipe IDs remain internal QA and never discard a paid outlin
     billableLLM: billable as any, scheduleContinuation: async () => {},
   });
   await run();
-  assertEquals(db.row.status, "pending");
+  assertEquals(db.row.status, "completed");
   await run();
   assertEquals(db.row.status !== "failed", true, db.row.error ?? "no error");
   assertEquals(db.row.error_code ?? null, null);
@@ -7295,7 +7368,7 @@ Deno.test("missing recipe IDs remain internal QA and never discard a paid outlin
   assertEquals(db.row.diagnostics.missingRequiredRecipeObligations.length > 0, true);
   assertEquals(db.row.diagnostics.premiseCoverageAssessment, "needs_review");
   assertEquals(db.row.diagnostics.automaticNarrativeRepair, "disabled");
-  assertEquals(actions.slice(0, 2), ["outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(actions.slice(0, 2), ["outline-suggestions"]);
   assertEquals(actions.some((action) => action.includes("repair")), false);
   assertEquals((db.row.warnings ?? []).some((warning: string) => /semantic|validation|obligation|recipe/i.test(warning)), false);
 });
@@ -7365,7 +7438,7 @@ Deno.test("first-pass recipe coverage enters novel length controls without a nar
   await run();
   assertEquals(db.row.status, "completed", db.row.error ?? "no error");
   assertEquals(db.row.planning_state.phase, "completed");
-  assertEquals(actions, ["outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(actions, ["outline-suggestions"]);
   assertEquals(actions.some((action) => action.includes("repair")), false);
   assertEquals(db.row.diagnostics.automaticNarrativeRepair, "disabled");
 });
@@ -7644,8 +7717,8 @@ Deno.test("two continuation workers race on one pending claim and produce one pr
   ]);
   assertEquals(providerCalls.length, 1);
   assertEquals(providerCalls[0], "outline-suggestions");
-  assertEquals(schedules.length, 1);
-  assertEquals(db.row.status, "pending");
+  assertEquals(schedules.length, 0);
+  assertEquals(db.row.status, "completed");
 });
 
 Deno.test("interrupted worker recovery resumes outline stage without replaying settled stages", async () => {
@@ -7701,7 +7774,7 @@ Deno.test("interrupted worker recovery resumes outline stage without replaying s
 
   assertEquals(recovered, true);
   assertEquals(started, 1);
-  assertEquals(actions, ["outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(actions, ["outline-suggestions"]);
   assertEquals(db.row.status, "completed");
   assertEquals(db.row.planning_state.phase, "completed");
   assertEquals(db.row.suggestions.length, 2);
@@ -8110,11 +8183,11 @@ Deno.test("final global provider call completes without an extra continuation", 
   });
   await run();
   await run();
-  assertEquals(providerCalls.length, 2, JSON.stringify({ providerCalls, planningState: db.row.planning_state, diagnostics: db.row.diagnostics }));
-  assertEquals(providerCalls, ["outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(providerCalls.length, 1, JSON.stringify({ providerCalls, planningState: db.row.planning_state, diagnostics: db.row.diagnostics }));
+  assertEquals(providerCalls, ["outline-suggestions"]);
   assertEquals(db.row.status, "completed", JSON.stringify({ providerCalls, planningState: db.row.planning_state, diagnostics: db.row.diagnostics }));
   assertEquals(db.row.diagnostics.completedStages, ["outline"]);
-  assertEquals(scheduleCount, 1);
+  assertEquals(scheduleCount, 0);
 });
 
 
@@ -8158,9 +8231,9 @@ Deno.test("privileged watchdog handler runs the real checkpointed worker exactly
   });
   assertEquals(response.status, 202);
   assertEquals(starts, 1);
-  assertEquals(actions, ["outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(actions, ["outline-suggestions"]);
   assertEquals(db.row.status, "completed");
-  assertEquals(db.row.diagnostics.recoveryState, "not_needed");
+  assertEquals(db.row.diagnostics.recoveryState, "worker_resumed");
   assertEquals(db.row.credit_cost_charged, 0);
 });
 

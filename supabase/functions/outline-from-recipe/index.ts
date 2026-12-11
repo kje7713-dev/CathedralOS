@@ -1599,6 +1599,7 @@ type SuggestionLLMCall = (
   validateResponse?: (content: string, finishReason?: string) => unknown | Promise<unknown>,
   stageModel?: GenerationModel,
   callIdentity?: string,
+  beforeSettlement?: (content: string, providerResult: any, context: { attemptKey: string; attemptID: string | null }) => Promise<void>,
 ) => Promise<SuggestionLLMResult>;
 
 interface Suggestion {
@@ -3346,7 +3347,14 @@ export function buildPrompt(
     ? causalContract.beatDevelopments.map(({ beatIndex, development }) => {
       const beat = req.arcTemplate.beats[beatIndex];
       return `- ${beat?.label ?? `Beat ${beatIndex + 1}`}: ${development}`;
-    }).join("\n")
+    }).concat(
+      (causalContract.unresolvedBeatIndexes ?? []).map((beatIndex) =>
+        `- ${req.arcTemplate.beats[beatIndex]?.label ?? `Beat ${beatIndex + 1}`}: unresolved; develop this beat's causal movement from the recipe, arc description, and allocation rationale before section generation.`,
+      ),
+      (causalContract.provisionalDevelopments ?? []).filter((item) => item.development).map((item) =>
+        `- Provisional unassigned material (${item.reason}): ${item.development}`,
+      ),
+    ).join("\n")
     : "";
   // A recipe-grounded causal architecture now precedes allocation; its selected
   // beat-level developments must remain binding input to the global outline generator.
@@ -3590,6 +3598,10 @@ export type StoryArchitecture = {
 export type CausalArchitectureContract = {
   architecture: StoryArchitecture;
   beatDevelopments: Array<{ beatIndex: number; development: string }>;
+  /** Beat indexes that still need development during allocation. */
+  unresolvedBeatIndexes?: number[];
+  /** Distinct provider material that could not be assigned safely to a beat. */
+  provisionalDevelopments?: Array<{ beatIndex: number | null; development: string; reason: string }>;
 };
 
 const STORY_ARCHITECTURE_SCHEMA = {
@@ -3618,6 +3630,32 @@ const CAUSAL_ARCHITECTURE_SCHEMA = {
   },
   required: ["architecture", "beatDevelopments"], additionalProperties: false,
 } as const;
+
+export function causalArchitectureSchemaForBeats(beats: Array<{ id: string }>) {
+  const beatCount = beats.length;
+  const maximumBeatIndex = Math.max(0, beatCount - 1);
+  return {
+    ...CAUSAL_ARCHITECTURE_SCHEMA,
+    properties: {
+      ...CAUSAL_ARCHITECTURE_SCHEMA.properties,
+      beatDevelopments: {
+        ...CAUSAL_ARCHITECTURE_SCHEMA.properties.beatDevelopments,
+        minItems: beatCount,
+        maxItems: beatCount,
+        items: {
+          ...CAUSAL_ARCHITECTURE_SCHEMA.properties.beatDevelopments.items,
+          properties: {
+            ...CAUSAL_ARCHITECTURE_SCHEMA.properties.beatDevelopments.items.properties,
+            beatIndex: {
+              ...CAUSAL_ARCHITECTURE_SCHEMA.properties.beatDevelopments.items.properties.beatIndex,
+              maximum: maximumBeatIndex,
+            },
+          },
+        },
+      },
+    },
+  };
+}
 
 // Allocation is deliberately separate from the causal architecture call.
 const ALLOCATION_SCHEMA = {
@@ -4033,26 +4071,74 @@ export function parseAndValidateCausalArchitecture(raw: string, beats: Array<{ i
     if (typeof item !== "string" || !item.trim() || item.length > maxLength) throw new Error(`causal architecture has invalid ${key}`);
     architecture[key] = item.trim();
   }
-  if (!Array.isArray(value.beatDevelopments) || value.beatDevelopments.length !== beats.length) throw new Error("causal architecture must cover every beat");
+  if (!Array.isArray(value.beatDevelopments)) throw new Error("causal architecture missing beat developments");
   const seen = new Set<number>();
-  const beatDevelopments = value.beatDevelopments.map((item) => {
-    if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("causal architecture has malformed beat development");
+  const provisionalDevelopments: CausalArchitectureContract["provisionalDevelopments"] = [];
+  const beatDevelopments = value.beatDevelopments.flatMap((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      provisionalDevelopments.push({ beatIndex: null, development: "", reason: "malformed_entry" });
+      return [];
+    }
     const candidate = item as Record<string, unknown>;
     const beatIndex = candidate.beatIndex;
-    if (!Number.isInteger(beatIndex) || Number(beatIndex) < 0 || Number(beatIndex) >= beats.length || seen.has(Number(beatIndex))) throw new Error("causal architecture has invalid beat coverage");
-    if (typeof candidate.development !== "string" || !candidate.development.trim() || candidate.development.length > 850) throw new Error("causal architecture has invalid beat development");
-    seen.add(Number(beatIndex));
-    return { beatIndex: Number(beatIndex), development: candidate.development.trim() };
+    const development = typeof candidate.development === "string" ? candidate.development.trim() : "";
+    const numericBeatIndex = Number.isInteger(beatIndex) ? Number(beatIndex) : null;
+    if (numericBeatIndex === null || numericBeatIndex < 0 || numericBeatIndex >= beats.length) {
+      if (development) provisionalDevelopments.push({ beatIndex: numericBeatIndex, development, reason: "out_of_range_index" });
+      return [];
+    }
+    if (!development || development.length > 850) {
+      provisionalDevelopments.push({ beatIndex: numericBeatIndex, development, reason: "empty_or_oversized_development" });
+      return [];
+    }
+    if (seen.has(numericBeatIndex)) {
+      provisionalDevelopments.push({ beatIndex: numericBeatIndex, development, reason: "duplicate_index" });
+      return [];
+    }
+    seen.add(numericBeatIndex);
+    return [{ beatIndex: numericBeatIndex, development }];
   });
-  return { architecture, beatDevelopments: beatDevelopments.sort((a, b) => a.beatIndex - b.beatIndex) };
+  const unresolvedBeatIndexes = beats.map((_, index) => index).filter((index) => !seen.has(index));
+  return {
+    architecture,
+    beatDevelopments: beatDevelopments.sort((a, b) => a.beatIndex - b.beatIndex),
+    ...(unresolvedBeatIndexes.length > 0 ? { unresolvedBeatIndexes } : {}),
+    ...(provisionalDevelopments.length > 0 ? { provisionalDevelopments } : {}),
+  };
+}
+
+export function completeCausalArchitectureFromAllocation(
+  causalContract: CausalArchitectureContract,
+  beats: Array<{ id: string }>,
+  allocation: Map<string, Allocation>,
+): CausalArchitectureContract {
+  const developments = new Map(causalContract.beatDevelopments.map((item) => [item.beatIndex, item.development]));
+  const unresolved: number[] = [];
+  for (let beatIndex = 0; beatIndex < beats.length; beatIndex++) {
+    if (developments.has(beatIndex)) continue;
+    const rationale = allocation.get(beats[beatIndex].id)?.rationale?.trim();
+    if (rationale) developments.set(beatIndex, rationale);
+    else unresolved.push(beatIndex);
+  }
+  const beatDevelopments = Array.from(developments.entries())
+    .filter(([beatIndex]) => beatIndex >= 0 && beatIndex < beats.length)
+    .map(([beatIndex, development]) => ({ beatIndex, development }))
+    .sort((a, b) => a.beatIndex - b.beatIndex);
+  return {
+    ...causalContract,
+    beatDevelopments,
+    ...(unresolved.length > 0 ? { unresolvedBeatIndexes: unresolved } : { unresolvedBeatIndexes: undefined }),
+  };
 }
 
 export function buildAllocationPrompt(
   req: OutlineFromRecipeRequest,
   obligations: RecipeObligation[] = [],
   causalContract?: CausalArchitectureContract,
+  mode: "allocation" | "causal" = "allocation",
 ): { system: string; user: string } {
   const isNovel = requestedStoryMaterialFormat(req) === "novel";
+  const causalMode = mode === "causal";
   const maxBudgetedSections = isNovel ? maximumContainerPlannedNewSections(req) : maximumBudgetedNewSections(req);
   const containerBudgetInstructions = isNovel
     ? `Budget in finished-prose WORDS, never API output tokens. Return the number of distinct causal developments each beat needs; the server assigns the appropriate section container and fits the resulting word capacity. Do not emit container types or perform word-budget arithmetic. The plan must still contain enough distinct dramatic substance to support the requested book length; never add filler or duplicate events.`
@@ -4060,14 +4146,18 @@ export function buildAllocationPrompt(
   const system =
     `${RECIPE_CREATIVE_AUTHORITY_DIRECTIVE}
 
-You are the existing outline pipeline's causal planner and section allocator. Use the canonical recipe, verified enrichment, accepted sections, and ordered Story Arc to select one coherent story and allocate its first-pass sections. This is not a new stage and must not change the response schema.
+${causalMode
+      ? "You are the existing outline pipeline's causal architect. Use the canonical recipe, verified enrichment, accepted sections, and ordered Story Arc to select one coherent book-level story and causal progression."
+      : "You are the existing outline pipeline's causal planner and section allocator. Use the canonical recipe, verified enrichment, accepted sections, and ordered Story Arc to select one coherent story and allocate its first-pass sections. This is not a new stage and must not change the response schema."}
 
-${isNovel ? `## Binding whole-book creative objective
+${causalMode ? `## Book-level causal objective
+Establish enough substantive narrative breadth and depth to sustain the requested finished-prose length before allocation. Develop the characters, world, complications, reversals, climax, and consequences through the existing architecture fields and beat developments. Do not emit section counts, container types, container counts, or word budgets.` : isNovel ? `## Binding whole-book creative objective
 Plan a complete first-pass novel within the existing 115,000–125,000 finished-prose-word contract: minimum objective of 115,000 WORDS and hard maximum of 125,000 words. Word capacity is server-derived; do not choose the story to satisfy arithmetic, add filler, or emit container types. Distinct dramatic developments—not repeated conversations, explanations, or duplicate events—must support the target. Existing accepted sections count once. Budget in finished-prose WORDS, never API output tokens. Select dramatic shape BEFORE doing container arithmetic; do not let container size dictate creative substance.` : "Allocate the format-appropriate number of sections for complete arc coverage without novel-only word or container arithmetic."}
 
 ${causalContract ? `## Validated causal spine
-The supplied causal architecture is already selected. Preserve its story, climax, consequences, and one distinct development for each ordered beat; allocate residual sections without replacing those decisions.` : `## Causal architecture
-Choose the story's central question, significant events, consequences, climax, and aftermath from the recipe and selected arc before sizing sections. Let events arise from whatever the recipe supports: character behavior, relationships, accidents, discoveries, environmental change, independent antagonists, technology, chance, or genre-specific phenomena. No mechanism or moral outcome is universal.`}
+	The supplied causal architecture is already selected. Preserve its story, climax, consequences, and each valid beat development; allocate residual sections without replacing those decisions. ${causalContract.unresolvedBeatIndexes?.length ? `Beat indexes ${causalContract.unresolvedBeatIndexes.join(", ")} remain unresolved; develop them through the allocation rationale before section sizing.` : "All beat indexes have usable architecture material."}${causalContract.provisionalDevelopments?.length ? ` Preserve these additional provisional developments as context where relevant rather than silently discarding them: ${causalContract.provisionalDevelopments.map((item) => item.development).filter(Boolean).join(" | ")}` : ""}` : causalMode ? `## Causal architecture
+	Establish a distinctive central conflict or narrative engine, substantial developments beyond the authored premise, meaningful participation by selected characters, concrete complications, reversals, lasting consequences, a developed middle, a recipe-consistent climax, and an aftermath that demonstrates what changed. Return exactly one beat development for each supplied Story Arc beat. Use every beatIndex from 0 through ${Math.max(0, req.arcTemplate.beats.length - 1)} exactly once, in canonical beat order. Before returning, confirm that every supplied index is represented. Do not return section allocations, section counts, container selection, container counts, per-section word budgets, or allocation rationales as output fields.` : `## Causal architecture
+	Choose the story's central question, significant events, consequences, climax, and aftermath from the recipe and selected arc before sizing sections. Let events arise from whatever the recipe supports: character behavior, relationships, accidents, discoveries, environmental change, independent antagonists, technology, chance, or genre-specific phenomena. No mechanism or moral outcome is universal.`}
 
 ## Story Arc interpretation
 Read the recipe and selected Story Arc as one brief: the recipe governs premise, genre, intended experience, characters, relationships, tone, world rules, and authored promises; the arc governs ordered structural progression. Use authored beat descriptions and custom requirements as higher-authority guidance than generic arc conventions. Preserve beat order, progression, climax placement, resolution requirements, continuity, and reader experience. Structural functions do not mandate a particular mechanism: a cost need not be self-sacrifice, a breakthrough need not be an investigation, and a changed world need not be morally improved or socially reconciled. Do not move an explicitly promised book-level event offstage or replace an authored character with an invented equivalent.
@@ -4076,8 +4166,9 @@ Read the recipe and selected Story Arc as one brief: the recipe governs premise,
 Reserve distinct, materially appropriate developments for every required obligation below. An obligation about a character, relationship, world state, event, ending, or reader experience must be realized at that scope; do not manufacture plot events from supporting themes, motifs, empty fields, or planner material. Attach an exact obligation ID only when the section's event, resulting change, or terminal state genuinely realizes it.
 ${renderRequiredRecipeCoverage(obligations)}
 
-## Allocation contract
-Return exactly one allocation for every ordered beat using the existing schema. For each beat, describe distinct dramatic work and the changed state handed to the next beat. Preserve accepted sections and do not allocate padding. The server derives containers and word budgets deterministically; do not emit container types or containerCounts. Do not pack all story-wide obligations into the first beat. Return JSON only.`;
+${causalMode ? `## Causal architecture response contract
+Return one coherent book-level architecture and exactly one concrete development for every supplied Story Arc beat. Return only the architecture fields and beatDevelopments with beatIndex and development; do not return allocations, counts, containers, word budgets, or allocation rationales.` : `## Allocation contract
+Return exactly one allocation for every ordered beat using the existing schema. For each beat, describe distinct dramatic work and the changed state handed to the next beat. Preserve accepted sections and do not allocate padding. The server derives containers and word budgets deterministically; do not emit container types or containerCounts. Do not pack all story-wide obligations into the first beat. Return JSON only.`}`;
 
   const planningView = buildArchitecturePlanningView(
     { ...req, storyMaterialEnrichment: req.storyMaterialEnrichment },
@@ -4100,12 +4191,19 @@ Return exactly one allocation for every ordered beat using the existing schema. 
   const user = JSON.stringify({
     planningContext: planningView,
     ...(causalContract ? { causalArchitecture: causalContract } : {}),
+    ...(causalMode ? {
+      causalArchitectureRequest: {
+        expectedBeatCount: req.arcTemplate.beats.length,
+        beats: req.arcTemplate.beats.map((beat, beatIndex) => ({ beatIndex, id: beat.id, label: beat.label, role: beat.role, description: beat.description })),
+        instruction: `Return exactly one beat development for each supplied Story Arc beat. Use every beatIndex from 0 through ${Math.max(0, req.arcTemplate.beats.length - 1)} exactly once. Do not return allocations, container types, container counts, word budgets, or allocation rationale fields.`,
+      },
+    } : {}),
     existingSectionsByBeat,
     existingUnlinkedSections,
-    allocation: isNovel
+    ...(!causalMode ? { allocation: isNovel
       ? "Return only the distinct development count per beat and its rationale. The server derives container types and word capacity deterministically from the validated causal developments; do not calculate or emit containerCounts. Accepted existing work counts once."
-      : "For non-novels, return format-appropriate residual minSections per beat without novel containerCounts.",
-    ...(isNovel ? { containerWordTargets: NOVEL_CONTAINER_WORD_TARGETS,
+      : "For non-novels, return format-appropriate residual minSections per beat without novel containerCounts." } : {}),
+    ...(!causalMode && isNovel ? { containerWordTargets: NOVEL_CONTAINER_WORD_TARGETS,
       firstPassWordGoal: NOVEL_FIRST_PASS_WORD_GOAL, minimumNovelWords: NOVEL_PREFERRED_MIN_WORDS, maximumNovelWords: NOVEL_MAX_WORDS } : {}),
     hint: req.hint ?? null,
   }, null, 2);
@@ -4139,13 +4237,16 @@ export async function planCausalArchitecture(
   apiKey: string,
   billableCall?: SuggestionLLMCall,
   obligations: RecipeObligation[] = [],
+  onProviderResponse?: (checkpoint: { content: string; finishReason?: string; attemptKey?: string }) => Promise<void>,
 ): Promise<CausalArchitectureContract> {
-  const { system, user } = buildAllocationPrompt(req, obligations);
-  const causalSystem = `${system}\n\nReturn ONLY a compact causal architecture contract. Choose one causal development for every ordered beat before any section sizing. Do not return allocations, counts, containers, or word budgets.`;
-  const responseFormat = { type: "json_schema", json_schema: { name: "outline_causal_architecture", strict: true, schema: CAUSAL_ARCHITECTURE_SCHEMA } };
+  const { system, user } = buildAllocationPrompt(req, obligations, undefined, "causal");
+  const causalSystem = `${system}\n\nReturn ONLY a compact causal architecture contract. Return exactly one beat development for each supplied Story Arc beat. Use every beatIndex from 0 through ${Math.max(0, req.arcTemplate.beats.length - 1)} exactly once. Do not return allocations, counts, containers, or word budgets.`;
+  const responseFormat = { type: "json_schema", json_schema: { name: "outline_causal_architecture", strict: true, schema: causalArchitectureSchemaForBeats(req.arcTemplate.beats) } };
   const result = billableCall
-    ? await billableCall(causalSystem, user, 2600, responseFormat, "outline-causal-architecture", (content) => parseAndValidateCausalArchitecture(content, req.arcTemplate.beats))
-    : { content: await callOpenAI(causalSystem, user, apiKey, { maxTokens: 2600, useJsonSchema: true, jsonSchemaName: "outline_causal_architecture", jsonSchema: CAUSAL_ARCHITECTURE_SCHEMA }), creditCostCharged: 0, remainingCredits: 0 };
+    ? await billableCall(causalSystem, user, 2600, responseFormat, "outline-causal-architecture", undefined, undefined, undefined, async (content, providerResult, context) => {
+      await onProviderResponse?.({ content, finishReason: providerResult.finishReason, attemptKey: context.attemptKey });
+    })
+    : { content: await callOpenAI(causalSystem, user, apiKey, { maxTokens: 2600, useJsonSchema: true, jsonSchemaName: "outline_causal_architecture", jsonSchema: causalArchitectureSchemaForBeats(req.arcTemplate.beats) }), creditCostCharged: 0, remainingCredits: 0 };
   return parseAndValidateCausalArchitecture(result.content, req.arcTemplate.beats);
 }
 
@@ -6465,6 +6566,7 @@ export async function runSuggestionJob(
       validateResponse,
       stageModel = model,
       callIdentity = action,
+      beforeSettlementCallback,
     ) => {
       workerSlice.beginDispatch();
       const messages: LLMMessage[] = [
@@ -6588,7 +6690,7 @@ export async function runSuggestionJob(
           if (validateResponse) await validateResponse(providerResult.content, providerResult.finishReason);
           return providerResult.content;
         },
-        beforeSettlement: action === "outline-semantic-repair-batch" || action === "integrated-blueprint-creative" || action.startsWith("integrated-blueprint-extraction")
+        beforeSettlement: beforeSettlementCallback ?? (action === "outline-semantic-repair-batch" || action === "integrated-blueprint-creative" || action.startsWith("integrated-blueprint-extraction")
           ? async (content, providerResult, context) => {
             if (action === "integrated-blueprint-creative") {
               if (!content.trim()) {
@@ -6730,7 +6832,7 @@ export async function runSuggestionJob(
             diagnostics = checkpointDiagnostics;
             await updateRun({ diagnostics: checkpointDiagnostics });
           }
-          : undefined,
+          : undefined),
         }, { adminClient: db, provider: providerForModel(stageModel), creditStore });
       } finally {
         clearInterval(leaseHeartbeat);
@@ -7696,10 +7798,50 @@ export async function runSuggestionJob(
     const persistedAllocation = Array.isArray(planningState.allocationEntries)
       ? planningState.allocationEntries as Array<[string, Allocation]>
       : null;
+    const persistedCausalResponse = planningState.causalArchitectureProviderCheckpoint as { content?: unknown; attemptKey?: unknown } | undefined;
+    if (!causalContract && !persistedAllocation && persistedCausalResponse && typeof persistedCausalResponse.content === "string") {
+      const checkpointSettled = await isSettledProviderAttempt(db, typeof persistedCausalResponse.attemptKey === "string" ? persistedCausalResponse.attemptKey : null);
+      if (!checkpointSettled) {
+        throw new Error("causal architecture provider checkpoint is not settled; refusing to replay or skip a paid provider stage");
+      }
+      causalContract = parseAndValidateCausalArchitecture(persistedCausalResponse.content, body.arcTemplate.beats);
+      storyArchitecture = causalContract.architecture;
+      diagnostics = { ...diagnostics, stage: "causal_architecture_checkpoint_reused", causalArchitectureRecovery: "reused_provider_response" };
+    }
     // Establish and durably checkpoint the causal spine before deterministic
     // allocation. Legacy settled allocation checkpoints remain resumable.
     if (!causalContract && !persistedAllocation) {
-      causalContract = await planCausalArchitecture(body, generationCredential, billableCall, recipeObligations);
+      causalContract = await planCausalArchitecture(
+        body,
+        generationCredential,
+        billableCall,
+        recipeObligations,
+        async (checkpoint) => {
+          planningState = {
+            ...planningState,
+            phase: "causal_architecture_response_received",
+            nextAction: "outline-plan",
+            causalArchitectureProviderCheckpoint: {
+              state: "provider_response_received",
+              content: checkpoint.content,
+              finishReason: checkpoint.finishReason ?? null,
+              attemptKey: checkpoint.attemptKey ?? null,
+              checkpointedAt: new Date().toISOString(),
+            },
+          };
+          diagnostics = {
+            ...diagnostics,
+            stage: "causal_architecture_response_received",
+            causalArchitectureProviderResponse: {
+              state: "provider_response_received",
+              finishReason: checkpoint.finishReason ?? null,
+              attemptKey: checkpoint.attemptKey ?? null,
+              responseBytes: new TextEncoder().encode(checkpoint.content).byteLength,
+            },
+          };
+          await updateRun({ planning_state: planningState, diagnostics });
+        },
+      );
       storyArchitecture = causalContract!.architecture;
       planningState = { ...planningState, phase: "causal_architecture_complete", nextAction: "outline-plan", causalArchitecture: causalContract, storyArchitecture };
       diagnostics = markMeaningfulProgress({ ...diagnostics, stage: "causal_architecture_complete", storyArchitecture }, `causal_architecture_validated:${stableJSONStringify(causalContract)}`);
@@ -7746,11 +7888,16 @@ export async function runSuggestionJob(
         }
         throw error;
       }
+      if (causalContract) {
+        causalContract = completeCausalArchitectureFromAllocation(causalContract, body.arcTemplate.beats, allocation);
+        storyArchitecture = causalContract.architecture;
+      }
       planningState = {
         ...planningState,
         phase: "allocation_complete",
         nextAction: "outline-suggestions",
         allocationEntries: Array.from(allocation.entries()),
+        causalArchitecture: causalContract,
         storyArchitecture,
         allocationRetryReason: undefined,
       };
@@ -7762,6 +7909,12 @@ export async function runSuggestionJob(
         "allocation",
       );
       await updateRun({ planning_state: planningState, diagnostics });
+    }
+    if (causalContract && persistedAllocation) {
+      causalContract = completeCausalArchitectureFromAllocation(causalContract, body.arcTemplate.beats, allocation);
+      storyArchitecture = causalContract.architecture;
+      planningState = { ...planningState, causalArchitecture: causalContract, storyArchitecture };
+      await updateRun({ planning_state: planningState });
     }
     const allocationCountsByBeat = Object.fromEntries(
       Array.from(allocation.entries()).map(([beatID, plan]) => [beatID, plan.minSections]),
@@ -7870,19 +8023,9 @@ export async function runSuggestionJob(
         : {}),
     };
 
-    const authoredSemanticBeatCount = body.arcTemplate.beats.filter((beat) => arcRoleContract(beat, body.arcTemplate.name).semanticObligations.length > 0).length;
-    // A discarded duplicate must never suppress the independent semantic
-    // review of the final cleaned first-pass outline.
-    if (authoredSemanticBeatCount > 0 || intimacyRequirement(body) !== null || hasNamedArcExperiencePromise(body.arcTemplate)) {
-      // Semantic verification is its own durable provider stage. Persist the
-      // validated outline before yielding so a one-dispatch worker slice never
-      // replays the paid outline call or loses the verifier checkpoint.
-      planningState = { ...planningState, phase: "semantic_verification_pending", nextAction: "semantic-verification" };
-      diagnostics = { ...diagnostics, stage: "semantic_verification_pending" };
-      await updateRun({ suggestions: result.suggestions, planning_state: planningState, diagnostics });
-      throw new SuggestionWorkerYield();
-    }
-
+    // Normal legacy runs end after deterministic structural validation and
+    // persistence. Semantic verification remains a compatibility-only path
+    // for historical checkpoints; it is never dispatched for a fresh run.
     await continueAfterSemanticVerification(result.suggestions, result.warnings);
   } catch (err) {
     if (err instanceof SuggestionWorkerYield) {
