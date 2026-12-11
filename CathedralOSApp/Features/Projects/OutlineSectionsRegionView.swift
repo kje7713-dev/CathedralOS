@@ -268,6 +268,9 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
     @State private var suggestionPlanningPath: String?
     @State private var suggestionRunID: String?
     @State private var recoverableSuggestionFailureCode: String?
+    @State private var recoverableSuggestionRunID: String?
+    @State private var recoverableSuggestionRequest: OutlineSuggestionRequest?
+    @State private var recoverableSuggestionIdempotencyKey: String?
     @State private var recipeSelectionService = RecipeSelectionService()
     @State private var recipeSelection: RecipeSelectionResult?
     @State private var suggestionsError: String?
@@ -504,10 +507,20 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                     suggestionsFeedback = nil
                     recoverableSuggestions = nil
                     recoverableSuggestionFailureCode = nil
+                    guard let runID = recoverableSuggestionRunID,
+                          let request = recoverableSuggestionRequest,
+                          let idempotencyKey = recoverableSuggestionIdempotencyKey else {
+                        suggestionsLoading = false
+                        suggestionsFeedback = "This saved outline checkpoint could not be resumed safely. No new generation was started."
+                        return
+                    }
                     suggestionsLoading = true
                     durabilityCoordinator.resumeFailedSuggestionRun(
                         projectID: project.id,
-                        lineageID: project.stableLineageID
+                        lineageID: project.stableLineageID,
+                        runID: runID,
+                        request: request,
+                        idempotencyKey: idempotencyKey
                     )
                 }
             }
@@ -984,10 +997,25 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             // 3 + 4. recover only a completed run whose idempotency key
             //    matches that exact request. `findRun` is best-effort and
             //    returns nil when no match exists.
-            guard let job = try await service.findRun(
+            // Exact identity is preferred. After termination, however, the
+            // durable local metadata may be absent and the original model key
+            // cannot be reconstructed from the current picker preference. Ask
+            // the authenticated backend for a checkpoint tied to this project
+            // lineage rather than silently hiding paid recoverable work.
+            let exactJob = try await service.findRun(
                 projectID: projectID,
                 idempotencyKey: request.idempotencyKey
-            ),
+            )
+            let job: OutlineSuggestionJob?
+            if let exactJob {
+                job = exactJob
+            } else {
+                job = try await service.findRecoverableRun(
+                    projectID: projectID,
+                    projectLineageID: project.stableLineageID
+                )
+            }
+            guard let job,
             (job.status == "completed" ||
                 DataDurabilityCoordinator.hasPaidSavedSuggestionWork(job) ||
                 DataDurabilityCoordinator.hasRecoverableSuggestionCheckpoint(job)),
@@ -1003,6 +1031,9 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 // Keep the checkpoint visible after relaunch so the user can
                 // add credits and resume the same idempotent run.
                 recoverableSuggestionFailureCode = job.errorCode
+                recoverableSuggestionRunID = job.runID
+                recoverableSuggestionRequest = job.request
+                recoverableSuggestionIdempotencyKey = job.idempotencyKey ?? job.request?.idempotencyKey
                 suggestionsFeedback = job.errorCode == "insufficient_credits"
                     ? "This outline run paused because the next stage needs more credits. Add credits, then tap Resume After Adding Credits. Completed stages will not be repeated or charged again."
                     : "This outline run stopped after a recoverable planning interruption. Tap Resume Outline to continue the same run; completed stages will not be repeated or charged again."

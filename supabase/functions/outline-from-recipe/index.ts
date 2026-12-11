@@ -6659,6 +6659,10 @@ export function suggestionRunResponse(run: any): Record<string, unknown> {
     creditCostCharged: billingUnresolved ? null : run.credit_cost_charged,
     remainingCredits: billingUnresolved ? null : run.remaining_credits,
     sourceRecipe: run.request_json?.recipe ?? null,
+    // Recovery clients must resume the server-owned request, not rebuild one
+    // from the current picker after a cold relaunch.
+    request: run.request_json ?? null,
+    idempotencyKey: run.idempotency_key ?? run.request_json?.idempotencyKey ?? null,
     attemptCount: run.attempt_count ?? 0,
     updatedAt: run.updated_at,
     leaseExpiresAt: run.lease_expires_at,
@@ -8966,16 +8970,38 @@ Deno.serve(async (req: Request) => {
       ).select(runColumns).eq("id", runId).single());
     } else if (projectId) {
       const idempotencyKey = searchParams.get("idempotency_key");
+      const recoverableCheckpoint = searchParams.get("recoverable_checkpoint") === "true";
+      const projectLineageID = searchParams.get("project_lineage_id")?.toLowerCase() ?? null;
       let query = userClient.from("outline_suggestion_runs")
         .select(runColumns)
         .eq("project_id", projectId)
         .order("created_at", { ascending: false })
-        .limit(1);
+        .limit(recoverableCheckpoint ? 50 : 1);
       if (searchParams.get("completed_only") === "true") query = query.eq("status", "completed");
       if (idempotencyKey) query = query.eq("idempotency_key", idempotencyKey);
+      if (recoverableCheckpoint) query = query.eq("status", "failed");
       const result = await query;
       error = result.error;
-      run = result.data?.[0] ?? null;
+      if (recoverableCheckpoint) {
+        const recoverableCodes = new Set([
+          "insufficient_credits", "provider_output_exhausted", "provider_timeout",
+          "provider_outage", "provider_error", "failed_expansion",
+        ]);
+        const recoverableActions = (state: any) => {
+          const action = typeof state?.nextAction === "string" ? state.nextAction : "";
+          return ["outline-plan", "outline-plan-retry", "outline-suggestions"].includes(action) ||
+            action.startsWith("outline-expansion");
+        };
+        run = (result.data ?? []).find((candidate: any) => {
+          const candidateLineage = String(candidate.request_json?.project_lineage_id ?? "").toLowerCase();
+          return Number(candidate.credit_cost_charged ?? 0) > 0 &&
+            recoverableCodes.has(candidate.error_code) &&
+            recoverableActions(candidate.planning_state) &&
+            (!projectLineageID || candidateLineage === projectLineageID);
+        }) ?? null;
+      } else {
+        run = result.data?.[0] ?? null;
+      }
     } else {
       return errorResponse(
         "missing_param",

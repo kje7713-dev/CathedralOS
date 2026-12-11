@@ -288,6 +288,31 @@ struct OutlineSuggestionService {
         return try decodeJob(data)
     }
 
+    /// Finds the newest paid recoverable checkpoint for this canonical project
+    /// when local request metadata was lost across app termination. The server
+    /// still matches the authenticated user, project lineage, failure class,
+    /// and checkpoint stage; this is not a latest-run fallback.
+    func findRecoverableRun(projectID: UUID, projectLineageID: UUID) async throws -> OutlineSuggestionJob? {
+        let client: SupabaseBackendClient
+        do { client = try SupabaseBackendClient() }
+        catch { throw OutlineSuggestionError.notConfigured(reason: String(describing: error)) }
+        var components = URLComponents(url: client.edgeFunctionURL(path: SupabaseConfiguration.outlineFromRecipeEdgeFunctionPath), resolvingAgainstBaseURL: false)
+        components?.queryItems = [
+            URLQueryItem(name: "project_id", value: projectID.uuidString),
+            URLQueryItem(name: "project_lineage_id", value: projectLineageID.uuidString),
+            URLQueryItem(name: "recoverable_checkpoint", value: "true"),
+        ]
+        guard let url = components?.url else { throw OutlineSuggestionError.invalidResponse("Could not build recoverable checkpoint URL") }
+        var request = client.authorizedRequest(for: url, userAccessToken: try await validAccessToken())
+        request.httpMethod = "GET"
+        request.timeoutInterval = 30
+        let (data, response) = try await performRequest(request)
+        guard let httpResponse = response as? HTTPURLResponse else { throw OutlineSuggestionError.networkError("Non-HTTP response") }
+        if httpResponse.statusCode == 404 { return nil }
+        guard (200...299).contains(httpResponse.statusCode) else { throw OutlineSuggestionError.serverError(statusCode: httpResponse.statusCode, body: String(data: data, encoding: .utf8)) }
+        return try decodeJob(data)
+    }
+
     func findRun(projectID: UUID, idempotencyKey: String) async throws -> OutlineSuggestionJob? {
         let client: SupabaseBackendClient
         do { client = try SupabaseBackendClient() }
