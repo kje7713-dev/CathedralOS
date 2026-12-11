@@ -498,8 +498,9 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             }
         }
         .alert(suggestionsFeedbackTitle, isPresented: suggestionsFeedbackPresented) {
-            if recoverableSuggestionFailureCode == "insufficient_credits" {
-                Button("Resume After Adding Credits") {
+            if let recoveryCode = recoverableSuggestionFailureCode,
+               recoverableSuggestions?.suggestions.isEmpty ?? true {
+                Button(recoveryCode == "insufficient_credits" ? "Resume After Adding Credits" : "Resume Outline") {
                     suggestionsFeedback = nil
                     recoverableSuggestions = nil
                     recoverableSuggestionFailureCode = nil
@@ -804,7 +805,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
     }
 
     private var suggestionsFeedbackTitle: String {
-        recoverableSuggestionFailureCode == "insufficient_credits" ? "Suggestions Saved — Action Needed" : "Suggestions Ready"
+        recoverableSuggestionFailureCode != nil ? "Outline Checkpoint Saved — Action Needed" : "Suggestions Ready"
     }
 
     private var suggestionsReady: Bool {
@@ -841,8 +842,12 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             recoverableSuggestionFailureCode = completed.failureCode
             var feedback: String
             if isRecoverableDraft {
-                if result.suggestions.isEmpty && completed.failureCode == "insufficient_credits" {
-                    feedback = "This outline run paused because the next stage needs more credits. Add credits, then tap Resume After Adding Credits. Completed stages will not be repeated or charged again."
+                if result.suggestions.isEmpty {
+                    if completed.failureCode == "insufficient_credits" {
+                        feedback = "This outline run paused because the next stage needs more credits. Add credits, then tap Resume After Adding Credits. Completed stages will not be repeated or charged again."
+                    } else {
+                        feedback = "This outline run stopped after a recoverable planning interruption. Tap Resume Outline to continue the same run; completed stages will not be repeated or charged again."
+                    }
                 } else {
                     feedback = DataDurabilityCoordinator.paidSavedSuggestionFeedback(
                         result: result,
@@ -998,7 +1003,9 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 // Keep the checkpoint visible after relaunch so the user can
                 // add credits and resume the same idempotent run.
                 recoverableSuggestionFailureCode = job.errorCode
-                suggestionsFeedback = "This outline run paused because the next stage needs more credits. Add credits, then tap Resume After Adding Credits. Completed stages will not be repeated or charged again."
+                suggestionsFeedback = job.errorCode == "insufficient_credits"
+                    ? "This outline run paused because the next stage needs more credits. Add credits, then tap Resume After Adding Credits. Completed stages will not be repeated or charged again."
+                    : "This outline run stopped after a recoverable planning interruption. Tap Resume Outline to continue the same run; completed stages will not be repeated or charged again."
                 recoverableSuggestions = nil
                 return
             }

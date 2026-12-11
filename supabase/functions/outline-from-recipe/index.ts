@@ -1283,7 +1283,7 @@ export function estimateOutlinePlanningCost(
   const baseStages = [
     stage(model, inputTokens, 12_000), // story-material enrichment
     stage(model, inputTokens, 2_600), // causal architecture
-    stage(model, inputTokens, 2_048), // allocation
+    stage(model, inputTokens, allocationOutputTokenBudget(request, model)), // expanded section allocation
     stage(model, inputTokens, outlineOutputTokenBudget(model)), // first-pass suggestions
   ];
   const lowerBoundCredits = baseStages.reduce((sum, value) => sum + value, 0);
@@ -1722,6 +1722,7 @@ type SuggestionLLMCall = (
   stageModel?: GenerationModel,
   callIdentity?: string,
   beforeSettlement?: (content: string, providerResult: any, context: { attemptKey: string; attemptID: string | null }) => Promise<void>,
+  beforeValidation?: (providerResult: any, context: { attemptKey: string; attemptID: string | null }) => Promise<void>,
 ) => Promise<SuggestionLLMResult>;
 
 interface Suggestion {
@@ -3741,7 +3742,7 @@ export function buildSectionExpansionPrompt(
       coreSummary: section.coreSummary,
       dramaticEvent: section.event,
       resultingChange: section.resultingChange,
-      dramaticFunction: section.dramaticFunction,
+      dramaticFunction: normalizeDramaticFunction(section.dramaticFunction),
       container: section.container,
       allocatedWordBudget: section.allocatedWordBudget,
     })));
@@ -3849,13 +3850,45 @@ const PLANNED_SECTION_SCHEMA = {
     coreSummary: { type: "string", minLength: 1, maxLength: 1600 },
     event: { type: "string", minLength: 1, maxLength: 900 },
     resultingChange: { type: "string", minLength: 1, maxLength: 700 },
-    dramaticFunction: { type: "string", minLength: 1, maxLength: 80 },
+    dramaticFunction: { type: "string", enum: [...DRAMATIC_FUNCTIONS] },
     container: { type: "string", enum: ["scene", "developedScene", "setPiece", "sceneSequence", "chapter"] },
     allocatedWordBudget: { type: "integer", minimum: 1, maximum: 100000 },
   },
   required: ["sectionID", "position", "storyArcBeatID", "coreSummary", "event", "resultingChange", "dramaticFunction", "container", "allocatedWordBudget"],
   additionalProperties: false,
 } as const;
+
+const DRAMATIC_FUNCTION_ALIASES: Record<string, DramaticFunction> = {
+  opening: "setup",
+  setup: "setup",
+  trigger: "incitement",
+  inciting_incident: "incitement",
+  incitement: "incitement",
+  choice: "commitment",
+  commitment: "commitment",
+  pressure: "escalation",
+  escalation: "escalation",
+  obstacle: "complication",
+  complication: "complication",
+  turn: "reversal",
+  reversal: "reversal",
+  low_point: "crisis",
+  crisis: "crisis",
+  showdown: "climax",
+  climax: "climax",
+  consequence: "consequence",
+  consequences: "consequence",
+  resolution: "resolution",
+  aftermath: "aftermath",
+  transformation: "transformation",
+};
+
+/** Normalize historical/free-text allocation metadata before it is locked. */
+export function normalizeDramaticFunction(value: unknown, fallback: DramaticFunction = "complication"): DramaticFunction {
+  if (typeof value !== "string") return fallback;
+  const key = value.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  return DRAMATIC_FUNCTION_ALIASES[key] ?? (DRAMATIC_FUNCTIONS.includes(key as DramaticFunction) ? key as DramaticFunction : fallback);
+}
 
 const ALLOCATION_SCHEMA = {
   type: "object",
@@ -4320,7 +4353,7 @@ export function parseAndValidateAllocation(
           coreSummary: typeof coreSummary === "string" ? coreSummary.trim() : event.trim(),
           event: event.trim(),
           resultingChange: resultingChange.trim(),
-          dramaticFunction: dramaticFunction.trim(),
+          dramaticFunction: normalizeDramaticFunction(dramaticFunction),
           container: container as PlannedAllocationSection["container"],
           allocatedWordBudget: allocatedWordBudgetForContainer(container as PlannedAllocationSection["container"]),
         };
@@ -4397,6 +4430,65 @@ export function parseAndValidateAllocation(
     onArchitecture?.(architecture);
   }
   return new Map(beats.map((beat) => [beat.id, out.get(beat.id)!]));
+}
+
+/** Extract complete allocation entries recoverable from a length-truncated JSON
+ * response. The raw response remains authoritative evidence; this helper only
+ * returns safely closed objects and never promotes them to a completed plan. */
+export function recoverableAllocationEntries(raw: string, beats: Array<{ id: string }>): Array<Record<string, unknown>> {
+  const allocationsKey = raw.indexOf('"allocations"');
+  const arrayStart = allocationsKey >= 0 ? raw.indexOf("[", allocationsKey) : -1;
+  if (arrayStart < 0) return [];
+  let depth = 0;
+  let objectStart = -1;
+  let inString = false;
+  let escaped = false;
+  const recovered: Array<Record<string, unknown>> = [];
+  for (let index = arrayStart + 1; index < raw.length; index++) {
+    const character = raw[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (character === "\\") escaped = true;
+      else if (character === '"') inString = false;
+      continue;
+    }
+    if (character === '"') { inString = true; continue; }
+    if (character === "{") {
+      if (depth === 0) objectStart = index;
+      depth++;
+    } else if (character === "}") {
+      depth--;
+      if (depth === 0 && objectStart >= 0) {
+        try {
+          const candidate = JSON.parse(raw.slice(objectStart, index + 1)) as Record<string, unknown>;
+          const beatIndex = candidate.beatIndex;
+          const sections = candidate.sections;
+          if (Number.isInteger(beatIndex) && Number(beatIndex) >= 0 && Number(beatIndex) < beats.length && Array.isArray(sections)) {
+            const validSections = sections.filter((section) => {
+              if (!section || typeof section !== "object" || Array.isArray(section)) return false;
+              const value = section as Record<string, unknown>;
+              return typeof value.event === "string" && value.event.trim() !== "" &&
+                typeof value.resultingChange === "string" && value.resultingChange.trim() !== "" &&
+                typeof value.dramaticFunction === "string" && typeof value.container === "string";
+            });
+            if (validSections.length > 0) recovered.push({ ...candidate, sections: validSections });
+          }
+        } catch {
+          // The containing object was not complete JSON; preserve the raw
+          // response but do not guess at its usable contents.
+        }
+        objectStart = -1;
+      }
+    } else if (character === "]" && depth === 0) {
+      break;
+    }
+  }
+  return recovered;
+}
+
+export function recoverableAllocationEntryCount(raw: string, beats: Array<{ id: string }>): number {
+  return recoverableAllocationEntries(raw, beats).reduce((count, item) =>
+    count + (Array.isArray(item.sections) ? item.sections.length : 0), 0);
 }
 
 export function parseAndValidateCausalArchitecture(raw: string, beats: Array<{ id: string }>): CausalArchitectureContract {
@@ -4483,7 +4575,7 @@ export function buildAllocationPrompt(
   const causalMode = mode === "causal";
   const maxBudgetedSections = isNovel ? maximumContainerPlannedNewSections(req) : maximumBudgetedNewSections(req);
   const containerBudgetInstructions = isNovel
-    ? `Budget in finished-prose WORDS, never API output tokens. Return the number of distinct causal developments each beat needs; the server assigns the appropriate section container and fits the resulting word capacity. Do not emit container types or perform word-budget arithmetic. The plan must still contain enough distinct dramatic substance to support the requested book length; never add filler or duplicate events.`
+    ? `Budget in finished-prose WORDS, never API output tokens. Return the distinct causal developments each beat needs and choose an appropriate container for each one. The server owns final word budgets and fits the returned containers deterministically. The plan must still contain enough distinct dramatic substance to support the requested book length; never add filler or duplicate events.`
     : "Allocate the number of format-appropriate sections needed for complete Story Arc coverage without the novel-only word or container budget.";
   const system =
     `${RECIPE_CREATIVE_AUTHORITY_DIRECTIVE}
@@ -4494,7 +4586,7 @@ ${causalMode
 
 ${causalMode ? `## Book-level causal objective
 Establish enough substantive narrative breadth and depth to sustain the requested finished-prose length before allocation. Develop the characters, world, complications, reversals, climax, and consequences through the existing architecture fields and beat developments. Do not emit section counts, container types, container counts, or word budgets.` : isNovel ? `## Binding whole-book creative objective
-Plan a complete first-pass novel within the existing 115,000–125,000 finished-prose-word contract: minimum objective of 115,000 WORDS and hard maximum of 125,000 words. Word capacity is server-derived; do not choose the story to satisfy arithmetic, add filler, or emit container types. Distinct dramatic developments—not repeated conversations, explanations, or duplicate events—must support the target. Existing accepted sections count once. Budget in finished-prose WORDS, never API output tokens. Select dramatic shape BEFORE doing container arithmetic; do not let container size dictate creative substance.` : "Allocate the format-appropriate number of sections for complete arc coverage without novel-only word or container arithmetic."}
+Plan a complete first-pass novel within the existing 115,000–125,000 finished-prose-word contract: minimum objective of 115,000 WORDS and hard maximum of 125,000 words. Word capacity is server-derived; do not choose the story to satisfy arithmetic, add filler, or assign containers without narrative justification. Distinct dramatic developments—not repeated conversations, explanations, or duplicate events—must support the target. Existing accepted sections count once. Budget in finished-prose WORDS, never API output tokens. Select dramatic shape BEFORE doing container arithmetic; do not let container size dictate creative substance.` : "Allocate the format-appropriate number of sections for complete arc coverage without novel-only word or container arithmetic."}
 
 ${causalContract ? `## Validated causal spine
 	The supplied causal architecture is already selected. Preserve its story, climax, consequences, and each valid beat development; allocate residual sections without replacing those decisions. ${causalContract.unresolvedBeatIndexes?.length ? `Beat indexes ${causalContract.unresolvedBeatIndexes.join(", ")} remain unresolved; develop them through the allocation rationale before section sizing.` : "All beat indexes have usable architecture material."}${causalContract.provisionalDevelopments?.length ? ` Preserve these additional provisional developments as context where relevant rather than silently discarding them: ${causalContract.provisionalDevelopments.map((item) => item.development).filter(Boolean).join(" | ")}` : ""}` : causalMode ? `## Causal architecture
@@ -4516,7 +4608,10 @@ ${renderRequiredRecipeCoverage(obligations)}
 
 ${causalMode ? `## Causal architecture response contract
 Return one coherent book-level architecture and exactly one concrete development for every supplied Story Arc beat. Return only the architecture fields and beatDevelopments with beatIndex and development; do not return allocations, counts, containers, word budgets, or allocation rationales.` : `## Allocation contract
-Return exactly one allocation for every ordered beat using the existing schema. Return an ordered section object for every planned section. Each section must perform distinct dramatic work and include the substantive developments needed to support its proposed sections. Each object must include a stable sectionID, global position, storyArcBeatID, complete coreSummary, dramatic event, resulting change, dramatic function, container type, and allocatedWordBudget. These fields establish the authoritative section-by-section story structure; do not use anonymous counts or leave events for final generation. Preserve accepted sections and do not allocate padding. The server canonicalizes IDs, order, containers, and budgets deterministically and retains legacy count checkpoints. Do not pack all story-wide obligations into the first beat. Return JSON only.`}`;
+Return exactly one allocation for every ordered beat using the existing schema. Return an ordered section object for every planned section. Each section must perform distinct dramatic work and include the substantive developments needed to support its proposed sections. Each object must include a stable sectionID, global position, storyArcBeatID, complete coreSummary, dramatic event, resulting change, dramatic function, container type, and allocatedWordBudget. These fields establish the authoritative section-by-section story structure; do not use anonymous counts or leave events for final generation. Preserve accepted sections and do not allocate padding. The server canonicalizes IDs, order, containers, and budgets deterministically and retains legacy count checkpoints. Do not pack all story-wide obligations into the first beat.
+
+${containerBudgetInstructions}
+Choose each container from the narrative workload of that individual section: a scene is one focused movement, developedScene contains several connected movements, sceneSequence is a linked sequence, setPiece is a sustained high-complexity event, and chapter is reserved for multiple substantial movements that justify its larger word budget. Do not assign every section the largest container merely to reach the novel target; use the smallest container that can carry the planned work. Return JSON only.`}`;
 
   const planningView = buildArchitecturePlanningView(
     { ...req, storyMaterialEnrichment: req.storyMaterialEnrichment },
@@ -4600,7 +4695,14 @@ export async function planSectionAllocation(
   apiKey: string,
   billableCall?: SuggestionLLMCall,
   obligations: RecipeObligation[] = [],
-  options: { retryOnly?: boolean; deferRetry?: boolean; causalContract?: CausalArchitectureContract; onArchitecture?: (architecture: StoryArchitecture) => void } = {},
+  options: {
+    retryOnly?: boolean;
+    deferRetry?: boolean;
+    causalContract?: CausalArchitectureContract;
+    onArchitecture?: (architecture: StoryArchitecture) => void;
+    stageModel?: GenerationModel;
+    onProviderResponse?: (checkpoint: { content: string; finishReason?: string; attemptKey?: string; attemptID?: string | null }) => Promise<void>;
+  } = {},
 ): Promise<Map<string, Allocation>> {
   const { system, user } = buildAllocationPrompt(req, obligations, options.causalContract);
   const allocationSchema = allocationSchemaForFormat(req);
@@ -4612,6 +4714,8 @@ export async function planSectionAllocation(
       schema: allocationSchema,
     },
   };
+  const stageModel = options.stageModel ?? ({ provider: "openai", max_output_tokens: null } as GenerationModel);
+  const outputBudget = allocationOutputTokenBudget(req, stageModel);
 
   let correctionReason = "";
   const call = async (correction: boolean): Promise<string> => {
@@ -4622,14 +4726,25 @@ export async function planSectionAllocation(
       ? await billableCall(
         callSystem,
         user,
-        3600,
+        outputBudget,
         responseFormat,
         correction ? "outline-plan-retry" : "outline-plan",
         (content, finishReason) => parseAndValidateAllocation(content, req.arcTemplate.beats, finishReason),
+        stageModel,
+        correction ? "outline-plan-retry" : "outline-plan",
+        undefined,
+        async (providerResult, context) => {
+          await options.onProviderResponse?.({
+            content: providerResult.content,
+            finishReason: providerResult.finishReason,
+            attemptKey: context.attemptKey,
+            attemptID: context.attemptID,
+          });
+        },
       )
       : {
         content: await callOpenAI(callSystem, user, apiKey, {
-          maxTokens: 3600,
+          maxTokens: outputBudget,
           useJsonSchema: true,
           jsonSchemaName: "outline_section_allocations",
           jsonSchema: allocationSchema,
@@ -6082,6 +6197,37 @@ export function isRetryableStoryMaterialFailure(run: {
       run.error === "story material enrichment contains a duplicate or missing item id");
 }
 
+/** Explicit reconnect recovery for a paid planning stage that left a valid
+ * earlier checkpoint. This is intentionally narrow: the caller must repeat
+ * the original idempotent request; the server never schedules a paid retry
+ * from the failure handler itself. */
+export function isRetryablePlanningCheckpointFailure(run: {
+  status?: unknown;
+  error_code?: unknown;
+  credit_cost_charged?: unknown;
+  planning_state?: any;
+  diagnostics?: any;
+}): boolean {
+  if (run.status !== "failed" || !(Number(run.credit_cost_charged ?? 0) > 0)) return false;
+  if (![
+    "provider_output_exhausted",
+    "provider_timeout",
+    "provider_outage",
+    "provider_error",
+  ].includes(String(run.error_code ?? ""))) return false;
+  const state = run.planning_state;
+  if (!state || typeof state !== "object" || Array.isArray(state)) return false;
+  const phase = String(state.phase ?? "");
+  const nextAction = String(state.nextAction ?? "");
+  const hasSettledPlanningCheckpoint = phase === "causal_architecture_complete" ||
+    phase === "allocation_in_progress" ||
+    phase === "allocation_response_received" ||
+    phase === "allocation_retry_pending" ||
+    Boolean(state.causalArchitectureProviderCheckpoint || state.causalArchitecture || state.allocationProviderCheckpoint);
+  if (!hasSettledPlanningCheckpoint || !["outline-plan", "outline-plan-retry", "outline-suggestions"].includes(nextAction)) return false;
+  return Number(run.diagnostics?.planningRecoveryAttempts ?? 0) < 1;
+}
+
 export async function isSettledSemanticRepairCheckpoint(
   db: any,
   checkpoint: Record<string, unknown>,
@@ -6220,6 +6366,27 @@ export function outlineOutputTokenBudget(model: GenerationModel): number {
   return model.max_output_tokens ?? (model.provider === "xai"
     ? GROK_OUTLINE_OUTPUT_TOKEN_BUDGET
     : OUTLINE_OUTPUT_TOKEN_BUDGET);
+}
+
+/**
+ * Allocation responses now carry the complete section contract. Size the
+ * request from the largest section plan the selected format can require,
+ * then clamp to the catalog/provider ceiling. xAI reports reasoning tokens
+ * inside its completion usage, so its planning allowance includes a modest
+ * reasoning reserve; billing and dispatch receive this same value.
+ */
+export const ALLOCATION_BASE_OUTPUT_TOKENS = 1_600;
+export const ALLOCATION_TOKENS_PER_SECTION = 560;
+export function allocationOutputTokenBudget(
+  req: OutlineFromRecipeRequest,
+  model: GenerationModel,
+): number {
+  const expectedSections = Math.max(1, maximumBudgetedNewSections(req));
+  const reasoningReserve = model.provider === "xai"
+    ? (req.reasoningEffort === "high" ? 1.35 : req.reasoningEffort === "medium" ? 1.22 : 1.10)
+    : (req.reasoningEffort === "high" ? 1.15 : 1.05);
+  const requested = Math.ceil((ALLOCATION_BASE_OUTPUT_TOKENS + expectedSections * ALLOCATION_TOKENS_PER_SECTION) * reasoningReserve);
+  return Math.min(outlineOutputTokenBudget(model), Math.max(3_600, requested));
 }
 /** Technical extraction is centrally selected and independent of the user's creative model. */
 export const INTEGRATED_EXTRACTION_PROVIDER_MODEL = "gpt-5.4-mini";
@@ -6925,6 +7092,7 @@ export async function runSuggestionJob(
       stageModel = model,
       callIdentity = action,
       beforeSettlementCallback,
+      beforeValidationCallback,
     ) => {
       workerSlice.beginDispatch();
       const messages: LLMMessage[] = [
@@ -7048,6 +7216,7 @@ export async function runSuggestionJob(
           if (validateResponse) await validateResponse(providerResult.content, providerResult.finishReason);
           return providerResult.content;
         },
+        beforeValidation: beforeValidationCallback,
         beforeSettlement: beforeSettlementCallback ?? (action === "outline-semantic-repair-batch" || action === "integrated-blueprint-creative" || action.startsWith("integrated-blueprint-extraction")
           ? async (content, providerResult, context) => {
             if (action === "integrated-blueprint-creative") {
@@ -8168,15 +8337,71 @@ export async function runSuggestionJob(
         await updateRun({ planning_state: planningState });
       }
       diagnostics = { ...diagnostics, stage: "allocation_generation" };
+      let allocationCheckpointAttemptKey: string | null = null;
+      planningState = {
+        ...planningState,
+        phase: "allocation_in_progress",
+        nextAction: "outline-plan",
+      };
+      await updateRun({ planning_state: planningState, diagnostics });
       try {
         allocation = await planSectionAllocation(
           body,
           generationCredential,
           billableCall,
           recipeObligations,
-          { retryOnly, deferRetry: !retryOnly, causalContract },
+          {
+            retryOnly,
+            deferRetry: !retryOnly,
+            causalContract,
+            stageModel: model,
+            onProviderResponse: async (checkpoint) => {
+              const content = checkpoint.content;
+              const finishReason = checkpoint.finishReason ?? null;
+              allocationCheckpointAttemptKey = checkpoint.attemptKey ?? null;
+              const partialEntries = recoverableAllocationEntries(content, body.arcTemplate.beats);
+              const partialEntryCount = recoverableAllocationEntryCount(content, body.arcTemplate.beats);
+              planningState = {
+                ...planningState,
+                phase: "allocation_response_received",
+                nextAction: "outline-plan",
+                allocationProviderCheckpoint: {
+                  state: "provider_response_received",
+                  content,
+                  finishReason,
+                  attemptKey: checkpoint.attemptKey ?? null,
+                  attemptID: checkpoint.attemptID ?? null,
+                  partialEntryCount,
+                  partialEntries,
+                  checkpointedAt: new Date().toISOString(),
+                },
+              };
+              diagnostics = {
+                ...diagnostics,
+                stage: "allocation_response_received",
+                allocationProviderResponse: {
+                  state: "provider_response_received",
+                  finishReason,
+                  attemptKey: checkpoint.attemptKey ?? null,
+                  responseBytes: new TextEncoder().encode(content).byteLength,
+                  partialEntryCount,
+                },
+              };
+              await updateRun({ planning_state: planningState, diagnostics });
+            },
+          },
         );
         allocation = normalizeAllocationSectionIdentity(allocation, body.arcTemplate.beats);
+        if (allocationCheckpointAttemptKey) {
+          const checkpoint = planningState.allocationProviderCheckpoint as Record<string, unknown> | undefined;
+          planningState = {
+            ...planningState,
+            allocationProviderCheckpoint: checkpoint
+              ? { ...checkpoint, settlementStatus: "settled", settledAt: new Date().toISOString() }
+              : undefined,
+          };
+          await updateRun({ planning_state: planningState });
+        }
       } catch (error) {
         if (error instanceof AllocationRetryRequired) {
           planningState = {
@@ -8541,6 +8766,16 @@ export async function runSuggestionJob(
       ? `${settledCredits.toFixed(2)} credits were already settled for completed stages; no duplicate charge will be created.`
       : "No settled customer charge is recorded for this run.";
     const publicError = `${publicErrorBase} ${billingStatus}`;
+    if (outputExhausted && planningState.allocationProviderCheckpoint && typeof planningState.allocationProviderCheckpoint === "object") {
+      planningState = {
+        ...planningState,
+        allocationProviderCheckpoint: {
+          ...(planningState.allocationProviderCheckpoint as Record<string, unknown>),
+          settlementStatus: settledCredits !== null ? "settled" : "unresolved",
+          settledAt: new Date().toISOString(),
+        },
+      };
+    }
     const failedDiagnostics = {
       ...diagnostics,
       billingReconciliation: settledCredits === null ? "unresolved" : settledCredits > 0 ? "settled" : "no_settled_charge",
@@ -9034,6 +9269,31 @@ Deno.serve(async (req: Request) => {
         }),
         { status: 200 },
       );
+    }
+    if (isRetryablePlanningCheckpointFailure(existing)) {
+      const recoveredDiagnostics = {
+        ...(existing.diagnostics ?? {}),
+        planningRecoveryAttempts: Number(existing.diagnostics?.planningRecoveryAttempts ?? 0) + 1,
+        stage: "planning_checkpoint_recovery_pending",
+        recoveryState: "planning_checkpoint_recovery_pending",
+      };
+      const { error: retryError } = await db.from("outline_suggestion_runs").update({
+        status: "pending",
+        error_code: null,
+        error: null,
+        completed_at: null,
+        lease_owner: null,
+        lease_expires_at: null,
+        diagnostics: recoveredDiagnostics,
+        attempt_count: (existing.attempt_count ?? 0) + 1,
+      }).eq("id", existing.id).eq("status", "failed");
+      if (retryError) return errorResponse("db_error", retryError.message ?? "Could not recover planning checkpoint", 500);
+      const recoveredBody = await recoverPersistedPlanningBody(db, existing);
+      // Explicit reconnect only: no automatic paid retry is scheduled by the
+      // failure handler, and the pending claim remains race-safe.
+      // @ts-ignore - EdgeRuntime is globally available in Supabase Edge Runtime
+      EdgeRuntime.waitUntil(runSuggestionJob(existing.id, recoveredBody, user.id, generationCredential, existing.attempt_count ?? 0, authHeader));
+      return corsResponse(JSON.stringify({ ...suggestionRunResponse(existing), status: "pending", errorCode: null, error: null, diagnostics: recoveredDiagnostics }), { status: 200 });
     }
     if (isRetryableInsufficientCreditFailure(existing)) {
       const { error: retryError } = await db.from("outline_suggestion_runs").update({

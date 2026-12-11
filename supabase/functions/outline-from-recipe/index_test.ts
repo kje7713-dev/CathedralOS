@@ -208,6 +208,13 @@ import {
   checkRateLimit,
   logRequest,
   isRetryableStoryMaterialFailure,
+  isRetryablePlanningCheckpointFailure,
+  recoverableAllocationEntryCount,
+  recoverableAllocationEntries,
+  normalizeDramaticFunction,
+  allocationOutputTokenBudget,
+  ALLOCATION_BASE_OUTPUT_TOKENS,
+  ALLOCATION_TOKENS_PER_SECTION,
   isRetryableSemanticRepairFailure,
   isRetryableSemanticVerificationFailure,
   isRetryableIntegratedExtractionFailure,
@@ -8057,6 +8064,50 @@ Deno.test("outline billing estimate keeps provider-specific output ceilings", ()
   assertEquals(mini.billingModel.billing_multiplier, 1);
   assertEquals(mini.outputLimit, 20_000);
   assertEquals(catalogOverride.outputLimit, 20_000);
+});
+
+Deno.test("allocation budget scales the expanded section contract and honors provider ceilings", () => {
+  const luna = { provider: "openai", provider_model: "gpt-6-luna", max_output_tokens: null } as any;
+  const grok = { provider: "xai", provider_model: "grok-4.3", max_output_tokens: null } as any;
+  const low = allocationOutputTokenBudget({ ...sparseRequest, requestedFormat: "novel", reasoningEffort: "low" } as any, luna);
+  const highGrok = allocationOutputTokenBudget({ ...sparseRequest, requestedFormat: "novel", reasoningEffort: "high" } as any, grok);
+  assertEquals(low >= Math.max(3_600, ALLOCATION_BASE_OUTPUT_TOKENS + maximumBudgetedNewSections(sparseRequest) * ALLOCATION_TOKENS_PER_SECTION), false);
+  assertEquals(low <= OUTLINE_OUTPUT_TOKEN_BUDGET, true);
+  assertEquals(highGrok, GROK_OUTLINE_OUTPUT_TOKEN_BUDGET);
+});
+
+Deno.test("historical allocation function labels normalize before the plan is locked", () => {
+  assertEquals(normalizeDramaticFunction("showdown"), "climax");
+  assertEquals(normalizeDramaticFunction("low-point"), "crisis");
+  assertEquals(normalizeDramaticFunction("unknown planner label"), "complication");
+  const parsed = parseAndValidateAllocation(JSON.stringify({ allocations: [
+    { beatIndex: 0, sections: [{ event: "A", resultingChange: "B", dramaticFunction: "showdown", container: "scene" }], rationale: "first" },
+    { beatIndex: 1, sections: [{ event: "C", resultingChange: "D", dramaticFunction: "aftermath", container: "scene" }], rationale: "second" },
+  ] }), sparseRequest.arcTemplate.beats);
+  assertEquals(parsed.get("beat-1")?.plannedSections?.[0].dramaticFunction, "climax");
+});
+
+Deno.test("truncated allocation preserves safely closed entries as raw-recovery evidence", () => {
+  const raw = '{"allocations":[{"beatIndex":0,"sections":[{"event":"A","resultingChange":"B","dramaticFunction":"setup","container":"scene"}],"rationale":"first"},{"beatIndex":1,"sections":[{"event":"C"';
+  assertEquals(recoverableAllocationEntryCount(raw, sparseRequest.arcTemplate.beats), 1);
+  assertEquals((recoverableAllocationEntries(raw, sparseRequest.arcTemplate.beats)[0].sections as unknown[]).length, 1);
+});
+
+Deno.test("paid planning checkpoint recovery resumes only the incomplete planning stage", () => {
+  assertEquals(isRetryablePlanningCheckpointFailure({
+    status: "failed", error_code: "provider_output_exhausted", credit_cost_charged: 5.6964,
+    planning_state: { phase: "causal_architecture_complete", nextAction: "outline-plan", causalArchitecture: { beatDevelopments: [] } },
+    diagnostics: { planningRecoveryAttempts: 0 },
+  }), true);
+  assertEquals(isRetryablePlanningCheckpointFailure({
+    status: "failed", error_code: "provider_output_exhausted", credit_cost_charged: 5.6964,
+    planning_state: { phase: "causal_architecture_complete", nextAction: "outline-plan" },
+    diagnostics: { planningRecoveryAttempts: 1 },
+  }), false);
+  assertEquals(isRetryablePlanningCheckpointFailure({
+    status: "failed", error_code: "provider_output_exhausted", credit_cost_charged: 0,
+    planning_state: { phase: "causal_architecture_complete", nextAction: "outline-plan" },
+  }), false);
 });
 
 Deno.test("integrated estimate includes a possible continuation and bounded extraction stages", () => {
