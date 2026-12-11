@@ -301,6 +301,22 @@ begin
           and jsonb_typeof(c.value->'expandedSummary') = 'string'
           and length(c.value->>'expandedSummary') between 1 and 6000
           and c.value->>'expandedSummary' is distinct from s.expanded_summary;
+    elsif v_revision is null then
+      -- Pre-receipt outlines still use their established edit contract.
+      -- If an older client edits the display summary, keep prose in sync
+      -- without letting that upload change the locked allocation core.
+      update public.outline_sections s set
+        summary = coalesce(c.value->>'expandedSummary', c.value->>'summary'),
+        expanded_summary = coalesce(c.value->>'expandedSummary', c.value->>'summary')
+      from jsonb_array_elements(coalesce(v_input_outline->'sections', '[]'::jsonb)) c
+      where s.outline_id = v_outline.id and s.status = 'accepted'
+        and lower(c.value->>'id') = s.id::text
+        and (s.core_summary is not null or s.expanded_summary is not null)
+        and ((jsonb_typeof(c.value->'expandedSummary') = 'string'
+            and c.value->>'expandedSummary' is distinct from s.expanded_summary)
+          or (c.value->>'expandedSummary' is null and jsonb_typeof(c.value->'summary') = 'string'
+            and c.value->>'summary' is distinct from s.summary))
+        and length(coalesce(c.value->>'expandedSummary', c.value->>'summary')) between 1 and 6000;
     end if;
     select coalesce(jsonb_agg(jsonb_build_object(
       'id',os.id,'title',os.title,'summary',os.summary,'container',os.container,'pov',os.pov,
@@ -332,7 +348,7 @@ begin
         then server.value
       -- Core is allocation-owned. Never let a stale payload change it, or
       -- mix a body from a different contract into a section with the same ID.
-      when server.value->>'coreSummary' is not null
+      when v_revision is not null and server.value->>'coreSummary' is not null
            and client.section->>'coreSummary' is distinct from server.value->>'coreSummary'
         then server.value
       else server.value || client.section || jsonb_build_object(

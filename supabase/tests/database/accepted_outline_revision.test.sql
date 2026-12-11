@@ -1,5 +1,5 @@
 begin;
-select plan(13);
+select plan(15);
 
 insert into auth.users(id,email) values
   ('00000000-0000-0000-0000-000000009181','outline-revision@example.invalid');
@@ -81,6 +81,29 @@ select is((select expanded_summary from public.outline_sections where id='000000
 
 select is((select summary from public.outline_sections where id='00000000-0000-0000-0000-000000009186'),
   'Deliberate edit','subsequent stale syncs restore the same accepted summary the editor saved');
+
+-- Pre-receipt rows have no version marker. Legacy clients can still edit
+-- after the deployment, including rows with split summaries already present.
+reset role;
+update public.outline_accept_runs set request_json='{}'
+  where id='00000000-0000-0000-0000-000000009185';
+set local role authenticated;
+
+do $$
+begin
+  perform public.write_project_snapshot_canonical(
+    '00000000-0000-0000-0000-000000009181','00000000-0000-0000-0000-000000009183',
+    'cathedralos.project_schema',1,
+    '{"project":{"id":"00000000-0000-0000-0000-000000009183","lineageID":"00000000-0000-0000-0000-000000009184","name":"Fixture"},"outlines":[
+      {"id":"00000000-0000-0000-0000-000000009182","sections":[
+        {"id":"00000000-0000-0000-0000-000000009186","summary":"Legacy author edit","position":0}]}
+    ]}'
+  );
+end $$;
+select is((select expanded_summary from public.outline_sections where id='00000000-0000-0000-0000-000000009186'),
+  'Legacy author edit','old clients can still edit a pre-receipt outline without a revision');
+select is((select core_summary from public.outline_sections where id='00000000-0000-0000-0000-000000009186'),
+  'Locked original','a legacy summary edit does not erase its locked core');
 
 select * from finish();
 rollback;
