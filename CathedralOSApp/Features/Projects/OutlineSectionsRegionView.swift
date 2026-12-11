@@ -515,13 +515,20 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                         return
                     }
                     suggestionsLoading = true
-                    durabilityCoordinator.resumeFailedSuggestionRun(
+                    let resumed = durabilityCoordinator.resumeFailedSuggestionRun(
                         projectID: project.id,
                         lineageID: project.stableLineageID,
                         runID: runID,
                         request: request,
                         idempotencyKey: idempotencyKey
                     )
+                    if !resumed {
+                        // The coordinator rejects unsafe duplicate, incomplete,
+                        // or stale resume requests without starting a server
+                        // request. Do not leave the alert's loading state stuck.
+                        suggestionsLoading = false
+                        suggestionsFeedback = "This saved outline checkpoint could not be resumed safely. No new generation was started."
+                    }
                 }
             }
             if !(recoverableSuggestions?.suggestions.isEmpty ?? true) {
