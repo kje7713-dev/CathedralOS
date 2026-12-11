@@ -222,6 +222,8 @@ import {
   OutlineOutputExhaustedError,
   OUTLINE_PROVIDER_TIMEOUT_MS,
   OUTLINE_OUTPUT_TOKEN_BUDGET,
+  GROK_OUTLINE_OUTPUT_TOKEN_BUDGET,
+  outlineOutputTokenBudget,
   integratedStageExecutionConfig,
   assessIntegratedExtractionWorkload,
   INTEGRATED_EXTRACTION_PROVIDER_MODEL,
@@ -6074,7 +6076,7 @@ function outputExhaustedBilling(actions: string[]) {
   };
 }
 
-Deno.test("new semantic verification reports unmet obligations without launching a rewrite or re-verification", async () => {
+Deno.test("outline completion skips the removed semantic verification provider stage", async () => {
   const body = await executableWorkerBody();
   const ids = Array.from({ length: 63 }, (_, index) => `R${index + 1}`);
   const section = (beat: string, title: string) => ({
@@ -6111,12 +6113,11 @@ Deno.test("new semantic verification reports unmet obligations without launching
     db, model: { provider_model: "fixture-model" }, provider: {}, creditStore: {},
     billableLLM: billable as any, scheduleContinuation: async () => {},
   });
-  assertEquals(calls, ["outline-semantic-verification"]);
+  assertEquals(calls, []);
   assertEquals(db.row.status, "completed", db.row.error ?? "no error");
   assertEquals(db.row.suggestions, original);
-  assertEquals(db.row.diagnostics.automaticNarrativeRepair, "disabled");
-  assertEquals(db.row.diagnostics.semanticAssessment, "needs_review");
-  assertEquals(db.row.diagnostics.semanticUnresolvedCount, 1);
+  assertEquals(db.row.diagnostics.semanticAssessment, undefined);
+  assertEquals(db.row.diagnostics.semanticUnresolvedCount, undefined);
   assertEquals(db.row.warnings ?? [], []);
   assertEquals(db.row.planning_state.nextAction, "completed");
 });
@@ -6387,7 +6388,7 @@ Deno.test("first-pass missing climax declaration stays intact after verification
     db, model: { provider_model: "fixture-model" }, provider: {}, creditStore: {},
     billableLLM: fakeWorkerBilling(calls) as any, scheduleContinuation: async () => {},
   });
-  assertEquals(calls, ["outline-semantic-verification"]);
+  assertEquals(calls, []);
   assertEquals(db.row.status, "completed", JSON.stringify({ error: db.row.error, diagnostics: db.row.diagnostics }));
   assertEquals(db.row.suggestions, original);
   assertEquals(db.row.diagnostics.storyArcRewriteSkipped, true);
@@ -6487,7 +6488,7 @@ Deno.test("allocation retry stops after one correction instead of rebilling inde
   assertEquals(actions, ["outline-causal-architecture", "outline-plan", "outline-plan-retry"]);
 });
 
-Deno.test("empty arc evidence is no claim and still reaches semantic verification", async () => {
+Deno.test("empty arc evidence is no claim and completes without semantic verification", async () => {
   const body = await executableWorkerBody();
   const row: any = { ...checkpointedWorkerRow(body), request_json: body };
   const db = new ExecutableRunDb(row);
@@ -6516,11 +6517,11 @@ Deno.test("empty arc evidence is no claim and still reaches semantic verificatio
   });
   await run();
   assertEquals(actions, ["outline-suggestions"]);
-  assertEquals(db.row.status, "pending");
+  assertEquals(db.row.status, "completed");
   assertEquals(db.patchHistory.some((patch: any) => patch.suggestions?.[0]?.arcObligationEvidence?.authored_beat_requirement?.length === 0), true);
   assertEquals(db.row.suggestions[0].arcObligationEvidence, {});
   await run();
-  assertEquals(actions, ["outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(actions, ["outline-suggestions"]);
   assertEquals(db.row.status, "completed");
 });
 
@@ -6609,9 +6610,9 @@ Deno.test("one removed duplicate can leave an underlength beat and still complet
   });
   await run();
   assertEquals(actions, ["outline-suggestions"]);
-  assertEquals(db.row.status, "pending");
+  assertEquals(db.row.status, "completed");
   await run();
-  assertEquals(actions, ["outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(actions, ["outline-suggestions"]);
   assertEquals(db.row.status, "completed");
   assertEquals(db.row.planning_state.phase, "completed");
   assertEquals(db.row.diagnostics.automaticExpansion, "disabled");
@@ -6662,7 +6663,7 @@ Deno.test("unused enrichment does not expand a novel with scale and beat coverag
   });
   await run();
   await run();
-  assertEquals(actions, ["outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(actions, ["outline-suggestions"]);
   assertEquals(db.row.status, "completed");
   assertEquals(db.row.diagnostics.unusedStoryMaterialItems > 0, true);
   assertEquals(db.row.diagnostics.expansionRounds ?? [], []);
@@ -6759,7 +6760,7 @@ Deno.test("fresh novel worker sequence is enrichment then allocation then one gl
   await run();
   await run();
   await run();
-  assertEquals(actions, ["story-material-enrichment", "outline-causal-architecture", "outline-plan", "outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(actions, ["story-material-enrichment", "outline-causal-architecture", "outline-plan", "outline-suggestions"]);
   assertEquals(db.row.diagnostics.generatedOrReused, "generated", "a continuation must not rewrite a fresh run as prior-run enrichment reuse");
   assertEquals(db.row.diagnostics.enrichmentLoadedFromCheckpoint, true);
   assertEquals(db.row.attempt_count, 0);
@@ -6805,7 +6806,7 @@ Deno.test("worker resume rehydrates prior stages without fabricating cross-stage
   await run();
   await run();
   await run();
-  assertEquals(actions, ["story-material-enrichment", "outline-causal-architecture", "outline-plan", "outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(actions, ["story-material-enrichment", "outline-causal-architecture", "outline-plan", "outline-suggestions"]);
   assertEquals(db.row.status, "completed");
   const replayedStages = db.patchHistory.slice(replayStart)
     .filter((patch) => (patch.diagnostics as any)?.stage === "story_material_ready")
@@ -6943,7 +6944,7 @@ Deno.test("reclaimed worker trusts an intact persisted planning checkpoint after
   await run();
   await run();
   await run();
-  assertEquals(actions, ["story-material-enrichment", "outline-causal-architecture", "outline-plan", "outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(actions, ["story-material-enrichment", "outline-causal-architecture", "outline-plan", "outline-suggestions"]);
   assertEquals(db.row.status, "completed");
 });
 
@@ -7003,7 +7004,7 @@ Deno.test("initial and resumed optional expansion preserve the newest valid chec
   assertEquals(initialDB.row.suggestions.length, 25);
   assertEquals(initialDB.row.suggestions.map((section: any) => section.title),
     firstPass.map((section) => section.title));
-  assertEquals(initialActions, ["outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(initialActions, ["outline-suggestions"]);
   assertEquals(initialDB.row.diagnostics.automaticExpansion, "disabled");
   assertEquals(initialDB.row.warnings.some((warning: string) => warning.includes("Optional novel expansion did not finish")), false);
 
@@ -7083,10 +7084,10 @@ Deno.test("production checkpoint resume executes the single global outline call 
   });
   await run();
   await run();
-  assertEquals(providerCalls, ["outline-suggestions", "outline-semantic-verification"]);
-  assertEquals(billableActions, ["outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(providerCalls, ["outline-suggestions"]);
+  assertEquals(billableActions, ["outline-suggestions"]);
   assertEquals(db.row.status, "completed");
-  assertEquals(scheduled.length, 1);
+  assertEquals(scheduled.length, 0);
 });
 
 Deno.test("global outline completion preserves advisory quality and obligation audit diagnostics", async () => {
@@ -7106,7 +7107,7 @@ Deno.test("global outline completion preserves advisory quality and obligation a
     model: { provider_model: "fixture-model" }, provider: {}, creditStore: {},
     billableLLM: fakeWorkerBilling(actions) as any, scheduleContinuation: async () => {},
   });
-  assertEquals(actions, ["outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(actions, ["outline-suggestions"]);
   assertEquals(db.row.status, "completed");
   const diagnostics = db.row.diagnostics;
   assertEquals(Array.isArray(diagnostics.dramaticDistinctnessIssues), true);
@@ -7115,8 +7116,8 @@ Deno.test("global outline completion preserves advisory quality and obligation a
   assertEquals(typeof diagnostics.unusedStoryMaterialItems, "number");
   assertEquals(typeof diagnostics.plannerCharacterIntegration, "object");
   assertEquals("advisoryValidationError" in diagnostics, false);
-  assertEquals(typeof diagnostics.recipeObligationCoverage, "object");
-  assertEquals(diagnostics.missingRequiredRecipeObligations, []);
+  assertEquals(diagnostics.recipeObligationCoverage, undefined);
+  assertEquals(diagnostics.missingRequiredRecipeObligations, undefined);
 });
 
 
@@ -7287,15 +7288,15 @@ Deno.test("missing recipe IDs remain internal QA and never discard a paid outlin
     billableLLM: billable as any, scheduleContinuation: async () => {},
   });
   await run();
-  assertEquals(db.row.status, "pending");
+  assertEquals(db.row.status, "completed");
   await run();
   assertEquals(db.row.status !== "failed", true, db.row.error ?? "no error");
   assertEquals(db.row.error_code ?? null, null);
   assertEquals(db.row.suggestions.length, 2, "the paid first-pass outline survives");
-  assertEquals(db.row.diagnostics.missingRequiredRecipeObligations.length > 0, true);
-  assertEquals(db.row.diagnostics.premiseCoverageAssessment, "needs_review");
-  assertEquals(db.row.diagnostics.automaticNarrativeRepair, "disabled");
-  assertEquals(actions.slice(0, 2), ["outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(db.row.diagnostics.missingRequiredRecipeObligations, undefined);
+  assertEquals(db.row.diagnostics.premiseCoverageAssessment, undefined);
+  assertEquals(db.row.diagnostics.automaticNarrativeRepair, undefined);
+  assertEquals(actions.slice(0, 2), ["outline-suggestions"]);
   assertEquals(actions.some((action) => action.includes("repair")), false);
   assertEquals((db.row.warnings ?? []).some((warning: string) => /semantic|validation|obligation|recipe/i.test(warning)), false);
 });
@@ -7319,7 +7320,7 @@ Deno.test("missing recipe ID coverage never schedules an obligation repair check
   assertEquals(actions, []);
   assertEquals(db.row.status !== "failed", true, db.row.error ?? "no error");
   assertEquals(db.row.error_code ?? null, null);
-  assertEquals(db.row.diagnostics.missingRequiredRecipeObligations.length > 0, true);
+  assertEquals(db.row.diagnostics.missingRequiredRecipeObligations, undefined);
   assertEquals(db.row.planning_state.nextAction !== "obligation-repair", true);
 });
 
@@ -7365,9 +7366,9 @@ Deno.test("first-pass recipe coverage enters novel length controls without a nar
   await run();
   assertEquals(db.row.status, "completed", db.row.error ?? "no error");
   assertEquals(db.row.planning_state.phase, "completed");
-  assertEquals(actions, ["outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(actions, ["outline-suggestions"]);
   assertEquals(actions.some((action) => action.includes("repair")), false);
-  assertEquals(db.row.diagnostics.automaticNarrativeRepair, "disabled");
+  assertEquals(db.row.diagnostics.automaticNarrativeRepair, undefined);
 });
 
 Deno.test("provider billing unavailable during allocation bypasses retry and fails safely", async () => {
@@ -7644,8 +7645,8 @@ Deno.test("two continuation workers race on one pending claim and produce one pr
   ]);
   assertEquals(providerCalls.length, 1);
   assertEquals(providerCalls[0], "outline-suggestions");
-  assertEquals(schedules.length, 1);
-  assertEquals(db.row.status, "pending");
+  assertEquals(schedules.length, 0);
+  assertEquals(db.row.status, "completed");
 });
 
 Deno.test("interrupted worker recovery resumes outline stage without replaying settled stages", async () => {
@@ -7701,7 +7702,7 @@ Deno.test("interrupted worker recovery resumes outline stage without replaying s
 
   assertEquals(recovered, true);
   assertEquals(started, 1);
-  assertEquals(actions, ["outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(actions, ["outline-suggestions"]);
   assertEquals(db.row.status, "completed");
   assertEquals(db.row.planning_state.phase, "completed");
   assertEquals(db.row.suggestions.length, 2);
@@ -7866,8 +7867,11 @@ Deno.test("outline provider deadline leaves margin before Supabase paid wall clo
   assertEquals(SUPABASE_PAID_WALL_CLOCK_MS - OUTLINE_PROVIDER_TIMEOUT_MS, 100_000);
 });
 
-Deno.test("outline billing estimate remains bounded while Luna Fast owns provider output ceiling", () => {
+Deno.test("outline billing estimate keeps provider-specific output ceilings", () => {
   assertEquals(OUTLINE_OUTPUT_TOKEN_BUDGET, 16_000);
+  assertEquals(GROK_OUTLINE_OUTPUT_TOKEN_BUDGET, 32_000);
+  assertEquals(outlineOutputTokenBudget({ provider: "xai", max_output_tokens: null } as any), 32_000);
+  assertEquals(outlineOutputTokenBudget({ provider: "openai", max_output_tokens: null } as any), 16_000);
   const luna = integratedStageExecutionConfig({ provider_model: "gpt-6-luna", billing_multiplier: 1, max_output_tokens: null } as any);
   const mini = integratedStageExecutionConfig({ provider_model: "gpt-5.4-mini", billing_multiplier: 1, max_output_tokens: 20_000 } as any);
   const catalogOverride = integratedStageExecutionConfig({ provider_model: "gpt-5.4-mini", billing_multiplier: 1, max_output_tokens: 16_000 } as any);
@@ -7888,6 +7892,14 @@ Deno.test("integrated estimate includes a possible continuation and bounded extr
   assertEquals(estimate.expectedStages >= 3, true);
   assertEquals(estimate.upperBoundCredits >= estimate.lowerBoundCredits, true);
   assertEquals(estimate.allowed, estimate.availableCredits >= estimate.upperBoundCredits);
+});
+
+Deno.test("legacy credit estimate includes exactly four normal provider stages", () => {
+  const request = { ...sparseRequest, planningPath: "legacy_v1", requestedFormat: "novel", existingSections: [] } as any;
+  const entitlement = { user_id: "u", plan_name: "pro", is_pro: true, monthly_credit_allowance: 100, purchased_credit_balance: 0, current_period_start: null, current_period_end: null, entitlement_source: "test", updated_at: new Date().toISOString() } as any;
+  const model = { provider_model: "gpt-6-luna", provider: "openai", billing_multiplier: 1, max_output_tokens: null, provider_input_usd_per_1m: 1, provider_cached_input_usd_per_1m: 0.5, provider_cache_write_input_usd_per_1m: 1, provider_output_usd_per_1m: 2, pricing_state: "verified", pricing_verified_at: new Date().toISOString(), cache_write_pricing_required: false, minimum_charge_credits: 0 };
+  const estimate = estimateOutlinePlanningCost(request, model as any, entitlement);
+  assertEquals(estimate.expectedStages, 4);
 });
 
 Deno.test("length-truncated outline JSON is classified as output exhaustion", () => {
@@ -8110,11 +8122,11 @@ Deno.test("final global provider call completes without an extra continuation", 
   });
   await run();
   await run();
-  assertEquals(providerCalls.length, 2, JSON.stringify({ providerCalls, planningState: db.row.planning_state, diagnostics: db.row.diagnostics }));
-  assertEquals(providerCalls, ["outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(providerCalls.length, 1, JSON.stringify({ providerCalls, planningState: db.row.planning_state, diagnostics: db.row.diagnostics }));
+  assertEquals(providerCalls, ["outline-suggestions"]);
   assertEquals(db.row.status, "completed", JSON.stringify({ providerCalls, planningState: db.row.planning_state, diagnostics: db.row.diagnostics }));
   assertEquals(db.row.diagnostics.completedStages, ["outline"]);
-  assertEquals(scheduleCount, 1);
+  assertEquals(scheduleCount, 0);
 });
 
 
@@ -8158,9 +8170,9 @@ Deno.test("privileged watchdog handler runs the real checkpointed worker exactly
   });
   assertEquals(response.status, 202);
   assertEquals(starts, 1);
-  assertEquals(actions, ["outline-suggestions", "outline-semantic-verification"]);
+  assertEquals(actions, ["outline-suggestions"]);
   assertEquals(db.row.status, "completed");
-  assertEquals(db.row.diagnostics.recoveryState, "not_needed");
+  assertEquals(db.row.diagnostics.recoveryState, "worker_resumed");
   assertEquals(db.row.credit_cost_charged, 0);
 });
 

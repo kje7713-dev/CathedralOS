@@ -1098,7 +1098,7 @@ export function integratedStageExecutionConfig(model: GenerationModel): Integrat
       : model,
     outputLimit: model.provider_model === INTEGRATED_EXTRACTION_PROVIDER_MODEL
       ? INTEGRATED_EXTRACTION_OUTPUT_BUDGET
-      : (model.max_output_tokens ?? OUTLINE_OUTPUT_TOKEN_BUDGET),
+      : outlineOutputTokenBudget(model),
   };
 }
 
@@ -1127,7 +1127,6 @@ export function estimateOutlinePlanningCost(
     outputTokens: output,
     toolCostUsd: 0,
   }, snapshotPricing(stageModel));
-  const beatCount = Math.max(1, request.arcTemplate.beats.length);
   if (request.planningPath === INTEGRATED_BLUEPRINT_PATH) {
     const creative = integratedStageExecutionConfig(model);
     const extraction = integratedStageExecutionConfig(extractionModel ?? model);
@@ -1161,14 +1160,14 @@ export function estimateOutlinePlanningCost(
       expectedStages: 2 + extractionStages,
     };
   }
-  const expansionCalls = Math.max(1, Math.ceil(beatCount / 4) * MAX_EXPANSION_ROUNDS);
   const baseStages = [
     stage(model, inputTokens, 12_000), // story-material enrichment
+    stage(model, inputTokens, 2_600), // causal architecture
     stage(model, inputTokens, 2_048), // allocation
-    stage(model, inputTokens, OUTLINE_OUTPUT_TOKEN_BUDGET), // first-pass suggestions
+    stage(model, inputTokens, outlineOutputTokenBudget(model)), // first-pass suggestions
   ];
   const lowerBoundCredits = baseStages.reduce((sum, value) => sum + value, 0);
-  const upperBoundCredits = lowerBoundCredits + expansionCalls * stage(model, inputTokens, OUTLINE_OUTPUT_TOKEN_BUDGET);
+  const upperBoundCredits = baseStages.reduce((sum, value) => sum + value, 0);
   const available = availableCredits(entitlement);
   return {
     estimatedCredits: upperBoundCredits,
@@ -1178,7 +1177,7 @@ export function estimateOutlinePlanningCost(
     projectedBalance: available - upperBoundCredits,
     allowed: available >= upperBoundCredits,
     model: model.id,
-    expectedStages: 3 + expansionCalls,
+    expectedStages: 4,
   };
 }
 
@@ -1549,6 +1548,9 @@ Develop the authored recipe before inventing replacements. Preserve canonical pr
 
 ## Useful possibilities
 Where the recipe leaves meaningful gaps, offer varied, causally usable characters, conflicts, locations, discoveries, reversals, consequences, and escalation possibilities. Develop selected characters before adding supporting characters. Do not replace an authored character, impose a cast/subplot/invention quota, or make every category part of one mechanism. Supporting characters may be invented when they add distinct narrative value and agency; keep them provisional. Any genre-appropriate mode—including quiet, procedural, absurd, destructive, intimate, or investigative development—is valid when supported by the recipe and arc.
+
+## Substantive creative development
+Treat enrichment as substantive creative development, not minimal completion of the recipe or JSON schema. Sparse authored material increases the need for invention; it does not justify a simpler or shorter story. Develop distinctive personalities, ambitions, habits, contradictions, vulnerabilities, and behaviors for selected characters where the author left them unspecified, while preserving every supplied fact. Generate an abundant, varied pool of concrete situations, encounters, conflicts, discoveries, reversals, locations, and consequences appropriate to the requested length and reader experience. Explore developments that could take the story in meaningfully different directions. For a novel, supply enough original narrative material to sustain the complete finished-prose target. Do not minimize useful possibilities or add interchangeable filler, arbitrary quotas, fixed category counts, cast quotas, or mandatory subplots. Encourage discovery, originality, experimentation, and surprising developments; actively develop absurdity, intensity, humor, darkness, or unconventional qualities when the recipe requests them. Do not let invented supporting characters displace authored characters or force every category around one conflict, institution, antagonist, or mechanism.
 
 ## Authored premise extraction
 The premiseComponents array is an exact, author-grounded decomposition of recipe.project.summary, not speculative enrichment. Use contiguous sourceQuote text from the original summary and a concise faithful requirement. Preserve independent promised events and outcomes at their intended scope; a book-level event must be available for direct dramatization unless the author explicitly makes it backstory, aftermath, or later-volume material. Do not turn descriptions, themes, or open possibilities into mandatory plot events, invent an ending, or collapse a larger promise into a generic danger. Return [] when no authored summary exists.
@@ -3511,6 +3513,10 @@ Write each section title as a concise, specific, evocative working title suitabl
 Favor specific, memorable events and evocative section titles over functional briefing, regrouping, mapping, or explanatory scenes. Titles should suggest image, tension, place, or dramatic irony rather than summarize the section's purpose.
 
 ## Generation-ready section contract
+Produce a richly developed, prose-generation-ready outline rather than a terse event checklist. Each section's summary and narrative contract fields must collectively describe the specific circumstances, participants, developments, complications, and consequences needed to support its assigned prose length. A full chapter contains substantial connected narrative development, not merely one announcement, movement, observation, or logistical action. Use concrete, distinctive details so prose generation can realize the planned story without inventing its essential substance independently. Concise descriptions are welcome when complete; do not inflate them with repetitive adjectives, exposition, or restatement. Preserve the existing schema, allocation, continuity, and recipe requirements.
+
+Use the existing fields deliberately: summary is a substantive account of the planned movement; entryState is the inherited circumstance; dramaticEvent names specific action, discovery, experience, or reversal; resultingChange states what materially changes; terminalState is the condition later sections inherit; and terminalBeat is the meaningful closing development. For larger containers, describe multiple connected movements where appropriate. Do not merely paraphrase one sentence across fields or introduce mechanical minimum summary word counts. Preserve essential plot developments, character behavior, world rules, locations, and consequences.
+
 For every section, explicitly state entryState, dramaticEvent, resultingChange, and terminalState. Also return exactly one server-validated dramaticFunction from the allowed functions for that beat; the function must agree with the event and resulting change, not merely repeat the beat label. The dramaticEvent must be a specific objective, confrontation, discovery, decision, reversal, or consequence; resultingChange must alter the protagonist, opposition, relationship, information, resources, or stakes. The terminalState is the concrete condition handed to the next section. The terminalBeat is the concrete closing dramatic action or moment of this section, consistent with those contract fields. Never use the Story Arc UUID, beat label, or END as terminalBeat; storyArcBeatID is the separate structural identity assigned by the server. Do not copy an arc-beat label into these fields. Do not provide plannedWordRange; the server derives it deterministically from container; it never overrides the Section Contract, container, or natural stopping point.
 
 Canonical dramatic event responsibility: each section must commit to one canonical dramatic realization of what happens. The outline planner owns plot decisions; the later prose generator owns execution. When needed to make the section generation-ready, choose the concrete location, participating characters, triggering action, confrontation, discovery, failure or reversal, and immediate consequence. Do not leave those decisions as interchangeable possibilities for the prose generator. Avoid unresolved planner alternatives such as “at the school or arcade,” “a road, bridge, school, or home,” “a chase or near-miss,” “an object or sound,” “someone is attacked,” “something happens,” “may/could/might reveal,” or “such as X or Y.” Do not mechanically ban words such as “or,” “may,” or “could”: they remain valid when uncertainty or choice is itself part of the canonical dramatic event, such as “Brody must decide whether to confess or keep lying.” The prohibited case is the planner leaving multiple interchangeable plot realizations undecided. As a useful standard, two prose generators following the same section contract should dramatize substantially the same plot event, even though dialogue, prose, blocking, sensory detail, pacing, and moment-to-moment execution may differ. Make entryState, resultingChange, and terminalState similarly concrete enough to constrain continuity, without turning them into prose or over-specifying incidental details. The outline should define the event and its continuity consequences, not pre-write the novel.
@@ -4069,6 +4075,12 @@ ${causalContract ? `## Validated causal spine
 The supplied causal architecture is already selected. Preserve its story, climax, consequences, and one distinct development for each ordered beat; allocate residual sections without replacing those decisions.` : `## Causal architecture
 Choose the story's central question, significant events, consequences, climax, and aftermath from the recipe and selected arc before sizing sections. Let events arise from whatever the recipe supports: character behavior, relationships, accidents, discoveries, environmental change, independent antagonists, technology, chance, or genre-specific phenomena. No mechanism or moral outcome is universal.`}
 
+## Narrative development before allocation
+Develop the chosen story substantially beyond events already explicit in the recipe. Consider meaningfully different possibilities before selecting the strongest compatible developments. Build breadth and depth through distinct experiences, complications, discoveries, unexpected turns, and lasting consequences; develop characters and world throughout the story rather than merely moving them between mandatory premise events. Establish enough substantive material to sustain the requested finished-prose length before assigning section counts. Do not substitute chapter-sized word allocations for dramatic substance, and do not let a brief announcement, introduction, movement, observation, or logistical step become a full chapter merely because capacity is available. Let the recipe determine the nature of these developments without imposing a universal conflict mechanism, emotional trajectory, or moral outcome.
+
+## Causal architecture requirements
+Use the existing architecture fields and beat-level developments to establish a distinctive central conflict or narrative engine, substantial developments beyond the authored premise, meaningful participation by selected characters, concrete complications, reversals, consequences, a sufficiently developed middle, a recipe-consistent climax, and an aftermath that demonstrates consequences. The architecture must establish the developed story before allocation determines its distribution. Do not add schema fields or another planning stage.
+
 ## Story Arc interpretation
 Read the recipe and selected Story Arc as one brief: the recipe governs premise, genre, intended experience, characters, relationships, tone, world rules, and authored promises; the arc governs ordered structural progression. Use authored beat descriptions and custom requirements as higher-authority guidance than generic arc conventions. Preserve beat order, progression, climax placement, resolution requirements, continuity, and reader experience. Structural functions do not mandate a particular mechanism: a cost need not be self-sacrifice, a breakthrough need not be an investigation, and a changed world need not be morally improved or socially reconciled. Do not move an explicitly promised book-level event offstage or replace an authored character with an invented equivalent.
 
@@ -4077,7 +4089,7 @@ Reserve distinct, materially appropriate developments for every required obligat
 ${renderRequiredRecipeCoverage(obligations)}
 
 ## Allocation contract
-Return exactly one allocation for every ordered beat using the existing schema. For each beat, describe distinct dramatic work and the changed state handed to the next beat. Preserve accepted sections and do not allocate padding. The server derives containers and word budgets deterministically; do not emit container types or containerCounts. Do not pack all story-wide obligations into the first beat. Return JSON only.`;
+Return exactly one allocation for every ordered beat using the existing schema. For each beat, describe distinct dramatic work and the substantive developments needed to support its proposed sections, including the changed state handed to the next beat. Preserve accepted sections and do not allocate padding. The server derives containers and word budgets deterministically; do not emit container types or containerCounts. Do not pack all story-wide obligations into the first beat. Return JSON only.`;
 
   const planningView = buildArchitecturePlanningView(
     { ...req, storyMaterialEnrichment: req.storyMaterialEnrichment },
@@ -5762,6 +5774,14 @@ export const OUTLINE_PROVIDER_TIMEOUT_MS = 300_000;
 // budgets. Keep this at the verified 16K provider ceiling; planning scale is
 // controlled by the bounded expansion stages rather than an invalid request.
 export const OUTLINE_OUTPUT_TOKEN_BUDGET = 16_000;
+// xAI's creative outline path has a larger configured response budget. Keep
+// this provider-specific so the GPT structured-output ceiling remains intact.
+export const GROK_OUTLINE_OUTPUT_TOKEN_BUDGET = 32_000;
+export function outlineOutputTokenBudget(model: GenerationModel): number {
+  return model.max_output_tokens ?? (model.provider === "xai"
+    ? GROK_OUTLINE_OUTPUT_TOKEN_BUDGET
+    : OUTLINE_OUTPUT_TOKEN_BUDGET);
+}
 /** Technical extraction is centrally selected and independent of the user's creative model. */
 export const INTEGRATED_EXTRACTION_PROVIDER_MODEL = "gpt-5.4-mini";
 export const INTEGRATED_EXTRACTION_REASONING_EFFORT = undefined;
@@ -6789,23 +6809,6 @@ export async function runSuggestionJob(
       completedSuggestions: Suggestion[],
       completionWarnings: string[],
     ) => {
-      const finalCoverage = obligationCoverage([...(body.existingSections ?? []), ...completedSuggestions], recipeObligations);
-      diagnostics = {
-        ...diagnostics,
-        recipeObligationCoverage: finalCoverage.covered,
-        missingRequiredRecipeObligations: finalCoverage.missingRequired.map((obligation) => obligation.id),
-      };
-      if (finalCoverage.missingRequired.length > 0) {
-        // Requirement ID annotations are writer metadata, not the story.
-        // A paid, structurally complete outline is deliverable even if its
-        // non-authoritative ID index missed a premise component. Internal QA
-        // retains the precise gap for product analysis, never a customer alert.
-        diagnostics = {
-          ...diagnostics,
-          premiseCoverageAssessment: "needs_review",
-          automaticNarrativeRepair: "disabled",
-        };
-      }
       const finalScale = evaluateNovelScale(completedSuggestions, body.existingSections ?? []);
       const belowLengthTolerance = needsNovelExpansion(completedSuggestions, body.existingSections ?? []);
       // A projected-length shortfall is internal QA, not a reason to rewrite
@@ -7369,58 +7372,15 @@ export async function runSuggestionJob(
           storyArcRewriteSkipped: true,
         };
       }
-      const semanticCoverage = obligationCoverage([...(body.existingSections ?? []), ...suggestions], recipeObligations);
-      if (semanticCoverage.missingRequired.length > 0) {
-        // A missing deterministic recipe obligation is a first-pass defect,
-        // never permission to invent a new chapter after the story was fixed.
-        // The completion gate reports the typed failure and preserves the paid
-        // first-pass suggestions for inspection; no narrative call is queued.
-        diagnostics = {
-          ...diagnostics,
-          recipeObligationCoverage: semanticCoverage.covered,
-          missingRequiredRecipeObligations: semanticCoverage.missingRequired.map((obligation) => obligation.id),
-          automaticNarrativeRepair: "disabled",
-        };
-        await updateRun({ suggestions, diagnostics });
-      }
       await postValidatedOutline(suggestions, completionWarnings);
     };
+    // Semantic verification is intentionally no longer a provider stage in the
+    // outline flow. Structural validation and deterministic completion checks
+    // remain enforced below; older checkpoints resume without another call.
     if (planningState.nextAction === "semantic-verification") {
-      let verification: SemanticVerificationResult | undefined;
-      try {
-        verification = await verifyStoryArcSemantics(
-          persistedSemanticSuggestions, body.arcTemplate, billableCall, body.recipe,
-          "outline-semantic-verification", body.storyMaterialEnrichment?.premiseComponents ?? [],
-          planningState.storyArchitecture as StoryArchitecture | undefined,
-        );
-      } catch (error) {
-        recordSemanticWarning(`Semantic verification was unavailable; continuing with the best structural outline: ${error instanceof Error ? error.message : String(error)}`);
-        planningState = { ...planningState, phase: "semantic_completion", nextAction: "semantic-completion" };
-        diagnostics = { ...diagnostics, stage: "semantic_verification_warning" };
-        await updateRun({ suggestions: persistedSemanticSuggestions, planning_state: planningState, diagnostics });
-        await continueAfterSemanticVerification(persistedSemanticSuggestions);
-        return;
-      }
-      diagnostics = { ...diagnostics, stage: "semantic_verified", semanticVerification: verification };
-      const unresolved = verification.unsatisfied.length;
-      const notice = unresolved > 0
-        ? `Independent semantic review found ${unresolved} unresolved requirement(s); no automatic narrative rewrite was made.`
-        : undefined;
-      diagnostics = {
-        ...diagnostics,
-        semanticAssessment: unresolved > 0 ? "needs_review" : "passed",
-        semanticUnresolvedCount: unresolved,
-        premiseComponentVerification: {
-          total: body.storyMaterialEnrichment?.premiseComponents?.length ?? 0,
-          unresolved: verification.unsatisfied.filter((issue) => issue.obligationID.startsWith("premise_component_")).map((issue) => issue.obligationID),
-        },
-        automaticNarrativeRepair: "disabled",
-      };
       planningState = { ...planningState, phase: "semantic_completion", nextAction: "semantic-completion" };
-      if (notice) recordSemanticWarning(notice);
+      diagnostics = { ...diagnostics, stage: "semantic_verification_skipped" };
       await updateRun({ suggestions: persistedSemanticSuggestions, planning_state: planningState, diagnostics });
-      // Verification findings are product telemetry, NOT a customer-facing
-      // warning. A paid outline should be reviewable without exposing QA.
       await continueAfterSemanticVerification(persistedSemanticSuggestions);
       return;
     }
@@ -7469,7 +7429,7 @@ export async function runSuggestionJob(
     if (planningState.nextAction === "obligation-repair") {
       // Old checkpoints still resume their already-paid first-pass outline,
       // but no longer trigger an additional creative rewrite. The existing
-      // deterministic completion gate will report any missing recipe IDs.
+      // preserve the already-paid outline without dispatching another call.
       diagnostics = {
         ...diagnostics,
         automaticNarrativeRepair: "disabled",
@@ -7794,7 +7754,7 @@ export async function runSuggestionJob(
       const rawResponse = await billableCall(
         system,
         userPrompt,
-        OUTLINE_OUTPUT_TOKEN_BUDGET,
+        outlineOutputTokenBudget(model),
         responseFormat,
         "outline-suggestions",
         async (content, finishReason) => {
@@ -7846,7 +7806,7 @@ export async function runSuggestionJob(
       }
     }
 
-    // Structural validation and required recipe-obligation coverage are completion invariants; literary heuristics remain advisory.
+    // Structural validation is a completion invariant; literary heuristics remain advisory.
     latestValidSuggestions = result.suggestions;
     const initialQuality = collectAdvisoryOutlineQuality(
       result.suggestions,
@@ -7870,19 +7830,9 @@ export async function runSuggestionJob(
         : {}),
     };
 
-    const authoredSemanticBeatCount = body.arcTemplate.beats.filter((beat) => arcRoleContract(beat, body.arcTemplate.name).semanticObligations.length > 0).length;
-    // A discarded duplicate must never suppress the independent semantic
-    // review of the final cleaned first-pass outline.
-    if (authoredSemanticBeatCount > 0 || intimacyRequirement(body) !== null || hasNamedArcExperiencePromise(body.arcTemplate)) {
-      // Semantic verification is its own durable provider stage. Persist the
-      // validated outline before yielding so a one-dispatch worker slice never
-      // replays the paid outline call or loses the verifier checkpoint.
-      planningState = { ...planningState, phase: "semantic_verification_pending", nextAction: "semantic-verification" };
-      diagnostics = { ...diagnostics, stage: "semantic_verification_pending" };
-      await updateRun({ suggestions: result.suggestions, planning_state: planningState, diagnostics });
-      throw new SuggestionWorkerYield();
-    }
-
+    // Structural validation and deterministic completion checks complete the
+    // outline flow. Semantic review remains available as a standalone helper
+    // for diagnostics, but is not dispatched as a paid pipeline stage.
     await continueAfterSemanticVerification(result.suggestions, result.warnings);
   } catch (err) {
     if (err instanceof SuggestionWorkerYield) {
