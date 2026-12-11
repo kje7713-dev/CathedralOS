@@ -12,6 +12,9 @@ struct OutlineSuggestion: Codable, Identifiable, Equatable {
     }
     let title: String
     let summary: String
+    let sectionID: String?
+    let coreSummary: String?
+    let expandedSummary: String?
     let container: String
     let pov: String
     let terminalBeat: String
@@ -26,9 +29,8 @@ struct OutlineSuggestion: Codable, Identifiable, Equatable {
     /// Optional for compatibility with older suggestion responses.
     let recipeRequirementIDs: [String]?
 
-    /// Client-side stable identity for SwiftUI lists. The edge function does not
-    /// emit an id field; titles are unique within a response so they're safe.
-    var id: String { title }
+    /// Historical suggestions lack a server key; use their title only for display identity.
+    var id: String { sectionID ?? blueprintSectionID ?? title }
 
     init(
         title: String,
@@ -43,10 +45,16 @@ struct OutlineSuggestion: Codable, Identifiable, Equatable {
         blueprintSectionID: String? = nil,
         storyArcBeatID: String,
         recipeRequirementIDs: [String]?,
-        plannedWordRange: PlannedWordRange? = nil
+        plannedWordRange: PlannedWordRange? = nil,
+        sectionID: String? = nil,
+        coreSummary: String? = nil,
+        expandedSummary: String? = nil
     ) {
         self.title = title
         self.summary = summary
+        self.sectionID = sectionID
+        self.coreSummary = coreSummary
+        self.expandedSummary = expandedSummary
         self.container = container
         self.pov = pov
         self.terminalBeat = terminalBeat

@@ -10,6 +10,8 @@ import SwiftData
 class Outline {
     var id: UUID
     var name: String
+    /// The newest server acceptance represented by the local snapshot.
+    var acceptanceRevision: UUID?
 
     /// Cloud-side `StoryArc` UUID this outline is linked to. Optional.
     var storyArcID: UUID?
@@ -21,6 +23,7 @@ class Outline {
     init(name: String = "Outline") {
         self.id = UUID()
         self.name = name
+        self.acceptanceRevision = nil
         self.storyArcID = nil
         self.sections = []
     }

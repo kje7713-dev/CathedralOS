@@ -301,9 +301,12 @@ struct ProjectImportExportPayload: Codable {
         let storyArcID: String?
         let name: String
         let sections: [OutlineSectionPayload]
+        var acceptanceRevision: UUID? = nil
     }
 
     struct OutlineSectionPayload: Codable {
+        let coreSummary: String?
+        let expandedSummary: String?
         let id: String?
         let position: Int
         let title: String
@@ -324,7 +327,7 @@ struct ProjectImportExportPayload: Codable {
         let recipeRequirementIDs: [String]
 
         enum CodingKeys: String, CodingKey {
-            case id, position, title, summary, container, pov, terminalBeat, entryState, dramaticEvent, resultingChange, terminalState, targetWords, targetWordsMin, targetWordsMax, status, parentID, storyArcBeatID, recipeRequirementIDs
+            case id, position, title, summary, coreSummary, expandedSummary, container, pov, terminalBeat, entryState, dramaticEvent, resultingChange, terminalState, targetWords, targetWordsMin, targetWordsMax, status, parentID, storyArcBeatID, recipeRequirementIDs
         }
 
         init(from decoder: Decoder) throws {
@@ -333,6 +336,8 @@ struct ProjectImportExportPayload: Codable {
             position = try c.decode(Int.self, forKey: .position)
             title = try c.decode(String.self, forKey: .title)
             summary = try c.decode(String.self, forKey: .summary)
+            coreSummary = try c.decodeIfPresent(String.self, forKey: .coreSummary)
+            expandedSummary = try c.decodeIfPresent(String.self, forKey: .expandedSummary)
             container = try c.decodeIfPresent(String.self, forKey: .container)
             pov = try c.decodeIfPresent(String.self, forKey: .pov)
             terminalBeat = try c.decodeIfPresent(String.self, forKey: .terminalBeat)
@@ -349,7 +354,9 @@ struct ProjectImportExportPayload: Codable {
             recipeRequirementIDs = try c.decodeIfPresent([String].self, forKey: .recipeRequirementIDs) ?? []
         }
 
-        init(id: String?, position: Int, title: String, summary: String, container: String?, pov: String?, terminalBeat: String?, entryState: String? = nil, dramaticEvent: String? = nil, resultingChange: String? = nil, terminalState: String? = nil, targetWords: Int? = nil, targetWordsMin: Int? = nil, targetWordsMax: Int? = nil, status: String, parentID: String?, storyArcBeatID: String?, recipeRequirementIDs: [String] = []) {
+        init(id: String?, position: Int, title: String, summary: String, container: String?, pov: String?, terminalBeat: String?, entryState: String? = nil, dramaticEvent: String? = nil, resultingChange: String? = nil, terminalState: String? = nil, targetWords: Int? = nil, targetWordsMin: Int? = nil, targetWordsMax: Int? = nil, status: String, parentID: String?, storyArcBeatID: String?, recipeRequirementIDs: [String] = [], coreSummary: String? = nil, expandedSummary: String? = nil) {
+            self.coreSummary = coreSummary
+            self.expandedSummary = expandedSummary
             self.id = id
             self.position = position
             self.title = title

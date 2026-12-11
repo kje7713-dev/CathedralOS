@@ -1945,6 +1945,7 @@ final class ProjectCloudSyncService: ProjectCloudSyncServiceProtocol {
                 outline.storyArcID = storyArcID
             }
             outline.name = payload.name
+            outline.acceptanceRevision = payload.acceptanceRevision
             outline.project = project
             if !project.outlines.contains(where: { $0.id == outline.id }) {
                 project.outlines.append(outline)
@@ -1992,6 +1993,10 @@ final class ProjectCloudSyncService: ProjectCloudSyncServiceProtocol {
             section.position = payload.position
             section.title = payload.title
             section.summary = payload.summary
+            // Old snapshots omit the allocation/expansion pair. Do not erase a
+            // newer device’s existing core contract while restoring one.
+            section.coreSummary = payload.coreSummary ?? section.coreSummary
+            section.expandedSummary = payload.expandedSummary ?? section.expandedSummary
             section.container = payload.container
             section.pov = payload.pov
             section.terminalBeat = payload.terminalBeat

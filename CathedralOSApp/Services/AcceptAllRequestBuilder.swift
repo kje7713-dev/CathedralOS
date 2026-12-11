@@ -93,6 +93,9 @@ struct AcceptAllRequestBuilder {
         suggestions.enumerated().map { offset, suggestion in
             AcceptOutlineSection(
                 id: sectionUUID(forOrdinal: offset).uuidString,
+                sourceSuggestionID: suggestion.sectionID ?? suggestion.blueprintSectionID,
+                coreSummary: suggestion.coreSummary,
+                expandedSummary: suggestion.expandedSummary,
                 position: startingPosition + offset,
                 title: suggestion.title,
                 summary: suggestion.summary,

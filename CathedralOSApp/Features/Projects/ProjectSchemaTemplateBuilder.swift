@@ -875,7 +875,9 @@ enum ProjectSchemaTemplateBuilder {
                         status: section.status,
                         parentID: section.parent?.id.uuidString,
                         storyArcBeatID: section.storyArcBeatID?.uuidString,
-                        recipeRequirementIDs: section.recipeRequirementIDs
+                        recipeRequirementIDs: section.recipeRequirementIDs,
+                        coreSummary: section.coreSummary,
+                        expandedSummary: section.expandedSummary
                     )
                 }
 
@@ -888,7 +890,8 @@ enum ProjectSchemaTemplateBuilder {
                 // project inverse relationship.
                 storyArcID: outline.storyArcID?.uuidString,
                 name: outline.name,
-                sections: sectionPayloads
+                sections: sectionPayloads,
+                acceptanceRevision: outline.acceptanceRevision
             )
         }
 

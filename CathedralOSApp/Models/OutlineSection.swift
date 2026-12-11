@@ -16,6 +16,9 @@ class OutlineSection: Identifiable {
     var position: Int
     var title: String
     var summary: String
+    /// Locked allocation text and the separately expanded prose brief.
+    var coreSummary: String?
+    var expandedSummary: String?
     /// Raw value of `Container` (`Container.scene.rawValue`, etc.). Nil =
     /// user hasn't picked a container yet.
     var container: String?
@@ -54,6 +57,8 @@ class OutlineSection: Identifiable {
         self.position = position
         self.title = title
         self.summary = summary
+        self.coreSummary = nil
+        self.expandedSummary = nil
         self.container = nil
         self.pov = nil
         self.terminalBeat = nil

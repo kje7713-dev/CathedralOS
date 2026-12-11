@@ -89,6 +89,7 @@ struct OutlineSectionEditView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
+                        if section.expandedSummary != nil { section.expandedSummary = section.summary }
                         onSave()
                         dismiss()
                     }
