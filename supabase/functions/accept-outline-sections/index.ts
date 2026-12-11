@@ -61,6 +61,8 @@ type Section = {
   position: number;
   title: string;
   summary: string;
+  coreSummary?: string | null;
+  expandedSummary?: string | null;
   container?: string | null;
   pov?: string | null;
   terminalBeat?: string | null;
@@ -596,6 +598,8 @@ async function runJob(runID: string, authHeader: string, userID: string) {
       position: s.position,
       title: s.title,
       summary: s.summary,
+      core_summary: s.coreSummary ?? null,
+      expanded_summary: s.expandedSummary ?? s.summary,
       container: s.container,
       pov: s.pov,
       terminal_beat: s.terminalBeat,

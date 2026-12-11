@@ -77,6 +77,26 @@ import {
 import type { LLMMessage, LLMProvider, LLMResponse } from "./_provider.ts";
 import { RECENT_REPETITION_LOOKBACK } from "../_shared/repetition-restraint.ts";
 
+Deno.test("generate-story receives both allocation core and expansion summaries", () => {
+  const prompt = buildPrompt({
+    sourcePayloadJSON: { project: { name: "Test" }, promptPack: { name: "Pack" } },
+    generationAction: "generate",
+    generationLengthMode: "long",
+    container: "scene",
+    pov: "thirdPersonLimited",
+    outputBudget: 1000,
+    projectName: "Test",
+    promptPackName: "Pack",
+    sectionTitle: "The changed route",
+    sectionSummary: "Expanded material: the route is watched, crossed, and sealed.",
+    sectionCoreSummary: "Core commitment: the route is sealed after the choice.",
+    sectionExpandedSummary: "Expanded material: the choice causes a watch, crossing, confrontation, and sealing.",
+  } as any);
+  const rendered = [...prompt.stableBlocks, ...prompt.volatileBlocks].join("\n");
+  assertStringIncludes(rendered, "Core narrative commitment: Core commitment: the route is sealed after the choice.");
+  assertStringIncludes(rendered, "Expanded material to dramatize: Expanded material: the choice causes a watch, crossing, confrontation, and sealing.");
+});
+
 // ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------

@@ -50,6 +50,21 @@ Deno.test("generation request: Run All future context is forwarded to generate-s
   );
 });
 
+Deno.test("generation request forwards both binding core and expanded prose material", () => {
+  const request = buildGenerateStoryRequest({
+    snapshot: { project: { name: "Test" }, promptPacks: [{ id: "pack-1", name: "Pack" }] },
+    section: {
+      id: "section-1", title: "Current", summary: "Expanded fallback",
+      core_summary: "Binding event and resulting change.",
+      expanded_summary: "All supporting events to dramatize in order.",
+      container: "scene", pov: "thirdPersonLimited", terminal_beat: null,
+    },
+    projectId: "project-1", lengthMode: "short",
+  });
+  assertEquals(request.sectionCoreSummary, "Binding event and resulting change.");
+  assertEquals(request.sectionExpandedSummary, "All supporting events to dramatize in order.");
+});
+
 Deno.test("Run All generation request forwards frozen audience controls", () => {
   const request = buildGenerateStoryRequest({
     snapshot: { project: { name: "Mutable", contentRating: "all_ages" }, promptPacks: [{ id: "pack-1", name: "Pack" }] },

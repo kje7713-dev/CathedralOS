@@ -777,6 +777,39 @@ export function buildSuggestionResponseSchema(
         ? [...sectionSchema.required, "arcObligationEvidence"]
         : sectionSchema.required,
     };
+    const ownedSections = allocation.get(beat.id)?.plannedSections;
+    if (ownedSections) {
+      // Allocation owns plot, identity, beat, container, and budget. The
+      // provider receives only the expansion surface and a stable join key.
+      const expansionProperties: Record<string, unknown> = {
+        sectionID: { type: "string", enum: ownedSections.map((section) => section.sectionID) },
+        title: SECTION_SCHEMA.properties.title,
+        expandedSummary: { type: "string", minLength: 1, maxLength: 6000 },
+        pov: SECTION_SCHEMA.properties.pov,
+        terminalBeat: SECTION_SCHEMA.properties.terminalBeat,
+        entryState: SECTION_SCHEMA.properties.entryState,
+        terminalState: SECTION_SCHEMA.properties.terminalState,
+        ...(obligations.length > 0 ? {
+          recipeRequirementIDs: {
+            type: "array", minItems: 0, maxItems: 50,
+            items: { type: "string", enum: obligations.map((obligation) => obligation.id) },
+          },
+        } : {}),
+      };
+      properties[beat.id] = {
+        type: "array",
+        minItems: ownedSections.length,
+        maxItems: ownedSections.length,
+        items: {
+          type: "object",
+          properties: expansionProperties,
+          required: Object.keys(expansionProperties),
+          additionalProperties: false,
+        },
+      };
+      required.push(beat.id);
+      continue;
+    }
     const planned = requestedFormat === "novel" ? allocation.get(beat.id)?.containerCounts : undefined;
     // For planned novels the server, not the model, owns each section's
     // container size. Omit model-chosen containers instead of disguising
@@ -854,6 +887,90 @@ export function buildSuggestionResponseSchema(
   };
 }
 
+export type SectionExpansion = {
+  sectionID?: string;
+  title?: string;
+  expandedSummary?: string;
+  summary?: string;
+  pov?: string;
+  terminalBeat?: string;
+  entryState?: string;
+  terminalState?: string;
+  recipeRequirementIDs?: string[];
+};
+
+/** Join provider expansions to the persisted allocation without allowing the
+ * expansion response to mutate allocation-owned story structure. */
+export function assembleExpandedSections(
+  parsed: unknown,
+  beats: Array<{ id: string }>,
+  allocation: Map<string, Allocation>,
+): { suggestions: Suggestion[]; warnings: string[] } {
+  const warnings: string[] = [];
+  const beatObject = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+    ? (parsed as { beats?: unknown }).beats
+    : null;
+  const suggestions: Suggestion[] = [];
+  let position = 0;
+  for (const beat of beats) {
+    const owned = allocation.get(beat.id)?.plannedSections;
+    if (!owned) continue;
+    const raw = beatObject && typeof beatObject === "object"
+      ? (beatObject as Record<string, unknown>)[beat.id]
+      : undefined;
+    const expansions = Array.isArray(raw) ? raw : [];
+    const byID = new Map<string, SectionExpansion>();
+    for (const candidate of expansions) {
+      if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
+        warnings.push(`${beat.id}: malformed expansion ignored`);
+        continue;
+      }
+      const expansion = candidate as SectionExpansion;
+      const id = typeof expansion.sectionID === "string" ? expansion.sectionID : "";
+      if (!id || !owned.some((section) => section.sectionID === id)) {
+        warnings.push(`${beat.id}: unknown expansion sectionID ignored`);
+        continue;
+      }
+      if (byID.has(id)) {
+        warnings.push(`${beat.id}: duplicate expansion ${id} ignored`);
+        continue;
+      }
+      byID.set(id, expansion);
+    }
+    for (const section of owned) {
+      const expansion = byID.get(section.sectionID);
+      if (!expansion) warnings.push(`${section.sectionID}: missing expansion preserved from allocation`);
+      const expandedSummary = typeof expansion?.expandedSummary === "string" && expansion.expandedSummary.trim()
+        ? expansion.expandedSummary.trim()
+        : section.coreSummary;
+      const title = typeof expansion?.title === "string" && expansion.title.trim()
+        ? expansion.title.trim().slice(0, 200)
+        : section.coreSummary.slice(0, 120);
+      suggestions.push({
+        sectionID: section.sectionID,
+        position: position++,
+        title,
+        summary: expandedSummary,
+        coreSummary: section.coreSummary,
+        expandedSummary,
+        container: section.container,
+        pov: typeof expansion?.pov === "string" && ALLOWED_POVS.has(expansion.pov) ? expansion.pov : "thirdPersonLimited",
+        terminalBeat: typeof expansion?.terminalBeat === "string" && expansion.terminalBeat.trim() ? expansion.terminalBeat.trim() : section.event,
+        entryState: typeof expansion?.entryState === "string" && expansion.entryState.trim() ? expansion.entryState.trim() : section.coreSummary,
+        dramaticEvent: section.event,
+        resultingChange: section.resultingChange,
+        terminalState: typeof expansion?.terminalState === "string" && expansion.terminalState.trim() ? expansion.terminalState.trim() : section.resultingChange,
+        dramaticFunction: section.dramaticFunction as DramaticFunction,
+        plannedWordRange: { minWords: section.allocatedWordBudget, maxWords: section.allocatedWordBudget, targetWords: section.allocatedWordBudget },
+        allocatedWordBudget: section.allocatedWordBudget,
+        storyArcBeatID: section.storyArcBeatID,
+        ...(Array.isArray(expansion?.recipeRequirementIDs) ? { recipeRequirementIDs: expansion.recipeRequirementIDs } : {}),
+      });
+    }
+  }
+  return { suggestions, warnings };
+}
+
 /** Convert the structured per-beat response into the app-facing flat payload.
  * The server, not the model, owns Story Arc identity and canonical ordering. */
 export function flattenSuggestionResponse(
@@ -865,6 +982,9 @@ export function flattenSuggestionResponse(
   if (!parsed || typeof parsed !== "object") throw new Error("response missing beats object");
   const beatObject = (parsed as { beats?: unknown }).beats;
   if (!beatObject || typeof beatObject !== "object") throw new Error("response missing beats object");
+  if (allocation && Array.from(allocation.values()).some((plan) => plan.plannedSections)) {
+    return assembleExpandedSections(parsed, beats, allocation);
+  }
   const suggestions: Suggestion[] = [];
   for (const beat of beats) {
     const rawSections = (beatObject as Record<string, unknown>)[beat.id];
@@ -1605,8 +1725,12 @@ type SuggestionLLMCall = (
 ) => Promise<SuggestionLLMResult>;
 
 interface Suggestion {
+  sectionID?: string;
+  position?: number;
   title: string;
   summary: string;
+  coreSummary?: string;
+  expandedSummary?: string;
   container: string;
   pov: string;
   terminalBeat: string;
@@ -1617,6 +1741,7 @@ interface Suggestion {
   terminalState?: string;
   dramaticFunction?: DramaticFunction;
   plannedWordRange?: { minWords: number; maxWords: number; targetWords?: number };
+  allocatedWordBudget?: number;
   blueprintSectionID?: string;
   storyArcBeatID: string;
   sourceBlueprintSectionIDs?: string[];
@@ -3345,6 +3470,9 @@ export function buildPrompt(
   causalContract?: CausalArchitectureContract,
 ): { system: string; user: string } {
   const isNovel = requestedStoryMaterialFormat(req) === "novel";
+  if (Array.from(allocation.values()).some((plan) => plan.plannedSections)) {
+    return buildSectionExpansionPrompt(req, allocation, obligations, storyMaterial, storyArchitecture, causalContract);
+  }
   const causalDevelopmentLines = causalContract
     ? causalContract.beatDevelopments.map(({ beatIndex, development }) => {
       const beat = req.arcTemplate.beats[beatIndex];
@@ -3593,6 +3721,48 @@ Respond with structured JSON matching the schema. This is the only provider call
   return { system, user };
 }
 
+/** Final-generation prompt for the new allocation contract. It deliberately
+ * contains expansion instructions rather than the legacy plot-construction
+ * prompt: allocation owns WHAT happens, this call supplies HOW it unfolds. */
+export function buildSectionExpansionPrompt(
+  req: OutlineFromRecipeRequest,
+  allocation: Map<string, Allocation>,
+  obligations: RecipeObligation[] = [],
+  storyMaterial?: StoryMaterialEnrichment,
+  storyArchitecture?: StoryArchitecture,
+  causalContract?: CausalArchitectureContract,
+): { system: string; user: string } {
+  const planningView = buildCompactPlanningView({ ...req, storyMaterialEnrichment: storyMaterial }, obligations, storyMaterial);
+  const allocationSections = Array.from(allocation.entries()).flatMap(([beatID, plan]) =>
+    (plan.plannedSections ?? []).map((section) => ({
+      sectionID: section.sectionID,
+      position: section.position,
+      storyArcBeatID: beatID,
+      coreSummary: section.coreSummary,
+      dramaticEvent: section.event,
+      resultingChange: section.resultingChange,
+      dramaticFunction: section.dramaticFunction,
+      container: section.container,
+      allocatedWordBudget: section.allocatedWordBudget,
+    })));
+  const system = `You are expanding an authoritative section allocation into a prose-generation-ready outline. The allocation below is the complete story structure. Do not construct, allocate, restructure, resolve, merge, split, replace, relocate, or replan story events. Return exactly one expansion for each supplied sectionID.
+
+For each section, write an evocative title and an expandedSummary. The expandedSummary must preserve the section's coreSummary, dramaticEvent, resultingChange, storyArcBeatID, container, position, and allocatedWordBudget. Develop all primary and supporting events that prose must dramatize, in chronological and causal order, with relevant character actions, motivations, interactions, discoveries, conflicts, decisions, and consequences. Add sufficient new supporting material to sustain the assigned container and word budget; do not merely paraphrase the core summary. Do not perform another section's event early or repeat it later. Earlier and later sections retain their own boundaries. The server will restore all allocation-owned fields by sectionID, so never attempt to change them.
+
+Reserved climax and resolution sections own their irreversible outcomes. Earlier sections establish prerequisites, complications, escalation, or cost; later sections inherit completed outcomes and develop distinct aftermath rather than replaying them.
+
+Retain the canonical recipe, Story Non-Negotiables, selected characters, world rules, accepted continuity, and creative direction. Supporting invention is allowed only when it develops the allocated section without displacing authored requirements. Return JSON matching the supplied expansion schema.`;
+  const user = JSON.stringify({
+    planningContext: planningView,
+    ...(storyArchitecture ? { storyArchitecture } : {}),
+    ...(causalContract ? { causalArchitecture: causalContract } : {}),
+    allocation: allocationSections,
+    allocationContract: "Allocation-owned fields are authoritative. Join expansions by sectionID and preserve order, beat, event, result, container, and budget.",
+    recipeObligations: obligations.map((obligation) => ({ id: obligation.id, instruction: obligation.statement })),
+  }, null, 2);
+  return { system, user };
+}
+
 // One existing planning call now chooses an authored-recipe-grounded causal
 // architecture BEFORE sizing the chapters. The architecture survives the
 // allocator→outliner handoff; enrichment remains optional creative material.
@@ -3673,12 +3843,17 @@ export function causalArchitectureSchemaForBeats(beats: Array<{ id: string }>) {
 const PLANNED_SECTION_SCHEMA = {
   type: "object",
   properties: {
+    sectionID: { type: "string", minLength: 1, maxLength: 80 },
+    position: { type: "integer", minimum: 0, maximum: MAX_PLANNED_SECTIONS - 1 },
+    storyArcBeatID: { type: "string", minLength: 1, maxLength: 120 },
+    coreSummary: { type: "string", minLength: 1, maxLength: 1600 },
     event: { type: "string", minLength: 1, maxLength: 900 },
     resultingChange: { type: "string", minLength: 1, maxLength: 700 },
     dramaticFunction: { type: "string", minLength: 1, maxLength: 80 },
     container: { type: "string", enum: ["scene", "developedScene", "setPiece", "sceneSequence", "chapter"] },
+    allocatedWordBudget: { type: "integer", minimum: 1, maximum: 100000 },
   },
-  required: ["event", "resultingChange", "dramaticFunction", "container"],
+  required: ["sectionID", "position", "storyArcBeatID", "coreSummary", "event", "resultingChange", "dramaticFunction", "container", "allocatedWordBudget"],
   additionalProperties: false,
 } as const;
 
@@ -3706,11 +3881,52 @@ const ALLOCATION_SCHEMA = {
 } as const;
 
 export type PlannedAllocationSection = {
+  sectionID: string;
+  position: number;
+  storyArcBeatID: string;
+  coreSummary: string;
   event: string;
   resultingChange: string;
   dramaticFunction: string;
   container: typeof NOVEL_LEAF_CONTAINERS[number] | "scene";
+  allocatedWordBudget: number;
 };
+
+/** Stable across retries because it is derived from the ordered allocation,
+ * not from provider titles or response array identity. */
+export function allocationSectionID(position: number): string {
+  return `allocation_section_${String(position + 1).padStart(3, "0")}`;
+}
+
+function allocatedWordBudgetForContainer(container: PlannedAllocationSection["container"]): number {
+  if (container in NOVEL_CONTAINER_WORD_TARGETS) {
+    return NOVEL_CONTAINER_WORD_TARGETS[container as typeof NOVEL_LEAF_CONTAINERS[number]];
+  }
+  const range = plannedWordRangeForContainer(container);
+  return Math.round((range.minWords + range.maxWords) / 2);
+}
+
+export function normalizeAllocationSectionIdentity(
+  allocation: Map<string, Allocation>,
+  beats: Array<{ id: string }>,
+): Map<string, Allocation> {
+  let position = 0;
+  return new Map(beats.map((beat) => {
+    const plan = allocation.get(beat.id);
+    if (!plan?.plannedSections) return [beat.id, plan!] as [string, Allocation];
+    const plannedSections = plan.plannedSections.map((section) => ({
+      ...section,
+      sectionID: allocationSectionID(position),
+      position: position++,
+      storyArcBeatID: beat.id,
+      coreSummary: section.coreSummary?.trim() || section.event,
+      allocatedWordBudget: allocatedWordBudgetForContainer(section.container),
+    }));
+    const containerCounts = { scene: 0, developedScene: 0, setPiece: 0, sceneSequence: 0, chapter: 0 } as NovelContainerCounts;
+    for (const section of plannedSections) containerCounts[section.container]++;
+    return [beat.id, { ...plan, plannedSections, minSections: plannedSections.length, containerCounts }] as [string, Allocation];
+  }));
+}
 
 type Allocation = {
   minSections: number;
@@ -3790,7 +4006,7 @@ export function fitAllocationToNovelBudget(
       counts[next]++;
       countTotal++;
     }
-    normalized.set(beatID, { ...plan, minSections: countTotal,
+    normalized.set(beatID, { ...plan, ...(plan.plannedSections ? { plannedSections: plan.plannedSections.map((section) => ({ ...section })) } : {}), minSections: countTotal,
       coverageMinimum: plan.coverageMinimum ?? 1, containerCounts: counts });
   }
 
@@ -3837,11 +4053,19 @@ export function fitAllocationToNovelBudget(
       const index = selected.plan.plannedSections.findIndex((section) => section.container === selected.type);
       const replacement = selected.type === "chapter" ? "sceneSequence" : selected.type === "sceneSequence" ? "setPiece" : selected.type === "setPiece" ? "developedScene" : "scene";
       if (index >= 0 && NOVEL_CONTAINER_WORD_TARGETS[replacement] < NOVEL_CONTAINER_WORD_TARGETS[selected.type]) {
-        selected.plan.plannedSections[index] = { ...selected.plan.plannedSections[index], container: replacement };
+        selected.plan.plannedSections[index] = {
+          ...selected.plan.plannedSections[index],
+          container: replacement,
+          allocatedWordBudget: allocatedWordBudgetForContainer(replacement),
+        };
         selected.plan.containerCounts![selected.type]--;
         selected.plan.containerCounts![replacement]++;
         continue;
       }
+      // A named allocation is authoritative. If it cannot be reduced to a
+      // smaller valid container, leave the event in place rather than falling
+      // through to the legacy anonymous-slot removal below.
+      break;
     }
     selected.plan.containerCounts![selected.type]--;
     selected.plan.minSections--;
@@ -4018,6 +4242,7 @@ export function parseAndValidateAllocation(
   const validBeatIDs = new Set(beats.map((beat) => beat.id));
   const seen = new Set<string>();
   const out = new Map<string, Allocation>();
+  let allocationPosition = 0;
   for (const item of allocations) {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
       throw new Error("allocation contains a malformed item");
@@ -4056,16 +4281,49 @@ export function parseAndValidateAllocation(
         }
         const section = rawSection as Record<string, unknown>;
         const event = section.event;
+        const coreSummary = section.coreSummary;
         const resultingChange = section.resultingChange;
         const dramaticFunction = section.dramaticFunction;
         const container = section.container;
+        const globalPosition = section.position;
+        const providerSectionID = section.sectionID;
+        const providerBeatID = section.storyArcBeatID;
+        const suppliedBudget = section.allocatedWordBudget;
         if (typeof event !== "string" || !event.trim() || event.length > 900 ||
+            (coreSummary !== undefined && (typeof coreSummary !== "string" || !coreSummary.trim() || coreSummary.length > 1600)) ||
             typeof resultingChange !== "string" || !resultingChange.trim() || resultingChange.length > 700 ||
             typeof dramaticFunction !== "string" || !dramaticFunction.trim() || dramaticFunction.length > 80 ||
             typeof container !== "string" || !["scene", "developedScene", "setPiece", "sceneSequence", "chapter"].includes(container)) {
           throw new Error(`allocation has invalid planned section ${sectionIndex + 1} for beat ${beatID}`);
         }
-        return { event: event.trim(), resultingChange: resultingChange.trim(), dramaticFunction: dramaticFunction.trim(), container: container as PlannedAllocationSection["container"] };
+        if (providerBeatID !== undefined && providerBeatID !== beatID) {
+          throw new Error(`allocation section ${sectionIndex + 1} assigns beat ${String(providerBeatID)} instead of ${beatID}`);
+        }
+        if (globalPosition !== undefined && (!Number.isInteger(globalPosition) || Number(globalPosition) < 0)) {
+          throw new Error(`allocation section ${sectionIndex + 1} has invalid position`);
+        }
+        if (providerSectionID !== undefined && (typeof providerSectionID !== "string" || !providerSectionID.trim())) {
+          throw new Error(`allocation section ${sectionIndex + 1} has invalid sectionID`);
+        }
+        if (suppliedBudget !== undefined && (!Number.isInteger(suppliedBudget) || Number(suppliedBudget) < 1)) {
+          throw new Error(`allocation section ${sectionIndex + 1} has invalid allocatedWordBudget`);
+        }
+        const position = allocationPosition++;
+        if (globalPosition !== undefined && Number(globalPosition) !== position) {
+          throw new Error(`allocation section ${sectionIndex + 1} has non-canonical position ${String(globalPosition)}; expected ${position}`);
+        }
+        const canonicalID = allocationSectionID(position);
+        return {
+          sectionID: canonicalID,
+          position,
+          storyArcBeatID: beatID,
+          coreSummary: typeof coreSummary === "string" ? coreSummary.trim() : event.trim(),
+          event: event.trim(),
+          resultingChange: resultingChange.trim(),
+          dramaticFunction: dramaticFunction.trim(),
+          container: container as PlannedAllocationSection["container"],
+          allocatedWordBudget: allocatedWordBudgetForContainer(container as PlannedAllocationSection["container"]),
+        };
       });
     } else {
       if (!Number.isInteger(minSections) || Number(minSections) < 0 || Number(minSections) > 20) {
@@ -4258,7 +4516,7 @@ ${renderRequiredRecipeCoverage(obligations)}
 
 ${causalMode ? `## Causal architecture response contract
 Return one coherent book-level architecture and exactly one concrete development for every supplied Story Arc beat. Return only the architecture fields and beatDevelopments with beatIndex and development; do not return allocations, counts, containers, word budgets, or allocation rationales.` : `## Allocation contract
-Return exactly one allocation for every ordered beat using the existing schema. For each beat, describe distinct dramatic work and the substantive developments needed to support its proposed sections, including the changed state handed to the next beat. Preserve accepted sections and do not allocate padding. The server derives containers and word budgets deterministically; do not emit container types or containerCounts. Do not pack all story-wide obligations into the first beat. Return JSON only.`}`;
+Return exactly one allocation for every ordered beat using the existing schema. Return an ordered section object for every planned section. Each section must perform distinct dramatic work and include the substantive developments needed to support its proposed sections. Each object must include a stable sectionID, global position, storyArcBeatID, complete coreSummary, dramatic event, resulting change, dramatic function, container type, and allocatedWordBudget. These fields establish the authoritative section-by-section story structure; do not use anonymous counts or leave events for final generation. Preserve accepted sections and do not allocate padding. The server canonicalizes IDs, order, containers, and budgets deterministically and retains legacy count checkpoints. Do not pack all story-wide obligations into the first beat. Return JSON only.`}`;
 
   const planningView = buildArchitecturePlanningView(
     { ...req, storyMaterialEnrichment: req.storyMaterialEnrichment },
@@ -4290,7 +4548,7 @@ Return exactly one allocation for every ordered beat using the existing schema. 
     } : {}),
     existingSectionsByBeat,
     existingUnlinkedSections,
-    ...(!causalMode ? { allocation: "Return one ordered sections array for every supplied Story Arc beat. Each section must contain event, resultingChange, dramaticFunction, and container. The array length is the allocation; do not return minSections or containerCounts. Preserve accepted existing work and return an empty array for a beat already covered." } : {}),
+    ...(!causalMode ? { allocation: "Return one ordered sections array for every supplied Story Arc beat. Each section must contain sectionID, position, storyArcBeatID, coreSummary, event, resultingChange, dramaticFunction, container, and allocatedWordBudget. The array length is the allocation; do not return minSections or containerCounts. Preserve accepted existing work and return an empty array for a beat already covered." } : {}),
     ...(!causalMode && isNovel ? { containerWordTargets: NOVEL_CONTAINER_WORD_TARGETS,
       firstPassWordGoal: NOVEL_FIRST_PASS_WORD_GOAL, minimumNovelWords: NOVEL_PREFERRED_MIN_WORDS, maximumNovelWords: NOVEL_MAX_WORDS } : {}),
     hint: req.hint ?? null,
@@ -4703,8 +4961,12 @@ export function validateSuggestions(
     if (groundedEvidence.error) throw new Error(`section ${String(s.title).slice(0, 120)} has invalid arcObligationEvidence: ${groundedEvidence.error}`);
 
     valid.push({
+      ...(typeof s.sectionID === "string" ? { sectionID: s.sectionID } : {}),
+      ...(Number.isInteger(s.position) ? { position: Number(s.position) } : {}),
       title: String(s.title).slice(0, 200),
       summary: String(s.summary).slice(0, 4000),
+      ...(typeof s.coreSummary === "string" ? { coreSummary: s.coreSummary.slice(0, 2000) } : {}),
+      ...(typeof s.expandedSummary === "string" ? { expandedSummary: s.expandedSummary.slice(0, 6000) } : {}),
       container: s.container,
       pov: s.pov,
       terminalBeat: normalizeTerminalBeat(s, beatIds),
@@ -4717,6 +4979,7 @@ export function validateSuggestions(
       ...(DRAMATIC_FUNCTIONS.includes(s.dramaticFunction) ? { dramaticFunction: s.dramaticFunction as DramaticFunction } : {}),
       ...(groundedEvidence.value ? { arcObligationEvidence: groundedEvidence.value } : {}),
       plannedWordRange: plannedWordRangeForContainer(s.container),
+      ...(Number.isInteger(s.allocatedWordBudget) ? { allocatedWordBudget: Number(s.allocatedWordBudget) } : {}),
       storyArcBeatID: s.storyArcBeatID,
       ...(validRequirementIDs.length > 0 ? { recipeRequirementIDs: validRequirementIDs } : {}),
     });
@@ -7888,7 +8151,10 @@ export async function runSuggestionJob(
     // plan before the next provider boundary so continuation does not rerun a
     // settled allocation call or double-subtract existing coverage.
     if (persistedAllocation) {
-      allocation = new Map<string, Allocation>(persistedAllocation);
+      allocation = normalizeAllocationSectionIdentity(
+        new Map<string, Allocation>(persistedAllocation),
+        body.arcTemplate.beats,
+      );
     } else {
       const retryOnly = planningState.nextAction === "outline-plan-retry";
       const allocationRetryAttempts = Number(planningState.allocationRetryAttempts ?? 0);
@@ -7910,6 +8176,7 @@ export async function runSuggestionJob(
           recipeObligations,
           { retryOnly, deferRetry: !retryOnly, causalContract },
         );
+        allocation = normalizeAllocationSectionIdentity(allocation, body.arcTemplate.beats);
       } catch (error) {
         if (error instanceof AllocationRetryRequired) {
           planningState = {

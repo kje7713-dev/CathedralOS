@@ -83,6 +83,19 @@ Deno.test("Accept All persists outline sections without extraction or embeddings
   assertEquals(source.includes("embedSectionWithRetry"), false);
 });
 
+Deno.test("Accept All persists both allocation and expansion summaries", async () => {
+  const source = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
+  const migration = await Deno.readTextFile(
+    new URL("../../migrations/20261211090000_preserve_section_expansion_summaries.sql", import.meta.url),
+  );
+  assertEquals(source.includes("core_summary: s.coreSummary ?? null"), true);
+  assertEquals(source.includes("expanded_summary: s.expandedSummary ?? s.summary"), true);
+  assertEquals(migration.includes("core_summary = excluded.core_summary"), true);
+  assertEquals(migration.includes("expanded_summary = excluded.expanded_summary"), true);
+  assertEquals(migration.includes("'coreSummary',os.core_summary"), true);
+  assertEquals(migration.includes("'expandedSummary',os.expanded_summary"), true);
+});
+
 Deno.test("Accept All production path uses exact snapshot field names and parent IDs for leaf totals", async () => {
   const snapshotMigration = await Deno.readTextFile(
     new URL("../../migrations/20260913170600_fix_write_project_snapshot_canonical_fields.sql", import.meta.url),

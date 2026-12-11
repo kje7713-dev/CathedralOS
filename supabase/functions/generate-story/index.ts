@@ -380,6 +380,8 @@ interface BulkEstimateSection {
   id?: string;
   title?: string;
   summary?: string;
+  core_summary?: string | null;
+  expanded_summary?: string | null;
   container?: string;
   pov?: string;
   terminalBeat?: string;
@@ -454,6 +456,8 @@ interface GenerateStoryRequest {
   // Contract block in the prompt.
   sectionTitle?: string;
   sectionSummary?: string;
+  sectionCoreSummary?: string;
+  sectionExpandedSummary?: string;
   sectionEntryState?: string;
   sectionDramaticEvent?: string;
   sectionResultingChange?: string;
@@ -1360,6 +1364,8 @@ async function fetchOutlineSectionContext(
     id: string;
     title: string;
     summary: string;
+    core_summary: string | null;
+    expanded_summary: string | null;
     container: string | null;
     pov: string | null;
     terminal_beat: string | null;
@@ -1383,6 +1389,8 @@ async function fetchOutlineSectionContext(
     id: string;
     title: string;
     summary: string;
+    core_summary: string | null;
+    expanded_summary: string | null;
     container: string | null;
     pov: string | null;
     terminal_beat: string | null;
@@ -1409,7 +1417,7 @@ async function fetchOutlineSectionContext(
     const { data: sectionRow, error: sectionErr } = await adminClient
       .from("outline_sections")
       .select(
-        "id, title, summary, container, pov, terminal_beat, position, outline_id, story_arc_beat_id, blueprint_section_id",
+        "id, title, summary, core_summary, expanded_summary, container, pov, terminal_beat, position, outline_id, story_arc_beat_id, blueprint_section_id",
       )
       .eq("id", outlineSectionId)
       .maybeSingle();
@@ -1433,6 +1441,8 @@ async function fetchOutlineSectionContext(
       id: String(sectionRow.id),
       title: String(sectionRow.title ?? ""),
       summary: String(sectionRow.summary ?? ""),
+      core_summary: sectionRow.core_summary == null ? null : String(sectionRow.core_summary),
+      expanded_summary: sectionRow.expanded_summary == null ? null : String(sectionRow.expanded_summary),
       container: (sectionRow.container ?? null) as string | null,
       pov: (sectionRow.pov ?? null) as string | null,
       terminal_beat: (sectionRow.terminal_beat ?? null) as string | null,
@@ -1683,6 +1693,8 @@ export function buildPrompt(req: {
   // Contract block — callers that lack section context simply omit it.
   sectionTitle?: string;
   sectionSummary?: string;
+  sectionCoreSummary?: string;
+  sectionExpandedSummary?: string;
   sectionEntryState?: string;
   sectionDramaticEvent?: string;
   sectionResultingChange?: string;
@@ -1924,7 +1936,8 @@ export function buildPrompt(req: {
   // has no section info (legacy clients, smoke tests, etc.).
   const sanitizedSectionTitle = sanitizeTitleForLLM(req.sectionTitle);
   const hasSectionContext = sanitizedSectionTitle !== "" ||
-    nonEmpty(req.sectionSummary);
+    nonEmpty(req.sectionSummary) || nonEmpty(req.sectionCoreSummary) ||
+    nonEmpty(req.sectionExpandedSummary);
 
   // Container-aware scene instructions. The model gets:
   //  - the container's "what it contains" so it knows the shape
@@ -2234,10 +2247,15 @@ Structural limits:
       "## Section Contract",
       "",
       `Title: ${sanitizedSectionTitle || "(no title provided)"}`,
-      `Premise: ${
-        nonEmpty(req.sectionSummary)
-          ? req.sectionSummary!
+      `Core narrative commitment: ${
+        nonEmpty(req.sectionCoreSummary)
+          ? req.sectionCoreSummary!
           : "(no summary provided)"
+      }`,
+      `Expanded material to dramatize: ${
+        nonEmpty(req.sectionExpandedSummary) || nonEmpty(req.sectionSummary)
+          ? req.sectionExpandedSummary ?? req.sectionSummary!
+          : "(no expanded summary provided)"
       }`,
       ...(nonEmpty(req.sectionEntryState)
         ? [`Entry state: ${req.sectionEntryState}`]
@@ -3137,6 +3155,8 @@ async function handler(
         promptPackName,
         sectionTitle: section.title,
         sectionSummary: section.summary,
+        sectionCoreSummary: section.core_summary ?? undefined,
+        sectionExpandedSummary: section.expanded_summary ?? section.summary,
         futureOutlineContext: section.futureOutlineContext,
       });
       const estimatedInputTokens = estimateTokensFromText(
@@ -3206,6 +3226,8 @@ async function handler(
       // isn't part of the token estimate.
       sectionTitle: body.sectionTitle,
       sectionSummary: body.sectionSummary,
+      sectionCoreSummary: body.sectionCoreSummary,
+      sectionExpandedSummary: body.sectionExpandedSummary,
       sectionEntryState: body.sectionEntryState,
       sectionDramaticEvent: body.sectionDramaticEvent,
       sectionResultingChange: body.sectionResultingChange,
@@ -3423,6 +3445,8 @@ async function handler(
     // the LLM; model continued Ted/Betty from prior accepted scenes).
     sectionTitle: body.sectionTitle,
     sectionSummary: body.sectionSummary,
+    sectionCoreSummary: body.sectionCoreSummary,
+    sectionExpandedSummary: body.sectionExpandedSummary,
     sectionEntryState: body.sectionEntryState,
     sectionDramaticEvent: body.sectionDramaticEvent,
     sectionResultingChange: body.sectionResultingChange,
