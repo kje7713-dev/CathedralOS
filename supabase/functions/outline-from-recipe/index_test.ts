@@ -7894,6 +7894,14 @@ Deno.test("integrated estimate includes a possible continuation and bounded extr
   assertEquals(estimate.allowed, estimate.availableCredits >= estimate.upperBoundCredits);
 });
 
+Deno.test("legacy credit estimate includes exactly four normal provider stages", () => {
+  const request = { ...sparseRequest, planningPath: "legacy_v1", requestedFormat: "novel", existingSections: [] } as any;
+  const entitlement = { user_id: "u", plan_name: "pro", is_pro: true, monthly_credit_allowance: 100, purchased_credit_balance: 0, current_period_start: null, current_period_end: null, entitlement_source: "test", updated_at: new Date().toISOString() } as any;
+  const model = { provider_model: "gpt-6-luna", provider: "openai", billing_multiplier: 1, max_output_tokens: null, provider_input_usd_per_1m: 1, provider_cached_input_usd_per_1m: 0.5, provider_cache_write_input_usd_per_1m: 1, provider_output_usd_per_1m: 2, pricing_state: "verified", pricing_verified_at: new Date().toISOString(), cache_write_pricing_required: false, minimum_charge_credits: 0 };
+  const estimate = estimateOutlinePlanningCost(request, model as any, entitlement);
+  assertEquals(estimate.expectedStages, 4);
+});
+
 Deno.test("length-truncated outline JSON is classified as output exhaustion", () => {
   assertThrows(
     () => parseOutlineJSON('{"suggestions":[{"title":"unfinished', "length"),
