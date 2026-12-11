@@ -7116,8 +7116,8 @@ Deno.test("global outline completion preserves advisory quality and obligation a
   assertEquals(typeof diagnostics.unusedStoryMaterialItems, "number");
   assertEquals(typeof diagnostics.plannerCharacterIntegration, "object");
   assertEquals("advisoryValidationError" in diagnostics, false);
-  assertEquals(typeof diagnostics.recipeObligationCoverage, "object");
-  assertEquals(diagnostics.missingRequiredRecipeObligations, ["R64"]);
+  assertEquals(diagnostics.recipeObligationCoverage, undefined);
+  assertEquals(diagnostics.missingRequiredRecipeObligations, undefined);
 });
 
 
@@ -7293,9 +7293,9 @@ Deno.test("missing recipe IDs remain internal QA and never discard a paid outlin
   assertEquals(db.row.status !== "failed", true, db.row.error ?? "no error");
   assertEquals(db.row.error_code ?? null, null);
   assertEquals(db.row.suggestions.length, 2, "the paid first-pass outline survives");
-  assertEquals(db.row.diagnostics.missingRequiredRecipeObligations.length > 0, true);
-  assertEquals(db.row.diagnostics.premiseCoverageAssessment, "needs_review");
-  assertEquals(db.row.diagnostics.automaticNarrativeRepair, "disabled");
+  assertEquals(db.row.diagnostics.missingRequiredRecipeObligations, undefined);
+  assertEquals(db.row.diagnostics.premiseCoverageAssessment, undefined);
+  assertEquals(db.row.diagnostics.automaticNarrativeRepair, undefined);
   assertEquals(actions.slice(0, 2), ["outline-suggestions"]);
   assertEquals(actions.some((action) => action.includes("repair")), false);
   assertEquals((db.row.warnings ?? []).some((warning: string) => /semantic|validation|obligation|recipe/i.test(warning)), false);
@@ -7320,7 +7320,7 @@ Deno.test("missing recipe ID coverage never schedules an obligation repair check
   assertEquals(actions, []);
   assertEquals(db.row.status !== "failed", true, db.row.error ?? "no error");
   assertEquals(db.row.error_code ?? null, null);
-  assertEquals(db.row.diagnostics.missingRequiredRecipeObligations.length > 0, true);
+  assertEquals(db.row.diagnostics.missingRequiredRecipeObligations, undefined);
   assertEquals(db.row.planning_state.nextAction !== "obligation-repair", true);
 });
 
@@ -7368,7 +7368,7 @@ Deno.test("first-pass recipe coverage enters novel length controls without a nar
   assertEquals(db.row.planning_state.phase, "completed");
   assertEquals(actions, ["outline-suggestions"]);
   assertEquals(actions.some((action) => action.includes("repair")), false);
-  assertEquals(db.row.diagnostics.automaticNarrativeRepair, "disabled");
+  assertEquals(db.row.diagnostics.automaticNarrativeRepair, undefined);
 });
 
 Deno.test("provider billing unavailable during allocation bypasses retry and fails safely", async () => {

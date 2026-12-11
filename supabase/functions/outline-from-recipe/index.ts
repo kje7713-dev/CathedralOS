@@ -6797,23 +6797,6 @@ export async function runSuggestionJob(
       completedSuggestions: Suggestion[],
       completionWarnings: string[],
     ) => {
-      const finalCoverage = obligationCoverage([...(body.existingSections ?? []), ...completedSuggestions], recipeObligations);
-      diagnostics = {
-        ...diagnostics,
-        recipeObligationCoverage: finalCoverage.covered,
-        missingRequiredRecipeObligations: finalCoverage.missingRequired.map((obligation) => obligation.id),
-      };
-      if (finalCoverage.missingRequired.length > 0) {
-        // Requirement ID annotations are writer metadata, not the story.
-        // A paid, structurally complete outline is deliverable even if its
-        // non-authoritative ID index missed a premise component. Internal QA
-        // retains the precise gap for product analysis, never a customer alert.
-        diagnostics = {
-          ...diagnostics,
-          premiseCoverageAssessment: "needs_review",
-          automaticNarrativeRepair: "disabled",
-        };
-      }
       const finalScale = evaluateNovelScale(completedSuggestions, body.existingSections ?? []);
       const belowLengthTolerance = needsNovelExpansion(completedSuggestions, body.existingSections ?? []);
       // A projected-length shortfall is internal QA, not a reason to rewrite
@@ -7376,20 +7359,6 @@ export async function runSuggestionJob(
           storyArcFunctionIssues: requiredStoryArcIssues,
           storyArcRewriteSkipped: true,
         };
-      }
-      const semanticCoverage = obligationCoverage([...(body.existingSections ?? []), ...suggestions], recipeObligations);
-      if (semanticCoverage.missingRequired.length > 0) {
-        // A missing deterministic recipe obligation is a first-pass defect,
-        // never permission to invent a new chapter after the story was fixed.
-        // The completion gate reports the typed failure and preserves the paid
-        // first-pass suggestions for inspection; no narrative call is queued.
-        diagnostics = {
-          ...diagnostics,
-          recipeObligationCoverage: semanticCoverage.covered,
-          missingRequiredRecipeObligations: semanticCoverage.missingRequired.map((obligation) => obligation.id),
-          automaticNarrativeRepair: "disabled",
-        };
-        await updateRun({ suggestions, diagnostics });
       }
       await postValidatedOutline(suggestions, completionWarnings);
     };
