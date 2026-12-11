@@ -1098,7 +1098,7 @@ export function integratedStageExecutionConfig(model: GenerationModel): Integrat
       : model,
     outputLimit: model.provider_model === INTEGRATED_EXTRACTION_PROVIDER_MODEL
       ? INTEGRATED_EXTRACTION_OUTPUT_BUDGET
-      : (model.max_output_tokens ?? OUTLINE_OUTPUT_TOKEN_BUDGET),
+      : outlineOutputTokenBudget(model),
   };
 }
 
@@ -1165,10 +1165,10 @@ export function estimateOutlinePlanningCost(
   const baseStages = [
     stage(model, inputTokens, 12_000), // story-material enrichment
     stage(model, inputTokens, 2_048), // allocation
-    stage(model, inputTokens, OUTLINE_OUTPUT_TOKEN_BUDGET), // first-pass suggestions
+    stage(model, inputTokens, outlineOutputTokenBudget(model)), // first-pass suggestions
   ];
   const lowerBoundCredits = baseStages.reduce((sum, value) => sum + value, 0);
-  const upperBoundCredits = lowerBoundCredits + expansionCalls * stage(model, inputTokens, OUTLINE_OUTPUT_TOKEN_BUDGET);
+  const upperBoundCredits = lowerBoundCredits + expansionCalls * stage(model, inputTokens, outlineOutputTokenBudget(model));
   const available = availableCredits(entitlement);
   return {
     estimatedCredits: upperBoundCredits,
@@ -5762,6 +5762,14 @@ export const OUTLINE_PROVIDER_TIMEOUT_MS = 300_000;
 // budgets. Keep this at the verified 16K provider ceiling; planning scale is
 // controlled by the bounded expansion stages rather than an invalid request.
 export const OUTLINE_OUTPUT_TOKEN_BUDGET = 16_000;
+// xAI's creative outline path has a larger validated response budget. Keep
+// this provider-specific so the GPT structured-output ceiling remains intact.
+export const GROK_OUTLINE_OUTPUT_TOKEN_BUDGET = 32_000;
+export function outlineOutputTokenBudget(model: GenerationModel): number {
+  return model.max_output_tokens ?? (model.provider === "xai"
+    ? GROK_OUTLINE_OUTPUT_TOKEN_BUDGET
+    : OUTLINE_OUTPUT_TOKEN_BUDGET);
+}
 /** Technical extraction is centrally selected and independent of the user's creative model. */
 export const INTEGRATED_EXTRACTION_PROVIDER_MODEL = "gpt-5.4-mini";
 export const INTEGRATED_EXTRACTION_REASONING_EFFORT = undefined;
@@ -7385,42 +7393,13 @@ export async function runSuggestionJob(
       }
       await postValidatedOutline(suggestions, completionWarnings);
     };
+    // Semantic verification is intentionally no longer a provider stage in the
+    // outline flow. Structural validation and deterministic obligation coverage
+    // remain enforced below; older checkpoints resume without another call.
     if (planningState.nextAction === "semantic-verification") {
-      let verification: SemanticVerificationResult | undefined;
-      try {
-        verification = await verifyStoryArcSemantics(
-          persistedSemanticSuggestions, body.arcTemplate, billableCall, body.recipe,
-          "outline-semantic-verification", body.storyMaterialEnrichment?.premiseComponents ?? [],
-          planningState.storyArchitecture as StoryArchitecture | undefined,
-        );
-      } catch (error) {
-        recordSemanticWarning(`Semantic verification was unavailable; continuing with the best structural outline: ${error instanceof Error ? error.message : String(error)}`);
-        planningState = { ...planningState, phase: "semantic_completion", nextAction: "semantic-completion" };
-        diagnostics = { ...diagnostics, stage: "semantic_verification_warning" };
-        await updateRun({ suggestions: persistedSemanticSuggestions, planning_state: planningState, diagnostics });
-        await continueAfterSemanticVerification(persistedSemanticSuggestions);
-        return;
-      }
-      diagnostics = { ...diagnostics, stage: "semantic_verified", semanticVerification: verification };
-      const unresolved = verification.unsatisfied.length;
-      const notice = unresolved > 0
-        ? `Independent semantic review found ${unresolved} unresolved requirement(s); no automatic narrative rewrite was made.`
-        : undefined;
-      diagnostics = {
-        ...diagnostics,
-        semanticAssessment: unresolved > 0 ? "needs_review" : "passed",
-        semanticUnresolvedCount: unresolved,
-        premiseComponentVerification: {
-          total: body.storyMaterialEnrichment?.premiseComponents?.length ?? 0,
-          unresolved: verification.unsatisfied.filter((issue) => issue.obligationID.startsWith("premise_component_")).map((issue) => issue.obligationID),
-        },
-        automaticNarrativeRepair: "disabled",
-      };
       planningState = { ...planningState, phase: "semantic_completion", nextAction: "semantic-completion" };
-      if (notice) recordSemanticWarning(notice);
+      diagnostics = { ...diagnostics, stage: "semantic_verification_skipped" };
       await updateRun({ suggestions: persistedSemanticSuggestions, planning_state: planningState, diagnostics });
-      // Verification findings are product telemetry, NOT a customer-facing
-      // warning. A paid outline should be reviewable without exposing QA.
       await continueAfterSemanticVerification(persistedSemanticSuggestions);
       return;
     }
@@ -7794,7 +7773,7 @@ export async function runSuggestionJob(
       const rawResponse = await billableCall(
         system,
         userPrompt,
-        OUTLINE_OUTPUT_TOKEN_BUDGET,
+        outlineOutputTokenBudget(model),
         responseFormat,
         "outline-suggestions",
         async (content, finishReason) => {
@@ -7870,19 +7849,9 @@ export async function runSuggestionJob(
         : {}),
     };
 
-    const authoredSemanticBeatCount = body.arcTemplate.beats.filter((beat) => arcRoleContract(beat, body.arcTemplate.name).semanticObligations.length > 0).length;
-    // A discarded duplicate must never suppress the independent semantic
-    // review of the final cleaned first-pass outline.
-    if (authoredSemanticBeatCount > 0 || intimacyRequirement(body) !== null || hasNamedArcExperiencePromise(body.arcTemplate)) {
-      // Semantic verification is its own durable provider stage. Persist the
-      // validated outline before yielding so a one-dispatch worker slice never
-      // replays the paid outline call or loses the verifier checkpoint.
-      planningState = { ...planningState, phase: "semantic_verification_pending", nextAction: "semantic-verification" };
-      diagnostics = { ...diagnostics, stage: "semantic_verification_pending" };
-      await updateRun({ suggestions: result.suggestions, planning_state: planningState, diagnostics });
-      throw new SuggestionWorkerYield();
-    }
-
+    // Structural validation and deterministic obligation coverage complete the
+    // outline flow. Semantic review remains available as a standalone helper
+    // for diagnostics, but is not dispatched as a paid pipeline stage.
     await continueAfterSemanticVerification(result.suggestions, result.warnings);
   } catch (err) {
     if (err instanceof SuggestionWorkerYield) {
