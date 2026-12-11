@@ -3362,6 +3362,8 @@ export function buildPrompt(
   const allocationLines = Array.from(allocation.entries())
     .map(([beatId, info]) => {
       const beat = req.arcTemplate.beats.find((b) => b.id === beatId);
+      const plannedEvents = info.plannedSections?.map((section, index) =>
+        `${index + 1}. [${section.container}; ${section.dramaticFunction}] EVENT: ${section.event} CHANGE: ${section.resultingChange}`).join("\n") ?? "";
       const sectionLabel = isNovel
         ? `complete first-pass allocation: ${info.minSections} section${info.minSections === 1 ? "" : "s"}`
         : `minimum ${info.minSections} section${info.minSections === 1 ? "" : "s"}`;
@@ -3372,12 +3374,12 @@ export function buildPrompt(
       const narrativeCommitment = storyArchitecture && info.rationale
         ? `; planned dramatic movement: ${compactArcNarrativeText(info.rationale)}`
         : "";
-      return `- ${beat?.label ?? beatId}: ${sectionLabel}${typePlan}${narrativeCommitment}`;
+      return `- ${beat?.label ?? beatId}: ${sectionLabel}${typePlan}${narrativeCommitment}${plannedEvents ? `\n  Ordered owned events:\n${plannedEvents.split("\n").map((line) => `  ${line}`).join("\n")}` : ""}`;
     })
     .join("\n");
   const allocationDirective = isNovel
-    ? `## Complete first-pass allocation\n\nThe allocation above constrains section counts, ordered container types, and Story Arc beat placement, and carries recipe-and-arc-grounded narrative commitments selected BEFORE sizing. Each beat's rationale must realize that beat's authored dramatic requirement through concrete character-driven action and consequence, not simply furnish a plot event under the right label. Follow those commitments unless they conflict with the canonical recipe or already accepted story; planner-generated enrichment alone is not canon. The allocation is the intended complete first-pass distribution for this novel, not a minimum-only Story Arc coverage floor. Do not manufacture extra sections solely to hit a numeric target: each allocated section must correspond to a different planned dramatic contribution with its own cause, effect, and inherited state. If a beat's rationale describes fewer events than its slots, develop distinct story BEFORE generating the outline, not an encore of a completed event. Plan substantial, distinct dramatic development for every allocated section before selecting its container. Return one ordered JSON array per beat with exactly the allocated number of sections, except when a beat has outstanding required dramatic functions. For those beats return an object with "sections" (the ordinary sections in order) and "required" (one named section per required dramatic function, such as "climax" or "resolution"). Those required sections occupy the final ordered slots, in the order the functions are listed below. ONLY the reserved section may perform its one-time required dramatic event. This reserves the EVENT AND OUTCOME, not merely the dramaticFunction label: an ordinary section must not confess, reveal, defeat, choose, or resolve the exact decisive event that the reserved section is assigned to perform. Even an earlier setPiece or transformation in that SAME beat may only create distinct prerequisites, crises, reversals, costs, or consequences. If two slots would do the same dramatic work, redesign the NON-OWNING slot to create genuinely new story, regardless of which slot comes first. No duplicate events or outcomes anywhere in the returned outline, including paraphrases with different titles or labels. Write each section for its exact ordered container slot above. Omit "container" from every planned novel section: the server assigns it from the slot. Give each section enough distinct dramatic development to justify its planned scale; never pass off a brief event as a chapter. The allocator already assigned an explicit WORD budget to every section. Each budget is the intended size of the eventual written section, not the length of this outline JSON. Give each unit genuinely appropriate dramatic development; do not merely relabel a small event as a long chapter. Routine book-length development belongs in the first pass, not later expansion. Existing accepted sections already contribute to the complete projection; the allocation is residual new work, and a beat with sufficient existing coverage remains at zero.`
-    : `## Use the minimum-only allocation\n\nFor each beat, generate at least the stated minimum number of distinct sections while respecting the format's length policy. The minimum is a coverage floor, not permission to exceed the format's constraints. A beat with minimum 0 is already covered for this pass and must produce no new suggestion. Never pad with paraphrases.`;
+    ? `## Complete first-pass allocation\n\nThe allocation above is an ordered, section-level narrative plan. It establishes WHAT happens before final outline generation: every returned section event must be distinct, chronological, causally ordered, and owned by exactly one section across the entire outline. Each event must have a resultingChange, dramaticFunction, and appropriate container. The designated climax and resolution sections own their irreversible outcomes; earlier sections establish prerequisites, complications, escalation, or cost without performing those outcomes, and later sections inherit them without replay. The server preserves these named events while enforcing deterministic word and container budgets. Do not return anonymous counts in place of events.\n\nThe final generator must elaborate each allocated event into the existing section contract; it must not redistribute, duplicate, replace, or replan the allocation.`
+    : `## Section-level allocation\n\nReturn an ordered planned event for every new section. Each event must be distinct, chronological, causally connected, and assigned to one Story Arc beat. The final generator elaborates these events; it must not independently replan them. A beat with minimum 0 is already covered and must produce no new event. Never pad with paraphrases.`;
   const contractLines = req.arcTemplate.beats.map((beat) => {
     const contract = arcRoleContract(beat, req.arcTemplate.name);
     const obligations = contract.semanticObligations.length > 0
@@ -3405,6 +3407,9 @@ Honor the planner's arc-shaped centralQuestion, characterCausality, decisiveClim
 ## Binding beat-by-beat causal developments
 ${causalDevelopmentLines || "Legacy checkpoint: no beat-level causal developments were persisted; use the authored beat progression and selected architecture."}
 When beat-level causal developments are present, they are binding sequence commitments, not suggestions. Preserve their order and distinct ownership when writing sections. The development assigned to a beat must be completed by that beat's sections; do not move its outcome into an earlier or later beat, split one irreversible outcome into contradictory versions, or write an aftermath before the event that causes it. If a beat has multiple allocated sections, use earlier sections for distinct prerequisites, pressures, reversals, or costs and reserve the development's decisive outcome for the final section that owns it.
+
+## Section-level allocation is binding
+The ordered section allocation supplied below determines WHAT happens. Elaborate each allocated event into the existing summary, entryState, dramaticEvent, resultingChange, terminalState, and terminalBeat contract. Do not independently redistribute, duplicate, replace, merge, split, or replan allocated events. Preserve each event's owner, chronological order, resulting change, dramatic function, and container scale; later sections inherit completed events and consequences.
 
 ## Realize the recipe through the existing architecture
 Turn the saved architecture into specific, lived events with clear causes, consequences, and continuity. Preserve the recipe's authored premise, characters, relationships, world rules, tone, intensity, and intended reader experience. Events may arise from character behavior, relationships, accidents, discoveries, environmental change, independent antagonists, technology, chance, or genre-specific phenomena; no one causal mode is universal. Planner-generated material remains provisional and may not displace authored content. Do not add moral, interpersonal, redemptive, sacrificial, collaborative, or relationship outcomes unless the recipe, accepted continuity, or compatible arc requires them. Preserve explicit authored events at their intended scope and dramatize book-level promises rather than relegating them to summary. Improve the execution in this same first pass without additional stages, sections, repair loops, or schema changes.
@@ -3565,18 +3570,17 @@ Respond with structured JSON matching the schema. This is the only provider call
     }));
   const user = JSON.stringify({
     planningContext: planningView,
-    // A selected recipe-grounded architecture and each beat's planned dramatic
-    // movement now cross into generation. Pure allocation quantities still
-    // constrain chapter slots, and older checkpoints can omit architecture.
+    // A selected recipe-grounded architecture and each beat's ordered section
+    // events now cross into generation. Older count-based checkpoints remain
+    // readable and continue to constrain section slots.
     allocation: Array.from(allocation.entries(), ([beatId, info]) => [beatId, {
       minSections: info.minSections,
+      ...(info.plannedSections ? { sections: info.plannedSections } : {}),
       ...(info.coverageMinimum !== undefined ? { coverageMinimum: info.coverageMinimum } : {}),
       ...(info.allocationMinimum !== undefined ? { allocationMinimum: info.allocationMinimum } : {}),
       ...(info.containerCounts ? { containerCounts: info.containerCounts } : {}),
     }]),
-    allocationContract: isNovel
-      ? "Complete first-pass novel distribution; each allocation is substantial new work and shorter containers count at their actual midpoint."
-      : "Minimum section coverage for this non-novel format; preserve existing format semantics.",
+    allocationContract: "The ordered section events determine what happens. Elaborate each one exactly once in order; do not redistribute, duplicate, replace, merge, split, or replan them. Preserve each event's owner, resulting change, dramatic function, and container. Count-based fields are legacy compatibility only.",
     hint: req.hint ?? null,
   }, null, 2);
 
@@ -3657,7 +3661,21 @@ export function causalArchitectureSchemaForBeats(beats: Array<{ id: string }>) {
   };
 }
 
-// Allocation is deliberately separate from the causal architecture call.
+// Allocation is deliberately separate from the causal architecture call. New
+// responses name the event owned by every section; the count/container fields
+// below remain parser-only compatibility for already-persisted checkpoints.
+const PLANNED_SECTION_SCHEMA = {
+  type: "object",
+  properties: {
+    event: { type: "string", minLength: 1, maxLength: 900 },
+    resultingChange: { type: "string", minLength: 1, maxLength: 700 },
+    dramaticFunction: { type: "string", minLength: 1, maxLength: 80 },
+    container: { type: "string", enum: ["scene", "developedScene", "setPiece", "sceneSequence", "chapter"] },
+  },
+  required: ["event", "resultingChange", "dramaticFunction", "container"],
+  additionalProperties: false,
+} as const;
+
 const ALLOCATION_SCHEMA = {
   type: "object",
   properties: {
@@ -3669,10 +3687,10 @@ const ALLOCATION_SCHEMA = {
         type: "object",
         properties: {
           beatIndex: { type: "integer", minimum: 0 },
-          minSections: { type: "integer", minimum: 0, maximum: 20 },
+          sections: { type: "array", maxItems: 20, items: PLANNED_SECTION_SCHEMA },
           rationale: { type: "string", minLength: 1, maxLength: 1200 },
         },
-        required: ["beatIndex", "minSections", "rationale"],
+        required: ["beatIndex", "sections", "rationale"],
         additionalProperties: false,
       },
     },
@@ -3681,8 +3699,17 @@ const ALLOCATION_SCHEMA = {
   additionalProperties: false,
 } as const;
 
+export type PlannedAllocationSection = {
+  event: string;
+  resultingChange: string;
+  dramaticFunction: string;
+  container: typeof NOVEL_LEAF_CONTAINERS[number] | "scene";
+};
+
 type Allocation = {
   minSections: number;
+  /** Ordered provider-authored events for new allocation responses. */
+  plannedSections?: PlannedAllocationSection[];
   /** At least one new section is required for every previously uncovered beat. */
   coverageMinimum?: number;
   /** The planner's requested minimum, retained when budgeting scales extras. */
@@ -3739,13 +3766,19 @@ export function fitAllocationToNovelBudget(
   const normalized = new Map<string, Allocation>();
   const missingMixBeatIDs: string[] = [];
   for (const [beatID, plan] of allocation.entries()) {
-    if (!plan.containerCounts && plan.minSections > 0) missingMixBeatIDs.push(beatID);
     const counts: NovelContainerCounts = { scene: 0, developedScene: 0, setPiece: 0, sceneSequence: 0, chapter: 0 };
-    for (const container of NOVEL_LEAF_CONTAINERS) {
-      counts[container] = Math.max(0, Math.floor(plan.containerCounts?.[container] ?? 0));
+    if (plan.plannedSections) {
+      for (const section of plan.plannedSections) {
+        if (Object.hasOwn(counts, section.container)) counts[section.container as keyof NovelContainerCounts]++;
+      }
+    } else {
+      if (!plan.containerCounts && plan.minSections > 0) missingMixBeatIDs.push(beatID);
+      for (const container of NOVEL_LEAF_CONTAINERS) {
+        counts[container] = Math.max(0, Math.floor(plan.containerCounts?.[container] ?? 0));
+      }
     }
     let countTotal = NOVEL_LEAF_CONTAINERS.reduce((sum, type) => sum + counts[type], 0);
-    const requestedMinimum = Math.max(0, Math.floor(plan.minSections));
+    const requestedMinimum = plan.plannedSections ? plan.plannedSections.length : Math.max(0, Math.floor(plan.minSections));
     while (countTotal < requestedMinimum) {
       const next = countTotal % 2 === 0 ? "scene" : "developedScene";
       counts[next]++;
@@ -3791,6 +3824,19 @@ export function fitAllocationToNovelBudget(
         .map((type) => ({ beatID, plan, type, words: NOVEL_CONTAINER_WORD_TARGETS[type] })));
     if (!candidates.length || sectionCount() <= positiveBeats) break;
     const selected = candidates.sort((left, right) => right.words - left.words)[0];
+    if (selected.plan.plannedSections) {
+      // Preserve named event ownership while fitting the deterministic word
+      // ceiling: shrink the largest container to the next smaller valid
+      // container instead of dropping an authored event.
+      const index = selected.plan.plannedSections.findIndex((section) => section.container === selected.type);
+      const replacement = selected.type === "chapter" ? "sceneSequence" : selected.type === "sceneSequence" ? "setPiece" : selected.type === "setPiece" ? "developedScene" : "scene";
+      if (index >= 0 && NOVEL_CONTAINER_WORD_TARGETS[replacement] < NOVEL_CONTAINER_WORD_TARGETS[selected.type]) {
+        selected.plan.plannedSections[index] = { ...selected.plan.plannedSections[index], container: replacement };
+        selected.plan.containerCounts![selected.type]--;
+        selected.plan.containerCounts![replacement]++;
+        continue;
+      }
+    }
     selected.plan.containerCounts![selected.type]--;
     selected.plan.minSections--;
   }
@@ -3972,7 +4018,7 @@ export function parseAndValidateAllocation(
     }
     const candidate = item as Record<string, unknown>;
     const unexpectedKeys = Object.keys(candidate).filter((key) =>
-      !["beatIndex", "minSections", "containerCounts", "rationale"].includes(key)
+      !["beatIndex", "sections", "minSections", "containerCounts", "rationale"].includes(key)
     );
     if (unexpectedKeys.length > 0) {
       throw new Error(
@@ -3980,6 +4026,7 @@ export function parseAndValidateAllocation(
       );
     }
     const beatIndex = candidate.beatIndex;
+    const rawSections = candidate.sections;
     const minSections = candidate.minSections;
     const rationale = candidate.rationale;
     if (!Number.isInteger(beatIndex) || Number(beatIndex) < 0 || Number(beatIndex) >= beats.length) {
@@ -3991,16 +4038,46 @@ export function parseAndValidateAllocation(
     if (seen.has(beatID)) {
       throw new Error(`allocation contains duplicate beatIndex: ${String(beatIndex)}`);
     }
-    if (!Number.isInteger(minSections) || Number(minSections) < 0 || Number(minSections) > 20) {
-      throw new Error(`allocation has invalid minSections for beat ${beatID}`);
-    }
     if (typeof rationale !== "string" || rationale.trim() === "") {
       throw new Error(`allocation has missing rationale for beat ${beatID}`);
     }
-    // Legacy tests/checkpoints may omit this additive field; strict live
-    // planner responses include all five numeric keys.
+    let plannedSections: PlannedAllocationSection[] | undefined;
+    if (Array.isArray(rawSections)) {
+      if (rawSections.length > 20) throw new Error(`allocation has too many planned sections for beat ${beatID}`);
+      plannedSections = rawSections.map((rawSection, sectionIndex) => {
+        if (!rawSection || typeof rawSection !== "object" || Array.isArray(rawSection)) {
+          throw new Error(`allocation has malformed planned section ${sectionIndex + 1} for beat ${beatID}`);
+        }
+        const section = rawSection as Record<string, unknown>;
+        const event = section.event;
+        const resultingChange = section.resultingChange;
+        const dramaticFunction = section.dramaticFunction;
+        const container = section.container;
+        if (typeof event !== "string" || !event.trim() || event.length > 900 ||
+            typeof resultingChange !== "string" || !resultingChange.trim() || resultingChange.length > 700 ||
+            typeof dramaticFunction !== "string" || !dramaticFunction.trim() || dramaticFunction.length > 80 ||
+            typeof container !== "string" || !["scene", "developedScene", "setPiece", "sceneSequence", "chapter"].includes(container)) {
+          throw new Error(`allocation has invalid planned section ${sectionIndex + 1} for beat ${beatID}`);
+        }
+        return { event: event.trim(), resultingChange: resultingChange.trim(), dramaticFunction: dramaticFunction.trim(), container: container as PlannedAllocationSection["container"] };
+      });
+    } else {
+      if (!Number.isInteger(minSections) || Number(minSections) < 0 || Number(minSections) > 20) {
+        throw new Error(`allocation has invalid minSections for beat ${beatID}`);
+      }
+    }
+    const derivedMinSections = plannedSections ? plannedSections.length : Number(minSections);
+    // Legacy checkpoints may omit planned sections; strict live planner
+    // responses use the ordered sections array above.
     const rawCounts = candidate.containerCounts;
     let containerCounts: NovelContainerCounts | undefined;
+    if (plannedSections) {
+      const counts = { scene: 0, developedScene: 0, setPiece: 0, sceneSequence: 0, chapter: 0 } as NovelContainerCounts;
+      for (const section of plannedSections) {
+        if (Object.hasOwn(counts, section.container)) counts[section.container as keyof NovelContainerCounts]++;
+      }
+      containerCounts = counts;
+    }
     if (rawCounts && typeof rawCounts === "object" && !Array.isArray(rawCounts) &&
       Object.keys(rawCounts).length === NOVEL_LEAF_CONTAINERS.length &&
       NOVEL_LEAF_CONTAINERS.every((container) =>
@@ -4010,8 +4087,8 @@ export function parseAndValidateAllocation(
         Number((rawCounts as Record<string, unknown>)[container]) <= 20)) {
       const counts = Object.fromEntries(NOVEL_LEAF_CONTAINERS.map((container) =>
         [container, Number((rawCounts as Record<string, number>)[container])])) as NovelContainerCounts;
-      if (NOVEL_LEAF_CONTAINERS.reduce((sum, container) => sum + counts[container], 0) === Number(minSections)) {
-        containerCounts = counts;
+      if (NOVEL_LEAF_CONTAINERS.reduce((sum, container) => sum + counts[container], 0) === derivedMinSections) {
+        if (!plannedSections) containerCounts = counts;
       }
     }
     // A mistaken sum or incomplete mix is not a reason to fail a usable
@@ -4019,10 +4096,11 @@ export function parseAndValidateAllocation(
     // conservatively falls back to the previous chapter-equivalent plan.
     seen.add(beatID);
     out.set(beatID, {
-      minSections: Number(minSections),
-      coverageMinimum: Number(minSections) > 0 ? 1 : 0,
-      allocationMinimum: Number(minSections),
+      minSections: derivedMinSections,
+      coverageMinimum: derivedMinSections > 0 ? 1 : 0,
+      allocationMinimum: derivedMinSections,
       ...(containerCounts ? { containerCounts } : {}),
+      ...(plannedSections ? { plannedSections } : {}),
       rationale,
     });
   }
@@ -4200,9 +4278,7 @@ Return exactly one allocation for every ordered beat using the existing schema. 
     } : {}),
     existingSectionsByBeat,
     existingUnlinkedSections,
-    ...(!causalMode ? { allocation: isNovel
-      ? "Return only the distinct development count per beat and its rationale. The server derives container types and word capacity deterministically from the validated causal developments; do not calculate or emit containerCounts. Accepted existing work counts once."
-      : "For non-novels, return format-appropriate residual minSections per beat without novel containerCounts." } : {}),
+    ...(!causalMode ? { allocation: "Return one ordered sections array for every supplied Story Arc beat. Each section must contain event, resultingChange, dramaticFunction, and container. The array length is the allocation; do not return minSections or containerCounts. Preserve accepted existing work and return an empty array for a beat already covered." } : {}),
     ...(!causalMode && isNovel ? { containerWordTargets: NOVEL_CONTAINER_WORD_TARGETS,
       firstPassWordGoal: NOVEL_FIRST_PASS_WORD_GOAL, minimumNovelWords: NOVEL_PREFERRED_MIN_WORDS, maximumNovelWords: NOVEL_MAX_WORDS } : {}),
     hint: req.hint ?? null,
@@ -4210,17 +4286,8 @@ Return exactly one allocation for every ordered beat using the existing schema. 
   return { system, user };
 }
 
-/** Non-novel allocations retain their existing three-field strict contract. */
-function allocationSchemaForFormat(req: OutlineFromRecipeRequest) {
-  const allocations = requestedStoryMaterialFormat(req) === "novel"
-    ? ALLOCATION_SCHEMA.properties.allocations
-    : (() => ({
-      ...ALLOCATION_SCHEMA.properties.allocations,
-      items: {
-        ...ALLOCATION_SCHEMA.properties.allocations.items,
-        required: ["beatIndex", "minSections", "rationale"],
-      },
-    }))();
+export function allocationSchemaForFormat(req: OutlineFromRecipeRequest) {
+  const allocations = ALLOCATION_SCHEMA.properties.allocations;
   return {
     ...ALLOCATION_SCHEMA,
     properties: { ...ALLOCATION_SCHEMA.properties, allocations: {
@@ -4228,6 +4295,14 @@ function allocationSchemaForFormat(req: OutlineFromRecipeRequest) {
       // The provider must return one allocation object for every supplied beat;
       // parseAndValidateAllocation remains the defense-in-depth check.
       minItems: req.arcTemplate.beats.length,
+      maxItems: req.arcTemplate.beats.length,
+      items: {
+        ...allocations.items,
+        properties: {
+          ...allocations.items.properties,
+          beatIndex: { type: "integer", minimum: 0, maximum: Math.max(0, req.arcTemplate.beats.length - 1) },
+        },
+      },
     } },
   };
 }

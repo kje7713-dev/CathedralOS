@@ -145,6 +145,7 @@ import {
   projectedExpectedTokens,
   projectedTokenRange,
   parseAndValidateAllocation,
+  allocationSchemaForFormat,
   parseAndValidateCausalArchitecture,
   causalArchitectureSchemaForBeats,
   completeCausalArchitectureFromAllocation,
@@ -1066,6 +1067,40 @@ Deno.test("allocation rejects malformed architecture instead of passing it to pr
   assertStringIncludes(buildPrompt(sparseRequest as any, parsed).system, "Legacy checkpoint");
 });
 
+Deno.test("section allocation derives counts and containers from ordered narrative events", () => {
+  const beats = sparseRequest.arcTemplate.beats;
+  const sections = [
+    { event: "Mara steals the ledger.", resultingChange: "The family loses its leverage.", dramaticFunction: "complication", container: "scene" },
+    { event: "The brother burns the safe route.", resultingChange: "The siblings must cross hostile ground.", dramaticFunction: "escalation", container: "developedScene" },
+  ];
+  const parsed = parseAndValidateAllocation(JSON.stringify({ allocations: [
+    { beatIndex: 0, sections, rationale: "Two distinct causal movements." },
+    { beatIndex: 1, sections: [{ event: "The cost becomes permanent.", resultingChange: "The old alliance ends.", dramaticFunction: "resolution", container: "chapter" }], rationale: "The consequence owns the ending." },
+  ] }), beats);
+  const first = parsed.get("beat-1")!;
+  assertEquals(first.minSections, 2);
+  assertEquals(first.plannedSections?.map((section) => section.event), sections.map((section) => section.event));
+  assertEquals(first.containerCounts, { scene: 1, developedScene: 1, setPiece: 0, sceneSequence: 0, chapter: 0 });
+  const schema: any = allocationSchemaForFormat(sparseRequest as any);
+  assertEquals(schema.properties.allocations.items.required, ["beatIndex", "sections", "rationale"]);
+  assertEquals(schema.properties.allocations.items.properties.sections.items.required, ["event", "resultingChange", "dramaticFunction", "container"]);
+});
+
+Deno.test("final outline receives section events in order and preserves their ownership through budgeting", () => {
+  const allocation = parseAndValidateAllocation(JSON.stringify({ allocations: [
+    { beatIndex: 0, sections: [
+      { event: "The map is stolen.", resultingChange: "The route becomes unknown.", dramaticFunction: "complication", container: "scene" },
+      { event: "The thieves reveal the false route.", resultingChange: "The party enters the trap knowingly.", dramaticFunction: "reversal", container: "developedScene" },
+    ], rationale: "Prerequisite then reversal." },
+    { beatIndex: 1, sections: [{ event: "The gate closes behind them.", resultingChange: "Return is impossible.", dramaticFunction: "resolution", container: "chapter" }], rationale: "The irreversible outcome." },
+  ] }), sparseRequest.arcTemplate.beats);
+  const prompt = buildPrompt({ ...sparseRequest, requestedFormat: "novel" } as any, fitAllocationToNovelBudget(allocation, { ...sparseRequest, requestedFormat: "novel" } as any));
+  const payload = JSON.parse(prompt.user);
+  assertEquals(payload.allocation[0][1].sections.map((section: any) => section.event), ["The map is stolen.", "The thieves reveal the false route."]);
+  assertStringIncludes(prompt.system, "Do not independently redistribute, duplicate, replace, merge, split, or replan allocated events");
+  assertStringIncludes(prompt.system, "designated climax and resolution sections own their irreversible outcomes");
+});
+
 Deno.test("reader-experience-first architecture applies equally across genres without a hardcoded genre solution", () => {
   const prompt = buildAllocationPrompt(sparseRequest as any).system;
   assertStringIncludes(prompt, "No mechanism or moral outcome is universal");
@@ -1117,7 +1152,7 @@ Deno.test("allocation retry identifies omitted beats to the corrective planner",
   assertStringIncludes(systems[1], "every beatIndex from 0 through 2");
 });
 
-Deno.test("non-novel allocation keeps its legacy strict planner schema and prompt", async () => {
+Deno.test("non-novel allocation uses ordered planned section events", async () => {
   let schema: any;
   const req = { ...sparseRequest, requestedFormat: "shortStory" } as any;
   const allocation = await planSectionAllocation(req, "unused", async (
@@ -1126,12 +1161,12 @@ Deno.test("non-novel allocation keeps its legacy strict planner schema and promp
     assertEquals(system.includes("Return containerCounts on each beat"), false);
     schema = responseFormat.json_schema.schema;
     return { content: JSON.stringify({ allocations: [
-      { beatIndex: 0, minSections: 1, rationale: "opening" },
-      { beatIndex: 1, minSections: 1, rationale: "ending" },
+      { beatIndex: 0, sections: [{ event: "The route opens.", resultingChange: "The party enters danger.", dramaticFunction: "setup", container: "scene" }], rationale: "opening" },
+      { beatIndex: 1, sections: [{ event: "The cost is paid.", resultingChange: "The route cannot be restored.", dramaticFunction: "resolution", container: "scene" }], rationale: "ending" },
     ] }), creditCostCharged: 0, remainingCredits: 0 };
   });
   assertEquals("containerCounts" in schema.properties.allocations.items.properties, false);
-  assertEquals(schema.properties.allocations.items.required, ["beatIndex", "minSections", "rationale"]);
+  assertEquals(schema.properties.allocations.items.required, ["beatIndex", "sections", "rationale"]);
   assertEquals(allocation.get("beat-1")?.minSections, 1);
   assertEquals(allocation.get("beat-2")?.minSections, 1);
 });
@@ -1246,7 +1281,7 @@ Deno.test("short first-pass allocations preserve model-authored dramatic section
     assertEquals(output.get(id)?.containerCounts,value.containerCounts);
     assertEquals(output.get(id)?.rationale,value.rationale);
   }
-  assertEquals(buildPrompt(req,output as any).system.includes("Do not manufacture extra sections solely to hit a numeric target"),true);
+  assertEquals(buildPrompt(req,output as any).system.includes("ordered, section-level narrative plan"),true);
 });
 
 Deno.test("word-budget adjustment never overwrites or appends to the dramatic plan", () => {
@@ -1733,7 +1768,7 @@ Deno.test("allocation handoff preserves section budgets without importing plot r
     if (novel) {
       assertStringIncludes(prompt.system, "planned containers: developedScene=1, chapter=1");
       assertStringIncludes(prompt.system, "ordered slots: section_001=developedScene (~1,750 words), section_002=chapter (~4,200 words)");
-      assertStringIncludes(prompt.system, "section counts, ordered container types, and Story Arc beat placement");
+      assertStringIncludes(prompt.system, "ordered, section-level narrative plan");
     }
     // This experiment removes only the creative instructions, not the stored
     // allocation values or the behavioral effect of count/container choices.
@@ -2475,10 +2510,10 @@ Deno.test("novel outline handoff treats allocation as complete and projects mixe
   ]);
   const novelPrompt = buildPrompt({ ...sparseRequest, requestedFormat: "novel" } as any, allocation).system;
   assertEquals(novelPrompt.includes("## Complete first-pass allocation"), true);
-  assertEquals(novelPrompt.includes("not a minimum-only Story Arc coverage floor"), true);
+  assertEquals(novelPrompt.includes("ordered, section-level narrative plan"), true);
   assertEquals(novelPrompt.includes("complete first-pass allocation: 15 sections"), true);
-  assertEquals(novelPrompt.includes("The allocator already assigned an explicit WORD budget to every section"), true);
-  assertEquals(novelPrompt.includes("Routine book-length development belongs in the first pass"), true);
+  assertEquals(novelPrompt.includes("server preserves these named events while enforcing deterministic word and container budgets"), true);
+  assertEquals(novelPrompt.includes("The final generator must elaborate each allocated event"), true);
   assertEquals(novelPrompt.includes("## Use the minimum-only allocation"), false);
 
   // Production-shaped deterministic fixture: 29 allocated units, only eight
@@ -2494,7 +2529,7 @@ Deno.test("novel outline handoff treats allocation as complete and projects mixe
   assertEquals(projectedExpectedWords(Array.from({ length: 29 }, () => ({ container: "chapter" }))), 121800);
 
   const nonNovelPrompt = buildPrompt({ ...sparseRequest, requestedFormat: "shortStory" } as any, allocation).system;
-  assertEquals(nonNovelPrompt.includes("## Use the minimum-only allocation"), true);
+  assertEquals(nonNovelPrompt.includes("## Section-level allocation"), true);
   assertEquals(nonNovelPrompt.includes("## Complete first-pass allocation"), false);
 });
 
