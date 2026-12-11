@@ -104,6 +104,26 @@ final class SuggestionRunMetadataLineageTests: XCTestCase {
         )
     }
 
+    func testEmptyPaidPlanningExhaustionCheckpointIsRecoverable() {
+        let failed = OutlineSuggestionJob(
+            runID: "allocation-exhausted",
+            status: "failed",
+            suggestions: [],
+            warnings: nil,
+            error: "The outline provider exhausted its completion limit",
+            errorCode: "provider_output_exhausted",
+            sourceRecipe: nil,
+            creditCostCharged: 5.6964,
+            remainingCredits: 12.0,
+            diagnostics: nil,
+            planningState: ["phase": .string("causal_architecture_complete"), "nextAction": .string("outline-plan")],
+            attemptCount: 1,
+            updatedAt: nil,
+            leaseExpiresAt: nil
+        )
+        XCTAssertTrue(DataDurabilityCoordinator.hasRecoverableSuggestionCheckpoint(failed))
+    }
+
     func testPaidFailedSuggestionKeepsOriginalCheckpointRecoverable() {
         let suggestion = OutlineSuggestion(
             title: "Persisted section",

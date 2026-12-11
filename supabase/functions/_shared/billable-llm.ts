@@ -133,6 +133,13 @@ export interface BillableLLMRequest<T> {
    * throwing — that is the supported pattern for feature-validation
    * failures (e.g., empty provider content, invalid JSON). */
   onProviderSuccess: (result: BillableProviderResult) => Promise<T>;
+  /** Durable raw-response hook. Runs after the provider returns and before
+   * feature parsing/validation, so truncated responses can be retained for
+   * recovery without being mistaken for completed feature output. */
+  beforeValidation?: (
+    providerResult: BillableProviderResult,
+    context: { attemptKey: string; attemptID: string | null },
+  ) => Promise<void>;
   /** Durable feature checkpoint required before customer settlement. */
   beforeSettlement?: (
     featureResult: any,
@@ -614,6 +621,23 @@ export async function runBillableLLM<T>(
       },
     });
   };
+  if (req.beforeValidation) {
+    try {
+      await req.beforeValidation(providerResult, { attemptKey, attemptID });
+    } catch (error) {
+      await updateProviderAttempt(deps.adminClient, attemptID, {
+        status: "feature_persistence_failed",
+        completed_at: new Date().toISOString(),
+        feature_error_code: error instanceof Error ? error.name : "feature_persistence_failed",
+      });
+      if (req.purpose === "outline-suggestion") await reconcileOutlineRun(deps.adminClient, req.usageContext.featureRunID);
+      throw new BillableLLMError(
+        "feature_persistence_failed",
+        error instanceof Error ? error.message : String(error),
+        error,
+      );
+    }
+  }
   let featureResult: T;
   try { featureResult = await req.onProviderSuccess(providerResult); }
   catch (error) {

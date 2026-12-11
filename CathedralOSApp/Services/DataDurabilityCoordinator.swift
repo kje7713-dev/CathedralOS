@@ -1029,16 +1029,24 @@ final class DataDurabilityCoordinator: ObservableObject {
     }
 
     /// A charged run can fail before suggestions exist when a later planned
-    /// stage needs more credits. The server checkpoint is still resumable;
-    /// keep it visible so the user can add credits and resume the same run.
+    /// stage needs credits or a recoverable provider/planning interruption.
+    /// The server checkpoint is still resumable; keep it visible so the user
+    /// can resume the same run rather than starting a fresh request.
     static func hasRecoverableSuggestionCheckpoint(_ job: OutlineSuggestionJob) -> Bool {
         if hasPaidSavedSuggestionWork(job) { return true }
         guard job.status == "failed",
-              job.errorCode == "insufficient_credits",
               (job.creditCostCharged ?? 0) > 0,
               let planningState = job.planningState,
               case let .string(nextAction)? = planningState["nextAction"] else { return false }
-        return !nextAction.isEmpty
+        guard !nextAction.isEmpty else { return false }
+        let recoverableCodes = Set([
+            "insufficient_credits", "provider_output_exhausted", "provider_timeout",
+            "provider_outage", "provider_error", "failed_expansion",
+        ])
+        if job.errorCode == "insufficient_credits" { return true }
+        let planningAction = ["outline-plan", "outline-plan-retry", "outline-suggestions"].contains(nextAction) ||
+            nextAction.hasPrefix("outline-expansion")
+        return recoverableCodes.contains(job.errorCode ?? "") && planningAction
     }
 
     static func paidSavedSuggestionFeedback(
@@ -1064,6 +1072,8 @@ final class DataDurabilityCoordinator: ObservableObject {
         }
         if failureCode == "insufficient_credits" {
             message += " The next stage could not start because your balance was too low. Add credits and choose Resume After Adding Credits, or choose Review Suggestions to use the saved output."
+        } else if ["provider_output_exhausted", "provider_timeout", "provider_outage", "provider_error"].contains(failureCode ?? "") {
+            message += " The paid planning checkpoint is preserved. Choose Resume Outline to continue the same run without repeating completed stages."
         } else {
             message += " No additional charge was made. Choose Review Suggestions to decide what to keep."
         }
