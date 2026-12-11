@@ -1096,7 +1096,10 @@ Deno.test("section allocation derives counts and containers from ordered narrati
   assertEquals(first.containerCounts, { scene: 1, developedScene: 1, setPiece: 0, sceneSequence: 0, chapter: 0 });
   const schema: any = allocationSchemaForFormat(sparseRequest as any);
   assertEquals(schema.properties.allocations.items.required, ["beatIndex", "sections", "rationale"]);
-  assertEquals(schema.properties.allocations.items.properties.sections.items.required, ["sectionID", "position", "storyArcBeatID", "coreSummary", "event", "resultingChange", "dramaticFunction", "container", "allocatedWordBudget"]);
+  const sectionSchema = schema.properties.allocations.items.properties.sections.items;
+  const creativeFields = ["coreSummary", "event", "resultingChange", "dramaticFunction", "container"];
+  assertEquals(sectionSchema.required, creativeFields);
+  assertEquals(Object.keys(sectionSchema.properties), creativeFields);
 });
 
 Deno.test("allocation identity is canonical, stable, and budget-owned", () => {
@@ -1110,6 +1113,62 @@ Deno.test("allocation identity is canonical, stable, and budget-owned", () => {
   assertEquals(sections.map((section) => section.position), [0, 1]);
   assertEquals(sections.map((section) => section.storyArcBeatID), ["beat-1", "beat-2"]);
   assertEquals(sections.map((section) => section.allocatedWordBudget), [1000, 4200]);
+});
+
+Deno.test("allocation accepts one-based legacy positions without another provider call", async () => {
+  const beats = sparseRequest.arcTemplate.beats;
+  const makeSection = (event: string, container: string) => ({
+    coreSummary: event,
+    event,
+    resultingChange: event + " changes the crew's options.",
+    dramaticFunction: "complication",
+    container,
+  });
+  const first = makeSection("Mara steals the ledger.", "scene");
+  const second = makeSection("The witness closes the escape route.", "developedScene");
+  const third = makeSection("The alliance fractures.", "chapter");
+  const echoed = (section: ReturnType<typeof makeSection>, position: number) => ({
+    ...section,
+    position,
+    sectionID: "provider-supplied",
+    storyArcBeatID: "not-the-parent-beat",
+    allocatedWordBudget: 99999,
+  });
+  const raw = JSON.stringify({ allocations: [
+    { beatIndex: 0, sections: [echoed(first, 1), echoed(second, 2)], rationale: "One causal chain." },
+    { beatIndex: 1, sections: [echoed(third, 3)], rationale: "A separate consequence." },
+  ] });
+  const attempts: string[] = [];
+  const allocation = await planSectionAllocation(sparseRequest, "unused", async (
+    _system, _user, _maxTokens, _format, action, validateOutput,
+  ) => {
+    attempts.push(action);
+    await validateOutput?.(raw, "stop");
+    return { content: raw, finishReason: "stop", creditCostCharged: 0, remainingCredits: 0 };
+  });
+  assertEquals(attempts, ["outline-plan"]);
+
+  const locked = normalizeAllocationSectionIdentity(allocation, beats);
+  const sections = beats.flatMap((beat) => locked.get(beat.id)?.plannedSections ?? []);
+  assertEquals(sections.map((section) => section.position), [0, 1, 2]);
+  assertEquals(sections.map((section) => section.sectionID), [0, 1, 2].map(allocationSectionID));
+  assertEquals(sections.map((section) => section.storyArcBeatID), [beats[0].id, beats[0].id, beats[1].id]);
+  assertEquals(sections.map((section) => section.allocatedWordBudget), [1000, 1750, 4200]);
+  assertEquals(sections.map((section) => section.event), [first.event, second.event, third.event]);
+  assertEquals(sections.map((section) => section.resultingChange), [first.resultingChange, second.resultingChange, third.resultingChange]);
+  const expanded = assembleExpandedSections({ beats: {} }, beats, locked).suggestions;
+  assertEquals(expanded.map((section) => section.dramaticEvent), [first.event, second.event, third.event]);
+});
+
+Deno.test("allocation still rejects unknown and duplicate parent beat indexes", () => {
+  const beats = sparseRequest.arcTemplate.beats;
+  const item = { beatIndex: 0, sections: [], rationale: "Covered by earlier work." };
+  assertThrows(() => parseAndValidateAllocation(JSON.stringify({
+    allocations: [{ ...item, beatIndex: beats.length }],
+  }), beats), Error, "unknown beatIndex");
+  assertThrows(() => parseAndValidateAllocation(JSON.stringify({
+    allocations: [item, item],
+  }), beats), Error, "duplicate beatIndex");
 });
 
 Deno.test("expansion assembly preserves allocation on missing, duplicate, unknown, or relocated responses", () => {
