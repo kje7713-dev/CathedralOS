@@ -960,7 +960,8 @@ export function assembleExpandedSections(
         dramaticEvent: section.event,
         resultingChange: section.resultingChange,
         terminalState: typeof expansion?.terminalState === "string" && expansion.terminalState.trim() ? expansion.terminalState.trim() : section.resultingChange,
-        dramaticFunction: section.dramaticFunction as DramaticFunction,
+        ...(DRAMATIC_FUNCTIONS.includes(section.dramaticFunction as DramaticFunction)
+          ? { dramaticFunction: section.dramaticFunction as DramaticFunction } : {}),
         plannedWordRange: { minWords: section.allocatedWordBudget, maxWords: section.allocatedWordBudget, targetWords: section.allocatedWordBudget },
         allocatedWordBudget: section.allocatedWordBudget,
         storyArcBeatID: section.storyArcBeatID,
@@ -3881,9 +3882,33 @@ const DRAMATIC_FUNCTION_ALIASES: Record<string, DramaticFunction> = {
 
 /** Normalize historical/free-text allocation metadata before it is locked. */
 export function normalizeDramaticFunction(value: unknown, fallback: DramaticFunction = "complication"): DramaticFunction {
-  if (typeof value !== "string") return fallback;
+  return declaredDramaticFunction(value) ?? fallback;
+}
+
+function declaredDramaticFunction(value: unknown): DramaticFunction | undefined {
+  if (typeof value !== "string") return undefined;
   const key = value.trim().toLowerCase().replace(/[\s-]+/g, "_");
-  return DRAMATIC_FUNCTION_ALIASES[key] ?? (DRAMATIC_FUNCTIONS.includes(key as DramaticFunction) ? key as DramaticFunction : fallback);
+  return Object.hasOwn(DRAMATIC_FUNCTION_ALIASES, key) ? DRAMATIC_FUNCTION_ALIASES[key] : undefined;
+}
+
+type ArcBeatIdentity = { id: string; role?: string; label?: string; description?: string };
+
+/** A label is metadata, not evidence that a story turn happened. An unknown or
+ * out-of-role label must not relabel a scene or discard its completed events. */
+function allocationFunctionForBeat(
+  value: unknown,
+  beat: ArcBeatIdentity,
+  templateName: string,
+): Pick<PlannedAllocationSection, "dramaticFunction" | "unresolvedDramaticFunction"> {
+  const label = declaredDramaticFunction(value);
+  if (label && arcRoleContract(beat, templateName).allowedFunctions.includes(label)) {
+    return { dramaticFunction: label };
+  }
+  return {
+    dramaticFunction: "",
+    unresolvedDramaticFunction: typeof value === "string" && value.trim()
+      ? value.trim().slice(0, 120) : "(undeclared)",
+  };
 }
 
 const ALLOCATION_SCHEMA = {
@@ -3917,6 +3942,8 @@ export type PlannedAllocationSection = {
   event: string;
   resultingChange: string;
   dramaticFunction: string;
+  /** Diagnostic only; not a declared function or a coverage claim. */
+  unresolvedDramaticFunction?: string;
   container: typeof NOVEL_LEAF_CONTAINERS[number] | "scene";
   allocatedWordBudget: number;
 };
@@ -3937,20 +3964,28 @@ function allocatedWordBudgetForContainer(container: PlannedAllocationSection["co
 
 export function normalizeAllocationSectionIdentity(
   allocation: Map<string, Allocation>,
-  beats: Array<{ id: string }>,
+  beats: ArcBeatIdentity[],
+  templateName?: string,
 ): Map<string, Allocation> {
   let position = 0;
   return new Map(beats.map((beat) => {
     const plan = allocation.get(beat.id);
     if (!plan?.plannedSections) return [beat.id, plan!] as [string, Allocation];
-    const plannedSections = plan.plannedSections.map((section) => ({
-      ...section,
-      sectionID: allocationSectionID(position),
-      position: position++,
-      storyArcBeatID: beat.id,
-      coreSummary: section.coreSummary?.trim() || section.event,
-      allocatedWordBudget: allocatedWordBudgetForContainer(section.container),
-    }));
+    const plannedSections = plan.plannedSections.map((section) => {
+      const { unresolvedDramaticFunction, ...fields } = section;
+      const label = templateName === undefined
+        ? { dramaticFunction: section.dramaticFunction, ...(unresolvedDramaticFunction ? { unresolvedDramaticFunction } : {}) }
+        : allocationFunctionForBeat(unresolvedDramaticFunction ?? section.dramaticFunction, beat, templateName);
+      return {
+        ...fields,
+        ...label,
+        sectionID: allocationSectionID(position),
+        position: position++,
+        storyArcBeatID: beat.id,
+        coreSummary: section.coreSummary?.trim() || section.event,
+        allocatedWordBudget: allocatedWordBudgetForContainer(section.container),
+      };
+    });
     const containerCounts = { scene: 0, developedScene: 0, setPiece: 0, sceneSequence: 0, chapter: 0 } as NovelContainerCounts;
     for (const section of plannedSections) containerCounts[section.container]++;
     return [beat.id, { ...plan, plannedSections, minSections: plannedSections.length, containerCounts }] as [string, Allocation];
@@ -4249,9 +4284,10 @@ export function mergeRepairedSuggestions(
 
 export function parseAndValidateAllocation(
   raw: string,
-  beats: Array<{ id: string }>,
+  beats: ArcBeatIdentity[],
   finishReason?: string,
   onArchitecture?: (architecture: StoryArchitecture) => void,
+  templateName?: string,
 ): Map<string, Allocation> {
   let parsed: unknown;
   try {
@@ -4294,7 +4330,8 @@ export function parseAndValidateAllocation(
     }
     // The model returns only an ordinal. The server resolves it to the exact
     // canonical supplied beat ID; UUID spelling is never model-authored.
-    const beatID = beats[Number(beatIndex)].id;
+    const beat = beats[Number(beatIndex)];
+    const beatID = beat.id;
     if (seen.has(beatID)) {
       throw new Error(`allocation contains duplicate beatIndex: ${String(beatIndex)}`);
     }
@@ -4317,7 +4354,6 @@ export function parseAndValidateAllocation(
         if (typeof event !== "string" || !event.trim() || event.length > 900 ||
             (coreSummary !== undefined && (typeof coreSummary !== "string" || !coreSummary.trim() || coreSummary.length > 1600)) ||
             typeof resultingChange !== "string" || !resultingChange.trim() || resultingChange.length > 700 ||
-            typeof dramaticFunction !== "string" || !dramaticFunction.trim() || dramaticFunction.length > 80 ||
             typeof container !== "string" || !["scene", "developedScene", "setPiece", "sceneSequence", "chapter"].includes(container)) {
           throw new Error(`allocation has invalid planned section ${sectionIndex + 1} for beat ${beatID}`);
         }
@@ -4332,7 +4368,9 @@ export function parseAndValidateAllocation(
           coreSummary: typeof coreSummary === "string" ? coreSummary.trim() : event.trim(),
           event: event.trim(),
           resultingChange: resultingChange.trim(),
-          dramaticFunction: normalizeDramaticFunction(dramaticFunction),
+          ...(templateName === undefined
+            ? { dramaticFunction: normalizeDramaticFunction(dramaticFunction) }
+            : allocationFunctionForBeat(dramaticFunction, beat, templateName)),
           container: container as PlannedAllocationSection["container"],
           allocatedWordBudget: allocatedWordBudgetForContainer(container as PlannedAllocationSection["container"]),
         };
@@ -4623,6 +4661,10 @@ Choose each container from the narrative workload of that individual section: a 
     existingSectionsByBeat,
     existingUnlinkedSections,
     ...(!causalMode ? { allocation: "Return one ordered sections array for every supplied Story Arc beat. Each section must contain only coreSummary, event, resultingChange, dramaticFunction, and container. The server supplies section IDs, positions, beat IDs, and word budgets. The array length is the allocation; do not return minSections or containerCounts. Preserve accepted existing work and return an empty array for a beat already covered." } : {}),
+    ...(!causalMode ? { dramaticFunctionsByBeatIndex: req.arcTemplate.beats.map((beat, beatIndex) => {
+      const contract = arcRoleContract(beat, req.arcTemplate.name);
+      return { beatIndex, allowed: contract.allowedFunctions, requiredWhenDramatized: contract.requiredFunctions };
+    }) } : {}),
     ...(!causalMode && isNovel ? { containerWordTargets: NOVEL_CONTAINER_WORD_TARGETS,
       firstPassWordGoal: NOVEL_FIRST_PASS_WORD_GOAL, minimumNovelWords: NOVEL_PREFERRED_MIN_WORDS, maximumNovelWords: NOVEL_MAX_WORDS } : {}),
     hint: req.hint ?? null,
@@ -4641,11 +4683,22 @@ export function allocationSchemaForFormat(req: OutlineFromRecipeRequest) {
       minItems: req.arcTemplate.beats.length,
       maxItems: req.arcTemplate.beats.length,
       items: {
-        ...allocations.items,
-        properties: {
-          ...allocations.items.properties,
-          beatIndex: { type: "integer", minimum: 0, maximum: Math.max(0, req.arcTemplate.beats.length - 1) },
-        },
+        // A nested union keeps the ordered response/checkpoint wire format,
+        // while tying each ordinal to its own beat's allowed labels.
+        anyOf: req.arcTemplate.beats.map((beat, beatIndex) => ({
+          ...allocations.items,
+          properties: {
+            ...allocations.items.properties,
+            beatIndex: { type: "integer", enum: [beatIndex] },
+            sections: { ...allocations.items.properties.sections, items: {
+              ...PLANNED_SECTION_SCHEMA,
+              properties: {
+                ...PLANNED_SECTION_SCHEMA.properties,
+                dramaticFunction: { type: "string", enum: arcRoleContract(beat, req.arcTemplate.name).allowedFunctions },
+              },
+            } },
+          },
+        })),
       },
     } },
   };
@@ -4708,7 +4761,7 @@ export async function planSectionAllocation(
         outputBudget,
         responseFormat,
         correction ? "outline-plan-retry" : "outline-plan",
-        (content, finishReason) => parseAndValidateAllocation(content, req.arcTemplate.beats, finishReason),
+        (content, finishReason) => parseAndValidateAllocation(content, req.arcTemplate.beats, finishReason, undefined, req.arcTemplate.name),
         stageModel,
         correction ? "outline-plan-retry" : "outline-plan",
         undefined,
@@ -4738,7 +4791,7 @@ export async function planSectionAllocation(
   const corrections = options.retryOnly ? [true] : [false, true];
   for (const correction of corrections) {
     try {
-      const parsed = parseAndValidateAllocation(await call(correction), req.arcTemplate.beats);
+      const parsed = parseAndValidateAllocation(await call(correction), req.arcTemplate.beats, undefined, undefined, req.arcTemplate.name);
       return fitAllocationToNovelBudget(parsed, req);
     } catch (error) {
       if (error instanceof SuggestionWorkerYield) throw error;
@@ -5020,13 +5073,23 @@ export function validateSuggestions(
       continue;
     }
     if (template) {
-      if (typeof s.dramaticFunction !== "string" || !DRAMATIC_FUNCTIONS.includes(s.dramaticFunction)) {
-        throw new Error(`section ${String(s.title).slice(0, 120)} is missing or has an invalid dramatic function`);
-      }
-      const beat = template.beats.find((candidate) => candidate.id === s.storyArcBeatID);
-      const roleContract = beat ? arcRoleContract(beat, template.name) : undefined;
-      if (roleContract && !roleContract.allowedFunctions.includes(s.dramaticFunction)) {
-        throw new Error(`section ${String(s.title).slice(0, 120)} declares ${s.dramaticFunction}, not allowed in beat ${s.storyArcBeatID}`);
+      const owned = allocation?.get(s.storyArcBeatID)?.plannedSections?.find((section) =>
+        section.sectionID === s.sectionID && section.position === s.position &&
+        section.event === s.dramaticEvent && section.resultingChange === s.resultingChange);
+      // Only the server's own preserved allocation may leave a label unresolved.
+      // Provider-authored suggestions cannot opt out or claim required coverage.
+      if (!(owned?.unresolvedDramaticFunction && owned.dramaticFunction === "" && s.dramaticFunction === undefined)) {
+        if (typeof s.dramaticFunction !== "string" || !DRAMATIC_FUNCTIONS.includes(s.dramaticFunction)) {
+          throw new Error(`section ${String(s.title).slice(0, 120)} is missing or has an invalid dramatic function`);
+        }
+        if (owned && owned.dramaticFunction !== s.dramaticFunction) {
+          throw new Error(`section ${String(s.title).slice(0, 120)} changed its allocation-owned dramatic function`);
+        }
+        const beat = template.beats.find((candidate) => candidate.id === s.storyArcBeatID);
+        const roleContract = beat ? arcRoleContract(beat, template.name) : undefined;
+        if (roleContract && !roleContract.allowedFunctions.includes(s.dramaticFunction)) {
+          throw new Error(`section ${String(s.title).slice(0, 120)} declares ${s.dramaticFunction}, not allowed in beat ${s.storyArcBeatID}`);
+        }
       }
     }
     const requirementIDs = s.recipeRequirementIDs;
@@ -8306,6 +8369,7 @@ export async function runSuggestionJob(
       allocation = normalizeAllocationSectionIdentity(
         new Map<string, Allocation>(persistedAllocation),
         body.arcTemplate.beats,
+        body.arcTemplate.name,
       );
     } else {
       const retryOnly = planningState.nextAction === "outline-plan-retry";
@@ -8374,7 +8438,7 @@ export async function runSuggestionJob(
             },
           },
         );
-        allocation = normalizeAllocationSectionIdentity(allocation, body.arcTemplate.beats);
+        allocation = normalizeAllocationSectionIdentity(allocation, body.arcTemplate.beats, body.arcTemplate.name);
         if (allocationCheckpointAttemptKey) {
           const checkpoint = planningState.allocationProviderCheckpoint as Record<string, unknown> | undefined;
           planningState = {
@@ -8437,6 +8501,12 @@ export async function runSuggestionJob(
       plannerAllocationValidatedCountsByBeat: allocationCountsByBeat,
       plannerContainerCountsByBeat: Object.fromEntries(Array.from(allocation.entries())
         .map(([beatID, plan]) => [beatID, plan.containerCounts ?? null])),
+      unresolvedAllocationLabels: Array.from(allocation.values()).flatMap((plan) =>
+        (plan.plannedSections ?? []).filter((section) => section.unresolvedDramaticFunction).map((section) => ({
+          sectionID: section.sectionID,
+          beatID: section.storyArcBeatID,
+          label: section.unresolvedDramaticFunction,
+        }))),
       recipeObligations,
       ...(storyArchitecture ? { storyArchitecture } : {}),
     };

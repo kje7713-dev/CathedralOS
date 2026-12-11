@@ -1095,8 +1095,8 @@ Deno.test("section allocation derives counts and containers from ordered narrati
   assertEquals(first.plannedSections?.map((section) => section.event), sections.map((section) => section.event));
   assertEquals(first.containerCounts, { scene: 1, developedScene: 1, setPiece: 0, sceneSequence: 0, chapter: 0 });
   const schema: any = allocationSchemaForFormat(sparseRequest as any);
-  assertEquals(schema.properties.allocations.items.required, ["beatIndex", "sections", "rationale"]);
-  const sectionSchema = schema.properties.allocations.items.properties.sections.items;
+  assertEquals(schema.properties.allocations.items.anyOf[0].required, ["beatIndex", "sections", "rationale"]);
+  const sectionSchema = schema.properties.allocations.items.anyOf[0].properties.sections.items;
   const creativeFields = ["coreSummary", "event", "resultingChange", "dramaticFunction", "container"];
   assertEquals(sectionSchema.required, creativeFields);
   assertEquals(Object.keys(sectionSchema.properties), creativeFields);
@@ -1300,8 +1300,8 @@ Deno.test("non-novel allocation uses ordered planned section events", async () =
       { beatIndex: 1, sections: [{ event: "The cost is paid.", resultingChange: "The route cannot be restored.", dramaticFunction: "resolution", container: "scene" }], rationale: "ending" },
     ] }), creditCostCharged: 0, remainingCredits: 0 };
   });
-  assertEquals("containerCounts" in schema.properties.allocations.items.properties, false);
-  assertEquals(schema.properties.allocations.items.required, ["beatIndex", "sections", "rationale"]);
+  assertEquals("containerCounts" in schema.properties.allocations.items.anyOf[0].properties, false);
+  assertEquals(schema.properties.allocations.items.anyOf[0].required, ["beatIndex", "sections", "rationale"]);
   assertEquals(allocation.get("beat-1")?.minSections, 1);
   assertEquals(allocation.get("beat-2")?.minSections, 1);
 });
@@ -9135,4 +9135,87 @@ Deno.test("semantic verifier canonicalizes an exact quote mislabeled to another 
   }) as any);
   assertEquals(result.unsatisfied, []);
   assertEquals(result.beats[0].obligations[0].field, "resultingChange");
+});
+
+
+// Synthetic, non-production text; the count and ten bad labels reproduce the
+// Luna allocation failure without any live account, provider, or recipe data.
+Deno.test("37-section allocation retains every event when ten labels do not fit their beat", async () => {
+  const roles = [
+    "baseline_world", "impossible_problem", "first_hypothesis", "failed_solution",
+    "deeper_discovery", "resource_collapse", "breakthrough", "sacrifice_choice",
+    "final_solution", "changed_world",
+  ];
+  const counts = [3, 3, 4, 5, 4, 3, 4, 3, 4, 4];
+  const badLabels = new Map<number, string>([
+    [4, "escalation"], [5, "complication"], [8, "complication"], [16, "transformation"],
+    [20, "complication"], [23, "commitment"], [24, "escalation"], [25, "commitment"],
+    [26, "crisis"], [30, "escalation"],
+  ]);
+  const template = {
+    ...sparseRequest.arcTemplate,
+    name: "Science-Fiction Problem / Survival",
+    beats: roles.map((role, beatIndex) => ({
+      id: `fixture-beat-${beatIndex}`, role, label: role, description: "A distinct event occurs.",
+    })),
+  };
+  let ordinal = 0;
+  const payload = { allocations: template.beats.map((beat, beatIndex) => ({
+    beatIndex, rationale: `Development for ${beat.role}`,
+    sections: Array.from({ length: counts[beatIndex] }, () => {
+      const i = ordinal++;
+      return {
+        event: `Event ${i} happens once.`,
+        coreSummary: `Locked core ${i}.`,
+        resultingChange: `The world changes in way ${i}.`,
+        dramaticFunction: badLabels.get(i) ?? arcRoleContract(beat, template.name).allowedFunctions[0],
+        container: "sceneSequence",
+      };
+    }),
+  })) };
+  let calls = 0;
+  const req = { ...sparseRequest, arcTemplate: template, requestedFormat: "shortStory" } as any;
+  const first = await planSectionAllocation(req, "offline", async (_system, _user, _tokens, format, action, validate) => {
+    calls++;
+    assertEquals(action, "outline-plan");
+    const branches = (format as any).json_schema.schema.properties.allocations.items.anyOf;
+    for (let i = 0; i < branches.length; i++) {
+      assertEquals(branches[i].properties.beatIndex.enum, [i]);
+      assertEquals(branches[i].properties.sections.items.properties.dramaticFunction.enum,
+        arcRoleContract(template.beats[i], template.name).allowedFunctions);
+    }
+    const content = JSON.stringify(payload);
+    await validate?.(content);
+    return { content, creditCostCharged: 0, remainingCredits: 0 };
+  });
+  const reloaded = normalizeAllocationSectionIdentity(
+    new Map(JSON.parse(JSON.stringify(Array.from(first.entries())))), template.beats, template.name,
+  );
+  const slots = Array.from(reloaded.values()).flatMap((beat) => beat.plannedSections ?? []);
+  assertEquals(calls, 1);
+  assertEquals(slots.length, 37);
+  assertEquals(slots.filter((slot) => slot.unresolvedDramaticFunction).map((slot) => slot.position),
+    [...badLabels.keys()]);
+  const completed = assembleExpandedSections({ beats: Object.fromEntries(
+    template.beats.map((beat) => [beat.id, reloaded.get(beat.id)?.plannedSections?.map((section) => ({
+      sectionID: section.sectionID, title: `Novel event ${section.position}`,
+      expandedSummary: `Actual expanded narrative ${section.position}`,
+      // An expansion may not promote an unresolved label, even if it echoes one.
+      dramaticFunction: "climax",
+    }))]),
+  ) }, template.beats, reloaded);
+  const beatIDs = new Set(template.beats.map((beat) => beat.id));
+  const { suggestions } = validateSuggestions(completed, beatIDs, reloaded, [], template);
+  assertEquals(suggestions.length, 37);
+  for (const slot of slots) {
+    const actual = suggestions[slot.position];
+    assertEquals(actual.position, slot.position);
+    assertEquals(actual.sectionID, slot.sectionID);
+    assertEquals(actual.dramaticEvent, slot.event);
+    assertEquals(actual.resultingChange, slot.resultingChange);
+    assertEquals(actual.coreSummary, slot.coreSummary);
+    assertEquals(actual.dramaticFunction, slot.dramaticFunction || undefined);
+  }
+  assertThrows(() => validateSuggestions({ suggestions: [suggestions[4]] }, beatIDs, undefined, [], template),
+    Error, "missing or has an invalid dramatic function");
 });
