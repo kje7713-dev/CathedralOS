@@ -993,10 +993,15 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 projectID: projectID,
                 idempotencyKey: request.idempotencyKey
             )
-            let job = exactJob ?? (try await service.findRecoverableRun(
-                projectID: projectID,
-                projectLineageID: project.stableLineageID
-            ))
+            let job: OutlineSuggestionJob?
+            if let exactJob {
+                job = exactJob
+            } else {
+                job = try await service.findRecoverableRun(
+                    projectID: projectID,
+                    projectLineageID: project.stableLineageID
+                )
+            }
             guard let job,
             (job.status == "completed" ||
                 DataDurabilityCoordinator.hasPaidSavedSuggestionWork(job) ||
