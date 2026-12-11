@@ -276,7 +276,10 @@ begin
     order by ordinal limit 1;
 
   if v_outline.id is not null then
-    select id into v_revision from public.outline_accept_runs
+    -- Historical acceptances never issued a revision. Do not require one
+    -- from old snapshots until an acceptance uses the new receipt contract.
+    select case when request_json->>'acceptance_contract_version' = '1' then id end
+      into v_revision from public.outline_accept_runs
       where outline_id = v_outline.id and user_id = p_user_id
         and sections_total > 0 and sections_done = sections_total and sections_failed = 0
         and status in ('completed', 'pending', 'running')

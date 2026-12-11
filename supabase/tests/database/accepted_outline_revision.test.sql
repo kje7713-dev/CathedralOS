@@ -10,7 +10,7 @@ values ('00000000-0000-0000-0000-000000009182',
 insert into public.outline_accept_runs(id,user_id,outline_id,project_id,idempotency_key,request_json,status)
 values ('00000000-0000-0000-0000-000000009185','00000000-0000-0000-0000-000000009181',
   '00000000-0000-0000-0000-000000009182','00000000-0000-0000-0000-000000009183',
-  'acceptance-fixture','{}','running');
+  'acceptance-fixture','{"acceptance_contract_version":1}','running');
 
 select is(public.commit_outline_accept_run(
   '00000000-0000-0000-0000-000000009185','00000000-0000-0000-0000-000000009181',
