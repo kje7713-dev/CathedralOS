@@ -226,6 +226,8 @@ import {
   OutlineOutputExhaustedError,
   OUTLINE_PROVIDER_TIMEOUT_MS,
   OUTLINE_OUTPUT_TOKEN_BUDGET,
+  GROK_OUTLINE_OUTPUT_TOKEN_BUDGET,
+  outlineOutputTokenBudget,
   integratedStageExecutionConfig,
   assessIntegratedExtractionWorkload,
   INTEGRATED_EXTRACTION_PROVIDER_MODEL,
@@ -6182,7 +6184,7 @@ function outputExhaustedBilling(actions: string[]) {
   };
 }
 
-Deno.test("new semantic verification reports unmet obligations without launching a rewrite or re-verification", async () => {
+Deno.test("outline completion skips the removed semantic verification provider stage", async () => {
   const body = await executableWorkerBody();
   const ids = Array.from({ length: 63 }, (_, index) => `R${index + 1}`);
   const section = (beat: string, title: string) => ({
@@ -6219,12 +6221,11 @@ Deno.test("new semantic verification reports unmet obligations without launching
     db, model: { provider_model: "fixture-model" }, provider: {}, creditStore: {},
     billableLLM: billable as any, scheduleContinuation: async () => {},
   });
-  assertEquals(calls, ["outline-semantic-verification"]);
+  assertEquals(calls, []);
   assertEquals(db.row.status, "completed", db.row.error ?? "no error");
   assertEquals(db.row.suggestions, original);
-  assertEquals(db.row.diagnostics.automaticNarrativeRepair, "disabled");
-  assertEquals(db.row.diagnostics.semanticAssessment, "needs_review");
-  assertEquals(db.row.diagnostics.semanticUnresolvedCount, 1);
+  assertEquals(db.row.diagnostics.semanticAssessment, undefined);
+  assertEquals(db.row.diagnostics.semanticUnresolvedCount, undefined);
   assertEquals(db.row.warnings ?? [], []);
   assertEquals(db.row.planning_state.nextAction, "completed");
 });
@@ -6495,7 +6496,7 @@ Deno.test("first-pass missing climax declaration stays intact after verification
     db, model: { provider_model: "fixture-model" }, provider: {}, creditStore: {},
     billableLLM: fakeWorkerBilling(calls) as any, scheduleContinuation: async () => {},
   });
-  assertEquals(calls, ["outline-semantic-verification"]);
+  assertEquals(calls, []);
   assertEquals(db.row.status, "completed", JSON.stringify({ error: db.row.error, diagnostics: db.row.diagnostics }));
   assertEquals(db.row.suggestions, original);
   assertEquals(db.row.diagnostics.storyArcRewriteSkipped, true);
@@ -7223,8 +7224,8 @@ Deno.test("global outline completion preserves advisory quality and obligation a
   assertEquals(typeof diagnostics.unusedStoryMaterialItems, "number");
   assertEquals(typeof diagnostics.plannerCharacterIntegration, "object");
   assertEquals("advisoryValidationError" in diagnostics, false);
-  assertEquals(typeof diagnostics.recipeObligationCoverage, "object");
-  assertEquals(diagnostics.missingRequiredRecipeObligations, ["R64"]);
+  assertEquals(diagnostics.recipeObligationCoverage, undefined);
+  assertEquals(diagnostics.missingRequiredRecipeObligations, undefined);
 });
 
 
@@ -7400,9 +7401,9 @@ Deno.test("missing recipe IDs remain internal QA and never discard a paid outlin
   assertEquals(db.row.status !== "failed", true, db.row.error ?? "no error");
   assertEquals(db.row.error_code ?? null, null);
   assertEquals(db.row.suggestions.length, 2, "the paid first-pass outline survives");
-  assertEquals(db.row.diagnostics.missingRequiredRecipeObligations.length > 0, true);
-  assertEquals(db.row.diagnostics.premiseCoverageAssessment, "needs_review");
-  assertEquals(db.row.diagnostics.automaticNarrativeRepair, "disabled");
+  assertEquals(db.row.diagnostics.missingRequiredRecipeObligations, undefined);
+  assertEquals(db.row.diagnostics.premiseCoverageAssessment, undefined);
+  assertEquals(db.row.diagnostics.automaticNarrativeRepair, undefined);
   assertEquals(actions.slice(0, 2), ["outline-suggestions"]);
   assertEquals(actions.some((action) => action.includes("repair")), false);
   assertEquals((db.row.warnings ?? []).some((warning: string) => /semantic|validation|obligation|recipe/i.test(warning)), false);
@@ -7427,7 +7428,7 @@ Deno.test("missing recipe ID coverage never schedules an obligation repair check
   assertEquals(actions, []);
   assertEquals(db.row.status !== "failed", true, db.row.error ?? "no error");
   assertEquals(db.row.error_code ?? null, null);
-  assertEquals(db.row.diagnostics.missingRequiredRecipeObligations.length > 0, true);
+  assertEquals(db.row.diagnostics.missingRequiredRecipeObligations, undefined);
   assertEquals(db.row.planning_state.nextAction !== "obligation-repair", true);
 });
 
@@ -7475,7 +7476,7 @@ Deno.test("first-pass recipe coverage enters novel length controls without a nar
   assertEquals(db.row.planning_state.phase, "completed");
   assertEquals(actions, ["outline-suggestions"]);
   assertEquals(actions.some((action) => action.includes("repair")), false);
-  assertEquals(db.row.diagnostics.automaticNarrativeRepair, "disabled");
+  assertEquals(db.row.diagnostics.automaticNarrativeRepair, undefined);
 });
 
 Deno.test("provider billing unavailable during allocation bypasses retry and fails safely", async () => {
@@ -7974,8 +7975,11 @@ Deno.test("outline provider deadline leaves margin before Supabase paid wall clo
   assertEquals(SUPABASE_PAID_WALL_CLOCK_MS - OUTLINE_PROVIDER_TIMEOUT_MS, 100_000);
 });
 
-Deno.test("outline billing estimate remains bounded while Luna Fast owns provider output ceiling", () => {
+Deno.test("outline billing estimate keeps provider-specific output ceilings", () => {
   assertEquals(OUTLINE_OUTPUT_TOKEN_BUDGET, 16_000);
+  assertEquals(GROK_OUTLINE_OUTPUT_TOKEN_BUDGET, 32_000);
+  assertEquals(outlineOutputTokenBudget({ provider: "xai", max_output_tokens: null } as any), 32_000);
+  assertEquals(outlineOutputTokenBudget({ provider: "openai", max_output_tokens: null } as any), 16_000);
   const luna = integratedStageExecutionConfig({ provider_model: "gpt-6-luna", billing_multiplier: 1, max_output_tokens: null } as any);
   const mini = integratedStageExecutionConfig({ provider_model: "gpt-5.4-mini", billing_multiplier: 1, max_output_tokens: 20_000 } as any);
   const catalogOverride = integratedStageExecutionConfig({ provider_model: "gpt-5.4-mini", billing_multiplier: 1, max_output_tokens: 16_000 } as any);
@@ -7996,6 +8000,14 @@ Deno.test("integrated estimate includes a possible continuation and bounded extr
   assertEquals(estimate.expectedStages >= 3, true);
   assertEquals(estimate.upperBoundCredits >= estimate.lowerBoundCredits, true);
   assertEquals(estimate.allowed, estimate.availableCredits >= estimate.upperBoundCredits);
+});
+
+Deno.test("legacy credit estimate includes exactly four normal provider stages", () => {
+  const request = { ...sparseRequest, planningPath: "legacy_v1", requestedFormat: "novel", existingSections: [] } as any;
+  const entitlement = { user_id: "u", plan_name: "pro", is_pro: true, monthly_credit_allowance: 100, purchased_credit_balance: 0, current_period_start: null, current_period_end: null, entitlement_source: "test", updated_at: new Date().toISOString() } as any;
+  const model = { provider_model: "gpt-6-luna", provider: "openai", billing_multiplier: 1, max_output_tokens: null, provider_input_usd_per_1m: 1, provider_cached_input_usd_per_1m: 0.5, provider_cache_write_input_usd_per_1m: 1, provider_output_usd_per_1m: 2, pricing_state: "verified", pricing_verified_at: new Date().toISOString(), cache_write_pricing_required: false, minimum_charge_credits: 0 };
+  const estimate = estimateOutlinePlanningCost(request, model as any, entitlement);
+  assertEquals(estimate.expectedStages, 4);
 });
 
 Deno.test("length-truncated outline JSON is classified as output exhaustion", () => {

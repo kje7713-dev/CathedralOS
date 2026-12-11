@@ -60,7 +60,13 @@ Deno.test("shared dramatic-engine prompts apply to every genre without adding st
     const outline = buildPrompt(req, new Map()).system;
     assertStringIncludes(enrichment, "provisional package of development possibilities", arc.name);
     assertStringIncludes(enrichment, "Develop selected characters before adding supporting characters", arc.name);
+    assertStringIncludes(enrichment, "Sparse authored material increases the need for invention", arc.name);
+    assertStringIncludes(enrichment, "abundant, varied pool of concrete situations", arc.name);
+    assertStringIncludes(enrichment, "complete finished-prose target", arc.name);
     assertStringIncludes(allocation, "Choose the story's central question", arc.name);
+    assertStringIncludes(allocation, "Develop the chosen story substantially beyond events already explicit", arc.name);
+    assertStringIncludes(allocation, "sufficiently developed middle", arc.name);
+    assertStringIncludes(allocation, "substantive developments needed to support its proposed sections", arc.name);
     assertStringIncludes(allocation, "No mechanism or moral outcome is universal", arc.name);
     assertStringIncludes(outline, "Realize the recipe through the existing architecture", arc.name);
     assertStringIncludes(outline, "Events may arise from character behavior", arc.name);
@@ -71,6 +77,9 @@ Deno.test("shared dramatic-engine prompts apply to every genre without adding st
     assertStringIncludes(enrichment, "provisional", arc.name);
     assertStringIncludes(outline, "Planner-generated material remains provisional", arc.name);
     assertStringIncludes(outline, "Distinct dramatic work across the complete outline", arc.name);
+    assertStringIncludes(outline, "richly developed, prose-generation-ready outline", arc.name);
+    assertStringIncludes(outline, "A full chapter contains substantial connected narrative development", arc.name);
+    assertStringIncludes(outline, "summary is a substantive account", arc.name);
     assertStringIncludes(outline, "Preserve reserved climax and resolution ownership", arc.name);
     assertStringIncludes(outline, "not a request for extra stages or rules", arc.name);
   }
