@@ -118,6 +118,10 @@ import {
   buildPrompt,
   assertDistinctOutlineTitles,
   buildSuggestionResponseSchema,
+  assembleExpandedSections,
+  buildSectionExpansionPrompt,
+  allocationSectionID,
+  normalizeAllocationSectionIdentity,
   plannedNovelContainerSlots,
   outstandingRequiredFunctionsByBeat,
   buildObligationRepairPrompt,
@@ -1085,7 +1089,70 @@ Deno.test("section allocation derives counts and containers from ordered narrati
   assertEquals(first.containerCounts, { scene: 1, developedScene: 1, setPiece: 0, sceneSequence: 0, chapter: 0 });
   const schema: any = allocationSchemaForFormat(sparseRequest as any);
   assertEquals(schema.properties.allocations.items.required, ["beatIndex", "sections", "rationale"]);
-  assertEquals(schema.properties.allocations.items.properties.sections.items.required, ["event", "resultingChange", "dramaticFunction", "container"]);
+  assertEquals(schema.properties.allocations.items.properties.sections.items.required, ["sectionID", "position", "storyArcBeatID", "coreSummary", "event", "resultingChange", "dramaticFunction", "container", "allocatedWordBudget"]);
+});
+
+Deno.test("allocation identity is canonical, stable, and budget-owned", () => {
+  const allocation = parseAndValidateAllocation(JSON.stringify({ allocations: [
+    { beatIndex: 0, sections: [{ event: "A", resultingChange: "B", dramaticFunction: "complication", container: "scene" }], rationale: "first" },
+    { beatIndex: 1, sections: [{ event: "C", resultingChange: "D", dramaticFunction: "resolution", container: "chapter" }], rationale: "second" },
+  ] }), sparseRequest.arcTemplate.beats);
+  const normalized = normalizeAllocationSectionIdentity(allocation, sparseRequest.arcTemplate.beats);
+  const sections = sparseRequest.arcTemplate.beats.flatMap((beat) => normalized.get(beat.id)?.plannedSections ?? []);
+  assertEquals(sections.map((section) => section.sectionID), [allocationSectionID(0), allocationSectionID(1)]);
+  assertEquals(sections.map((section) => section.position), [0, 1]);
+  assertEquals(sections.map((section) => section.storyArcBeatID), ["beat-1", "beat-2"]);
+  assertEquals(sections.map((section) => section.allocatedWordBudget), [1000, 4200]);
+});
+
+Deno.test("expansion assembly preserves allocation on missing, duplicate, unknown, or relocated responses", () => {
+  const allocation = normalizeAllocationSectionIdentity(parseAndValidateAllocation(JSON.stringify({ allocations: [
+    { beatIndex: 0, sections: [
+      { event: "Climax occurs once.", resultingChange: "The threat ends.", dramaticFunction: "climax", container: "scene" },
+      { event: "The survivors count the cost.", resultingChange: "The survivors separate.", dramaticFunction: "consequence", container: "developedScene" },
+    ], rationale: "climax then aftermath" },
+    { beatIndex: 1, sections: [{ event: "A distinct aftermath.", resultingChange: "The new order settles.", dramaticFunction: "resolution", container: "chapter" }], rationale: "resolution" },
+  ] }), sparseRequest.arcTemplate.beats), sparseRequest.arcTemplate.beats);
+  const ids = sparseRequest.arcTemplate.beats.flatMap((beat) => allocation.get(beat.id)?.plannedSections ?? []);
+  const assembled = assembleExpandedSections({ beats: {
+    "beat-1": [
+      { sectionID: ids[0].sectionID, title: "Wrong climax", expandedSummary: "The model tries to relocate the aftermath here.", pov: "thirdPersonLimited", terminalBeat: "ends", entryState: "starts", terminalState: "after", recipeRequirementIDs: [] },
+      { sectionID: ids[0].sectionID, title: "Duplicate", expandedSummary: "ignored", pov: "thirdPersonLimited", terminalBeat: "ends", entryState: "starts", terminalState: "after", recipeRequirementIDs: [] },
+      { sectionID: "unknown", title: "Unknown", expandedSummary: "ignored", pov: "thirdPersonLimited", terminalBeat: "ends", entryState: "starts", terminalState: "after", recipeRequirementIDs: [] },
+    ],
+    "beat-2": [],
+  } }, sparseRequest.arcTemplate.beats, allocation);
+  assertEquals(assembled.suggestions.length, 3);
+  assertEquals(assembled.suggestions.map((section) => section.sectionID), ids.map((section) => section.sectionID));
+  assertEquals(assembled.suggestions.map((section) => section.dramaticEvent), ["Climax occurs once.", "The survivors count the cost.", "A distinct aftermath."]);
+  assertEquals(assembled.suggestions[1].summary, "The survivors count the cost.");
+  assertEquals(assembled.warnings.length >= 3, true);
+});
+
+Deno.test("section expansion prompt and schema expose expansion only, not plot replanning", () => {
+  const allocation = normalizeAllocationSectionIdentity(parseAndValidateAllocation(JSON.stringify({ allocations: [
+    { beatIndex: 0, sections: [{ event: "A distinct event.", resultingChange: "A changed state.", dramaticFunction: "complication", container: "scene" }], rationale: "development" },
+    { beatIndex: 1, sections: [{ event: "A distinct ending.", resultingChange: "A settled state.", dramaticFunction: "resolution", container: "chapter" }], rationale: "ending" },
+  ] }), sparseRequest.arcTemplate.beats), sparseRequest.arcTemplate.beats);
+  const prompt = buildSectionExpansionPrompt(sparseRequest as any, allocation);
+  const schema: any = buildSuggestionResponseSchema(sparseRequest.arcTemplate.beats, allocation, [], sparseRequest.arcTemplate.name, "novel");
+  assertStringIncludes(prompt.system, "complete story structure");
+  assertStringIncludes(prompt.system, "Return exactly one expansion for each supplied sectionID");
+  assertEquals(prompt.system.includes("construct, allocate, restructure"), true);
+  assertEquals(schema.properties.beats.properties["beat-1"].items.properties.expandedSummary.type, "string");
+  assertEquals("dramaticEvent" in schema.properties.beats.properties["beat-1"].items.properties, false);
+});
+
+Deno.test("assembled final-generation prompt size is measured for legacy and section-expansion modes", () => {
+  const allocation = normalizeAllocationSectionIdentity(parseAndValidateAllocation(JSON.stringify({ allocations: [
+    { beatIndex: 0, sections: [{ event: "The first irreversible choice is made.", resultingChange: "The route narrows.", dramaticFunction: "complication", container: "scene" }], rationale: "setup" },
+    { beatIndex: 1, sections: [{ event: "The consequence is accepted.", resultingChange: "A new order begins.", dramaticFunction: "resolution", container: "chapter" }], rationale: "aftermath" },
+  ] }), sparseRequest.arcTemplate.beats), sparseRequest.arcTemplate.beats);
+  const legacy = buildPrompt(sparseRequest as any, new Map()).user;
+  const expanded = buildPrompt(sparseRequest as any, allocation).user;
+  assertEquals(legacy.length > 0, true);
+  assertEquals(expanded.length > 0, true);
+  console.log(`assembled final-generation prompt sizes: before=${legacy.length} after=${expanded.length} delta=${expanded.length - legacy.length}`);
 });
 
 Deno.test("final outline receives section events in order and preserves their ownership through budgeting", () => {
@@ -1098,9 +1165,9 @@ Deno.test("final outline receives section events in order and preserves their ow
   ] }), sparseRequest.arcTemplate.beats);
   const prompt = buildPrompt({ ...sparseRequest, requestedFormat: "novel" } as any, fitAllocationToNovelBudget(allocation, { ...sparseRequest, requestedFormat: "novel" } as any));
   const payload = JSON.parse(prompt.user);
-  assertEquals(payload.allocation[0][1].sections.map((section: any) => section.event), ["The map is stolen.", "The thieves reveal the false route."]);
-  assertStringIncludes(prompt.system, "Do not independently redistribute, duplicate, replace, merge, split, or replan allocated events");
-  assertStringIncludes(prompt.system, "designated climax and resolution sections own their irreversible outcomes");
+  assertEquals(payload.allocation.filter((section: any) => section.storyArcBeatID === "beat-1").map((section: any) => section.dramaticEvent), ["The map is stolen.", "The thieves reveal the false route."]);
+  assertStringIncludes(prompt.system, "Do not construct, allocate, restructure, resolve, merge, split, replace, relocate, or replan story events");
+  assertStringIncludes(prompt.system, "Reserved climax and resolution sections own their irreversible outcomes");
 });
 
 Deno.test("reader-experience-first architecture applies equally across genres without a hardcoded genre solution", () => {

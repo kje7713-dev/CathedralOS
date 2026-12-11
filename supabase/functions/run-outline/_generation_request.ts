@@ -149,6 +149,8 @@ export function buildGenerateStoryRequest(args: {
     id: string;
     title: string;
     summary: string;
+    core_summary?: string | null;
+    expanded_summary?: string | null;
     container: string | null;
     pov: string | null;
     terminal_beat: string | null;
@@ -228,6 +230,8 @@ export function buildGenerateStoryRequest(args: {
     // up in Commit 4.
     sectionTitle: args.section.title,
     sectionSummary: args.section.summary,
+    sectionCoreSummary: args.section.core_summary ?? undefined,
+    sectionExpandedSummary: args.section.expanded_summary ?? args.section.summary,
     // Planning intent only. generate-story continues to enforce the
     // container-owned provider hard cap; these fields support planned-vs-
     // actual length telemetry without asking the model to pad prose.

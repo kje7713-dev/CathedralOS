@@ -470,6 +470,8 @@ async function handleKickoff(req: Request): Promise<Response> {
     title: string;
     position: number;
     summary: string;
+    core_summary: string | null;
+    expanded_summary: string | null;
     container: string | null;
     pov: string | null;
     terminal_beat: string | null;
@@ -518,6 +520,8 @@ async function handleKickoff(req: Request): Promise<Response> {
     title: s.title,
     position: s.position,
     summary: s.summary,
+    core_summary: s.core_summary ?? null,
+    expanded_summary: s.expanded_summary ?? s.summary,
     container: s.container,
     pov: s.pov,
     terminal_beat: s.terminal_beat,
@@ -1013,7 +1017,7 @@ async function runOutline(
   if (sectionIds.length > 0) {
     const { data: outlineSections } = await adminClient.from("outline_sections")
       .select(
-        "id, title, position, summary, container, pov, terminal_beat, entry_state, dramatic_event, resulting_change, terminal_state, story_arc_beat_id, target_words, target_words_min, target_words_max, recipe_requirement_ids",
+        "id, title, position, summary, core_summary, expanded_summary, container, pov, terminal_beat, entry_state, dramatic_event, resulting_change, terminal_state, story_arc_beat_id, target_words, target_words_min, target_words_max, recipe_requirement_ids",
       )
       .in("id", sectionIds);
     const byId = new Map((outlineSections ?? []).map((s) => [s.id, s]));
@@ -1926,7 +1930,7 @@ async function collectSectionsToGenerate(
     const { data: leaf, error: leafErr } = await adminClient
       .from("outline_sections")
       .select(
-        "id, title, position, summary, container, pov, terminal_beat, entry_state, dramatic_event, resulting_change, terminal_state, story_arc_beat_id, target_words, target_words_min, target_words_max",
+        "id, title, position, summary, core_summary, expanded_summary, container, pov, terminal_beat, entry_state, dramatic_event, resulting_change, terminal_state, story_arc_beat_id, target_words, target_words_min, target_words_max",
       )
       .eq("id", startParentSectionId)
       .single();
@@ -1937,6 +1941,8 @@ async function collectSectionsToGenerate(
         title: string;
         position: number;
         summary: string;
+        core_summary: string | null;
+        expanded_summary: string | null;
         container: string | null;
         pov: string | null;
         terminal_beat: string | null;
@@ -1956,7 +1962,7 @@ async function collectSectionsToGenerate(
   const { data: allSections, error: allErr } = await adminClient
     .from("outline_sections")
     .select(
-      "id, parent_id, position, title, summary, container, pov, terminal_beat, entry_state, dramatic_event, resulting_change, terminal_state, story_arc_beat_id, target_words, target_words_min, target_words_max",
+      "id, parent_id, position, title, summary, core_summary, expanded_summary, container, pov, terminal_beat, entry_state, dramatic_event, resulting_change, terminal_state, story_arc_beat_id, target_words, target_words_min, target_words_max",
     )
     .eq("outline_id", outlineId)
     .order("position", { ascending: true });
@@ -2004,7 +2010,7 @@ async function collectSectionsToGenerate(
   const { data: leaf, error: leafErr } = await adminClient
     .from("outline_sections")
     .select(
-      "id, title, position, summary, container, pov, terminal_beat, story_arc_beat_id",
+      "id, title, position, summary, core_summary, expanded_summary, container, pov, terminal_beat, story_arc_beat_id",
     )
     .eq("id", startParentSectionId)
     .single();
