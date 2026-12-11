@@ -3844,17 +3844,13 @@ export function causalArchitectureSchemaForBeats(beats: Array<{ id: string }>) {
 const PLANNED_SECTION_SCHEMA = {
   type: "object",
   properties: {
-    sectionID: { type: "string", minLength: 1, maxLength: 80 },
-    position: { type: "integer", minimum: 0, maximum: MAX_PLANNED_SECTIONS - 1 },
-    storyArcBeatID: { type: "string", minLength: 1, maxLength: 120 },
     coreSummary: { type: "string", minLength: 1, maxLength: 1600 },
     event: { type: "string", minLength: 1, maxLength: 900 },
     resultingChange: { type: "string", minLength: 1, maxLength: 700 },
     dramaticFunction: { type: "string", enum: [...DRAMATIC_FUNCTIONS] },
     container: { type: "string", enum: ["scene", "developedScene", "setPiece", "sceneSequence", "chapter"] },
-    allocatedWordBudget: { type: "integer", minimum: 1, maximum: 100000 },
   },
-  required: ["sectionID", "position", "storyArcBeatID", "coreSummary", "event", "resultingChange", "dramaticFunction", "container", "allocatedWordBudget"],
+  required: ["coreSummary", "event", "resultingChange", "dramaticFunction", "container"],
   additionalProperties: false,
 } as const;
 
@@ -4318,10 +4314,6 @@ export function parseAndValidateAllocation(
         const resultingChange = section.resultingChange;
         const dramaticFunction = section.dramaticFunction;
         const container = section.container;
-        const globalPosition = section.position;
-        const providerSectionID = section.sectionID;
-        const providerBeatID = section.storyArcBeatID;
-        const suppliedBudget = section.allocatedWordBudget;
         if (typeof event !== "string" || !event.trim() || event.length > 900 ||
             (coreSummary !== undefined && (typeof coreSummary !== "string" || !coreSummary.trim() || coreSummary.length > 1600)) ||
             typeof resultingChange !== "string" || !resultingChange.trim() || resultingChange.length > 700 ||
@@ -4329,22 +4321,9 @@ export function parseAndValidateAllocation(
             typeof container !== "string" || !["scene", "developedScene", "setPiece", "sceneSequence", "chapter"].includes(container)) {
           throw new Error(`allocation has invalid planned section ${sectionIndex + 1} for beat ${beatID}`);
         }
-        if (providerBeatID !== undefined && providerBeatID !== beatID) {
-          throw new Error(`allocation section ${sectionIndex + 1} assigns beat ${String(providerBeatID)} instead of ${beatID}`);
-        }
-        if (globalPosition !== undefined && (!Number.isInteger(globalPosition) || Number(globalPosition) < 0)) {
-          throw new Error(`allocation section ${sectionIndex + 1} has invalid position`);
-        }
-        if (providerSectionID !== undefined && (typeof providerSectionID !== "string" || !providerSectionID.trim())) {
-          throw new Error(`allocation section ${sectionIndex + 1} has invalid sectionID`);
-        }
-        if (suppliedBudget !== undefined && (!Number.isInteger(suppliedBudget) || Number(suppliedBudget) < 1)) {
-          throw new Error(`allocation section ${sectionIndex + 1} has invalid allocatedWordBudget`);
-        }
+        // Historical responses may echo server-owned metadata. The validated
+        // parent beatIndex and section array order take precedence over it.
         const position = allocationPosition++;
-        if (globalPosition !== undefined && Number(globalPosition) !== position) {
-          throw new Error(`allocation section ${sectionIndex + 1} has non-canonical position ${String(globalPosition)}; expected ${position}`);
-        }
         const canonicalID = allocationSectionID(position);
         return {
           sectionID: canonicalID,
@@ -4608,7 +4587,7 @@ ${renderRequiredRecipeCoverage(obligations)}
 
 ${causalMode ? `## Causal architecture response contract
 Return one coherent book-level architecture and exactly one concrete development for every supplied Story Arc beat. Return only the architecture fields and beatDevelopments with beatIndex and development; do not return allocations, counts, containers, word budgets, or allocation rationales.` : `## Allocation contract
-Return exactly one allocation for every ordered beat using the existing schema. Return an ordered section object for every planned section. Each section must perform distinct dramatic work and include the substantive developments needed to support its proposed sections. Each object must include a stable sectionID, global position, storyArcBeatID, complete coreSummary, dramatic event, resulting change, dramatic function, container type, and allocatedWordBudget. These fields establish the authoritative section-by-section story structure; do not use anonymous counts or leave events for final generation. Preserve accepted sections and do not allocate padding. The server canonicalizes IDs, order, containers, and budgets deterministically and retains legacy count checkpoints. Do not pack all story-wide obligations into the first beat.
+Return exactly one allocation for every ordered beat using the existing schema. Return an ordered section object for every planned section. Each section must perform distinct dramatic work and include the substantive developments needed to support its proposed sections. Each object must include a complete coreSummary, dramatic event, resulting change, dramatic function, and container type. These fields establish the authoritative section-by-section story structure; do not use anonymous counts or leave events for final generation. Preserve accepted sections and do not allocate padding. The server derives section IDs, beat IDs, positions, and word budgets from the supplied beatIndex, section order, and container. Do not return those server-owned fields. Do not pack all story-wide obligations into the first beat.
 
 ${containerBudgetInstructions}
 Choose each container from the narrative workload of that individual section: a scene is one focused movement, developedScene contains several connected movements, sceneSequence is a linked sequence, setPiece is a sustained high-complexity event, and chapter is reserved for multiple substantial movements that justify its larger word budget. Do not assign every section the largest container merely to reach the novel target; use the smallest container that can carry the planned work. Return JSON only.`}`;
@@ -4643,7 +4622,7 @@ Choose each container from the narrative workload of that individual section: a 
     } : {}),
     existingSectionsByBeat,
     existingUnlinkedSections,
-    ...(!causalMode ? { allocation: "Return one ordered sections array for every supplied Story Arc beat. Each section must contain sectionID, position, storyArcBeatID, coreSummary, event, resultingChange, dramaticFunction, container, and allocatedWordBudget. The array length is the allocation; do not return minSections or containerCounts. Preserve accepted existing work and return an empty array for a beat already covered." } : {}),
+    ...(!causalMode ? { allocation: "Return one ordered sections array for every supplied Story Arc beat. Each section must contain only coreSummary, event, resultingChange, dramaticFunction, and container. The server supplies section IDs, positions, beat IDs, and word budgets. The array length is the allocation; do not return minSections or containerCounts. Preserve accepted existing work and return an empty array for a beat already covered." } : {}),
     ...(!causalMode && isNovel ? { containerWordTargets: NOVEL_CONTAINER_WORD_TARGETS,
       firstPassWordGoal: NOVEL_FIRST_PASS_WORD_GOAL, minimumNovelWords: NOVEL_PREFERRED_MIN_WORDS, maximumNovelWords: NOVEL_MAX_WORDS } : {}),
     hint: req.hint ?? null,
