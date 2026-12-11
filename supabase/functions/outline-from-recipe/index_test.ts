@@ -212,6 +212,10 @@ import {
   recoverableAllocationEntryCount,
   recoverableAllocationEntries,
   normalizeDramaticFunction,
+  normalizeDramaticFunctionForBeat,
+  assertAllocationReadyForExpansion,
+  replayPaidAllocation,
+  narrativeOnlyExpansion,
   allocationOutputTokenBudget,
   ALLOCATION_BASE_OUTPUT_TOKENS,
   ALLOCATION_TOKENS_PER_SECTION,
@@ -1096,7 +1100,10 @@ Deno.test("section allocation derives counts and containers from ordered narrati
   assertEquals(first.containerCounts, { scene: 1, developedScene: 1, setPiece: 0, sceneSequence: 0, chapter: 0 });
   const schema: any = allocationSchemaForFormat(sparseRequest as any);
   assertEquals(schema.properties.allocations.items.required, ["beatIndex", "sections", "rationale"]);
-  assertEquals(schema.properties.allocations.items.properties.sections.items.required, ["sectionID", "position", "storyArcBeatID", "coreSummary", "event", "resultingChange", "dramaticFunction", "container", "allocatedWordBudget"]);
+  assertEquals(schema.properties.allocations.items.properties.sections.items.required, ["coreSummary", "event", "resultingChange", "dramaticFunction", "container"]);
+  for (const field of ["sectionID", "position", "storyArcBeatID", "allocatedWordBudget"]) {
+    assertEquals(field in schema.properties.allocations.items.properties.sections.items.properties, false);
+  }
 });
 
 Deno.test("allocation identity is canonical, stable, and budget-owned", () => {
@@ -9076,4 +9083,102 @@ Deno.test("semantic verifier canonicalizes an exact quote mislabeled to another 
   }) as any);
   assertEquals(result.unsatisfied, []);
   assertEquals(result.beats[0].obligations[0].field, "resultingChange");
+});
+
+Deno.test("historical allocation response ignores redundant provider metadata and preserves all events", () => {
+  // Reproduces the two Luna production failure shapes: one-based position
+  // and a copied/stitched UUID under an otherwise valid parent beatIndex.
+  const beats = [{ id: "canonical-A" }, { id: "canonical-B" }];
+  const plan = parseAndValidateAllocation(JSON.stringify({ allocations: [
+    { beatIndex: 1, rationale: "second", sections: [
+      { sectionID: "invented", position: 2, storyArcBeatID: "canonical-A", allocatedWordBudget: -1,
+        coreSummary: "Second core.", event: "Second event.", resultingChange: "Second outcome.", dramaticFunction: "resolution", container: "chapter" },
+    ] },
+    { beatIndex: 0, rationale: "first", sections: [
+      { sectionID: "invented", position: 1, storyArcBeatID: "corrupted-UUID", allocatedWordBudget: 99999,
+        coreSummary: "First core.", event: "First event.", resultingChange: "First outcome.", dramaticFunction: "setup", container: "scene" },
+    ] },
+  ] }), beats);
+  const sections = [...plan.values()].flatMap((beat) => beat.plannedSections ?? []);
+  assertEquals(sections.map((s) => s.position), [0, 1]);
+  assertEquals(sections.map((s) => s.sectionID), [allocationSectionID(0), allocationSectionID(1)]);
+  assertEquals(sections.map((s) => s.storyArcBeatID), beats.map((b) => b.id));
+  assertEquals(sections.map((s) => s.allocatedWordBudget), [1000, 4200]);
+  assertEquals(sections.map((s) => s.coreSummary), ["First core.", "Second core."]);
+  assertEquals(sections.map((s) => s.event), ["First event.", "Second event."]);
+});
+
+Deno.test("named allocation capacity blocks paid expansion of a ten-beat synopsis but accepts a 120050-word plan", () => {
+  const beats = Array.from({ length: 10 }, (_, i) => ({ id: "beat-" + i }));
+  const request = { ...sparseRequest, requestedFormat: "novel", existingSections: [],
+    arcTemplate: { ...sparseRequest.arcTemplate, beats } } as any;
+  const make = (containers: string[][]) => parseAndValidateAllocation(JSON.stringify({ allocations: beats.map((_, beatIndex) => ({
+    beatIndex, rationale: "Distinct developments",
+    sections: containers[beatIndex].map((container, i) => ({
+      coreSummary: "Core " + beatIndex + "/" + i, event: "Event " + beatIndex + "/" + i,
+      resultingChange: "Change " + beatIndex + "/" + i, dramaticFunction: "complication", container,
+    })),
+  })) }), beats);
+  const short = make([["chapter"],["developedScene"],["sceneSequence"],["setPiece"],["developedScene"],["scene"],["developedScene"],["setPiece"],["setPiece"],["chapter"]]);
+  assertThrows(() => assertAllocationReadyForExpansion(short, request), Error, "26600");
+  const containers = [...Array(4).fill("developedScene"), ...Array(7).fill("setPiece"), ...Array(7).fill("sceneSequence"), ...Array(16).fill("chapter")];
+  const groups = beats.map((_, i) => containers.slice(Math.floor(i * 34 / 10), Math.floor((i + 1) * 34 / 10)));
+  const full = make(groups);
+  assertAllocationReadyForExpansion(full, request);
+  assertEquals([...full.values()].reduce((total, beat) => total + (beat.plannedSections ?? []).reduce((n, s) => n + s.allocatedWordBudget, 0), 0), 120050);
+  // Existing prose contributes once; short stories retain their own contract.
+  assertAllocationReadyForExpansion(short, { ...request, requestedFormat: "shortStory" });
+});
+
+Deno.test("beat-specific classification normalizes without changing narrative ownership", () => {
+  const beat = { id: "opening", role: "setup", label: "Opening" };
+  assertEquals(normalizeDramaticFunctionForBeat("crisis", beat, "Three Act"), "setup");
+  const plan = parseAndValidateAllocation(JSON.stringify({ allocations: [
+    { beatIndex: 0, rationale: "opening", sections: [{ coreSummary: "Core.", event: "The first event.", resultingChange: "The state changes.", dramaticFunction: "crisis", container: "scene" }] },
+  ] }), [beat]);
+  const normalized = normalizeAllocationSectionIdentity(plan, [beat], "Three Act").get(beat.id)!.plannedSections![0];
+  assertEquals(normalized.dramaticFunction, "setup");
+  assertEquals(normalized.event, "The first event.");
+  assertEquals(normalized.coreSummary, "Core.");
+});
+
+Deno.test("known technical expansion boilerplate is stripped while narrative content survives", () => {
+  const actual = narrativeOnlyExpansion("Mara opens the door. This dramatizes the coreSummary and dramaticEvent of allocation_section_001 (position 0, chapter container, 4200-word budget, storyArcBeatID abc). The guard leaves as the resultingChange. This satisfies R6, R7, R8 with unmistakable action.", "Core.");
+  assertEquals(actual, "Mara opens the door. The guard leaves.");
+  assertEquals(narrativeOnlyExpansion("This preserves the coreSummary and dramaticEvent of allocation_section_002.", "Core."), "Core.");
+});
+
+Deno.test("paid allocation replay checks ownership and settlement, then canonicalizes saved JSON", async () => {
+  const beats = [{ id: "canonical", role: "setup" }];
+  const request = { ...sparseRequest, requestedFormat: "shortStory", arcTemplate: { ...sparseRequest.arcTemplate, beats } } as any;
+  const checkpoint = { attemptKey: "run:allocation:attempt:2", finishReason: "stop", content: JSON.stringify({ allocations: [
+    { beatIndex: 0, rationale: "opening", sections: [{ position: 1, storyArcBeatID: "bad", coreSummary: "Core.", event: "Event.", resultingChange: "Change.", dramaticFunction: "setup", container: "scene" }] },
+  ] }) };
+  const filters: Record<string, unknown> = {};
+  const mock = (status: string) => ({ from(table: string) {
+    assertEquals(table, "generation_provider_attempts");
+    const builder = { select(_columns: string) { return builder; },
+      eq(key: string, value: unknown) { filters[key] = value; return builder; },
+      async maybeSingle() { return { data: { status, action: "outline-plan-retry", usage_event_id: "usage", settled_charge_credits: 1 }, error: null }; },
+    };
+    return builder;
+  } });
+  const result = await replayPaidAllocation(mock("feature_validation_failed"), "user", "run", checkpoint, request);
+  assertEquals(result?.get("canonical")?.plannedSections?.[0].position, 0);
+  assertEquals(result?.get("canonical")?.plannedSections?.[0].event, "Event.");
+  assertEquals(filters.user_id, "user");
+  assertEquals(filters.feature_run_id, "run");
+  assertEquals(filters.attempt_key, checkpoint.attemptKey);
+  assertEquals(await replayPaidAllocation(mock("settled"), "user", "run", { ...checkpoint, finishReason: "length" }, request), null);
+  await assertRejects(() => replayPaidAllocation(mock("pending"), "user", "run", checkpoint, request), Error, "settlement is unverified");
+});
+
+Deno.test("only known historical metadata failure and typed allocation shortfall are resumable", () => {
+  const base = { status: "failed", credit_cost_charged: 3.647808, error_code: "server_error",
+    planning_state: { phase: "allocation_response_received", nextAction: "outline-plan", allocationProviderCheckpoint: { content: "{}" } },
+    diagnostics: { planningRecoveryAttempts: 0 } };
+  assertEquals(isRetryablePlanningCheckpointFailure({ ...base, error: "allocation planner failed validation after retry: allocation section 2 assigns beat bad instead of canonical" }), true);
+  assertEquals(isRetryablePlanningCheckpointFailure({ ...base, error: "unrelated error" }), false);
+  assertEquals(isRetryablePlanningCheckpointFailure({ ...base, error_code: "allocation_budget_constraint" }), true);
+  assertEquals(isRetryablePlanningCheckpointFailure({ ...base, error_code: "allocation_budget_constraint", diagnostics: { planningRecoveryAttempts: 1 } }), false);
 });
