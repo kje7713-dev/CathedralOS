@@ -256,9 +256,19 @@ begin
   v_lineage_id := nullif(p_snapshot_json #>> '{project,lineageID}', '')::uuid;
   -- Hold the same outline lock as Accept All while composing and writing the
   -- snapshot. An upload must be either before or after the acceptance commit.
-  select * into v_outline from public.outlines
-    where user_id = p_user_id and local_project_id = upper(p_local_project_id)
-    order by updated_at desc, id limit 1 for update;
+  select o.* into v_outline from public.outlines o
+    left join lateral (
+      select coalesce(r.completed_at, r.updated_at) as accepted_at
+      from public.outline_accept_runs r
+      where r.outline_id = o.id and r.user_id = p_user_id and r.sections_total > 0
+        and r.sections_done = r.sections_total and r.sections_failed = 0
+        and r.status in ('completed', 'pending', 'running')
+      order by accepted_at desc, r.id desc limit 1
+    ) commitment on true
+    where o.user_id = p_user_id and o.local_project_id = upper(p_local_project_id)
+    order by commitment.accepted_at desc nulls last,
+      (o.id::text = lower(p_snapshot_json #>> '{outlines,0,id}')) desc nulls last, o.id
+    limit 1 for update of o;
   v_input_outlines := coalesce(p_snapshot_json->'outlines', '[]'::jsonb);
   select value, ordinal::integer into v_input_outline, v_input_ordinal
     from jsonb_array_elements(v_input_outlines) with ordinality i(value, ordinal)
@@ -279,7 +289,8 @@ begin
     -- A deliberate client summary edit carries the current snapshot revision.
     -- Older clients neither send a revision nor the split summaries.
     if v_current and v_revision is not null then
-      update public.outline_sections s set expanded_summary = c.value->>'expandedSummary'
+      update public.outline_sections s
+        set expanded_summary = c.value->>'expandedSummary', summary = c.value->>'expandedSummary'
         from jsonb_array_elements(coalesce(v_input_outline->'sections', '[]'::jsonb)) c
         where s.outline_id = v_outline.id and s.status = 'accepted'
           and lower(c.value->>'id') = s.id::text

@@ -1018,6 +1018,7 @@ final class DataDurabilityCoordinator: ObservableObject {
         context: ModelContext,
         projectID: UUID? = nil,
         lineageID: UUID? = nil,
+        service: any SectionEmbedServicing = SectionEmbedService(),
         onProjectRefreshed: ((UUID, UUID?) -> Void)? = nil,
         onAcceptAllCompleted: (() -> Void)? = nil
     ) {
@@ -1033,6 +1034,15 @@ final class DataDurabilityCoordinator: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
+                // Pull the committed receipt first. If the worker stopped
+                // between relational commit and snapshot publication, this
+                // read can recover that derivative from the accepted rows.
+                let currentReceipt: AcceptOutlineSectionsResult?
+                if let acceptanceRevision = recovery.acceptanceRevision {
+                    currentReceipt = try? await service.acceptAllStatus(runID: acceptanceRevision.uuidString.lowercased())
+                } else {
+                    currentReceipt = nil // Older server without revisions.
+                }
                 let report = try await self.projectSyncService.restoreProject(
                     localProjectID: recovery.projectID,
                     projectLineageID: recovery.lineageID,
@@ -1040,9 +1050,9 @@ final class DataDurabilityCoordinator: ObservableObject {
                     includeTombstoned: false
                 )
                 try self.verifyAcceptedSections(
-                    recovery.acceptedSectionIDs,
-                    expectedContent: recovery.acceptedSectionContent,
-                    acceptedRevision: recovery.acceptanceRevision,
+                    currentReceipt?.acceptedSectionIDs ?? recovery.acceptedSectionIDs,
+                    expectedContent: currentReceipt?.acceptedSectionContent ?? recovery.acceptedSectionContent,
+                    acceptedRevision: currentReceipt?.acceptanceRevision ?? recovery.acceptanceRevision,
                     outlineID: recovery.outlineID,
                     in: context
                 )

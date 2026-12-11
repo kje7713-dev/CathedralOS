@@ -598,7 +598,7 @@ final class AcceptAllLifecycleTests: XCTestCase {
         XCTAssertTrue(reopened.acceptRefreshRecoveryAvailable)
         XCTAssertTrue(reopened.wasAcceptedSuggestionRun(suggestionID))
         XCTAssertFalse(reopened.wasAcceptedSuggestionRun("another-draft"))
-        reopened.retryAcceptAllRefresh(context: context)
+        reopened.retryAcceptAllRefresh(context: context, service: service)
         for _ in 0..<40 where reopened.acceptRefreshRecoveryAvailable {
             try await Task.sleep(nanoseconds: 50_000_000)
         }

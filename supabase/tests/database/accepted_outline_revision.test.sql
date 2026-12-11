@@ -1,5 +1,5 @@
 begin;
-select plan(12);
+select plan(13);
 
 insert into auth.users(id,email) values
   ('00000000-0000-0000-0000-000000009181','outline-revision@example.invalid');
@@ -78,6 +78,9 @@ select is(current_setting('test.outline_current')::jsonb #>> '{outlines,0,sectio
   'a deliberate expansion edit retains the allocation-owned core');
 select is((select expanded_summary from public.outline_sections where id='00000000-0000-0000-0000-000000009186'),
   'Deliberate edit','a deliberate edit from the current revision reaches relational prose input');
+
+select is((select summary from public.outline_sections where id='00000000-0000-0000-0000-000000009186'),
+  'Deliberate edit','subsequent stale syncs restore the same accepted summary the editor saved');
 
 select * from finish();
 rollback;

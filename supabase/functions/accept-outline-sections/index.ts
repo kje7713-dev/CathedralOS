@@ -1,5 +1,4 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
-import { acceptRunTerminalOutcome } from "./_outcome.ts";
 import { canonicalUUID } from "../_shared/uuid.ts";
 import { deriveRecipeObligations, obligationCoverage } from "../outline-from-recipe/_recipe_obligations.ts";
 export { canonicalUUID };
@@ -194,16 +193,16 @@ export async function hashCanonicalRecipe(
 /**
  * PR 12 (recipe-to-acceptance recovery arc): canonical server-side request
  * fingerprint for Accept All idempotency. Stable canonical JSON serialization
- * of the immutable request body, with `idempotency_key` excluded so the
- * fingerprint itself does not include the key used to look up its row.
- *
- * Identical inputs → identical fingerprint. Different inputs (any field,
- * key order, or recipe content) → different fingerprint.
+ * of the immutable review, excluding the lookup key and advisory positions.
+ * The accepted array order is authoritative. A repeat tap after a refresh
+ * can see a different starting offset; the persisted IDs keep their prior
+ * order, while rearranging the actual request array remains a conflict.
  */
 export async function computeRequestFingerprint(body: RequestBody): Promise<string> {
-  const { idempotency_key: _ignored, ...rest } = body;
+  const { idempotency_key: _ignored, sections, ...rest } = body;
+  const orderedSections = sections.map(({ position: _advisoryPosition, ...section }) => section);
   const bytes = new TextEncoder().encode(
-    JSON.stringify(canonicalizeJSON(rest)),
+    JSON.stringify(canonicalizeJSON({ ...rest, sections: orderedSections })),
   );
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(
@@ -582,7 +581,18 @@ export function mergeSectionsByCanonicalID(
   return Array.from(byID.values());
 }
 
-async function mergeSectionsIntoSnapshot(
+async function latestCommittedAcceptanceID(db: ReturnType<typeof admin>, outlineID: string, userID: string): Promise<string | null> {
+  const { data: latest, error } = await db.from("outline_accept_runs").select("id")
+    .eq("outline_id", outlineID).eq("user_id", userID).eq("status", "completed")
+    .not("completed_at", "is", null)
+    .order("completed_at", { ascending: false })
+    .order("updated_at", { ascending: false })
+    .order("id", { ascending: false }).limit(1).maybeSingle();
+  if (error) throw new Error("Could not determine the latest acceptance revision");
+  return latest?.id == null ? null : canonicalUUID(String(latest.id));
+}
+
+export async function mergeSectionsIntoSnapshot(
   db: ReturnType<typeof admin>,
   request: RequestBody,
   userID: string,
@@ -610,13 +620,16 @@ async function mergeSectionsIntoSnapshot(
         `Could not update project snapshot: no snapshot found for project ${request.project_id}`,
       );
     }
+    const latestRevision = await latestCommittedAcceptanceID(db, request.outline_id, userID);
+    if (latestRevision !== canonicalUUID(runID)) return; // A newer worker owns publication.
     const { data: rows, error: rowsError } = await db.from("outline_sections")
       .select(
         "id,position,title,summary,core_summary,expanded_summary,container,pov,terminal_beat,entry_state,dramatic_event,resulting_change,terminal_state,status,parent_id,story_arc_beat_id,target_words,target_words_min,target_words_max,recipe_requirement_ids",
       )
       .eq("outline_id", request.outline_id)
-      .in("id", request.sections.map((section) => section.id));
-    if (rowsError || rows?.length !== request.sections.length) {
+      .neq("status", "deleted");
+    const incomingIDs = new Set(request.sections.map((section) => canonicalUUID(section.id)));
+    if (rowsError || rows?.filter((row) => incomingIDs.has(canonicalUUID(String(row.id)))).length !== incomingIDs.size) {
       throw new Error(`Could not read all accepted sections: ${rowsError?.message ?? "section count mismatch"}`);
     }
     const payload = structuredClone(snapshot.snapshot_json) as Record<
@@ -626,18 +639,36 @@ async function mergeSectionsIntoSnapshot(
     const outlines = Array.isArray(payload.outlines)
       ? payload.outlines as Record<string, unknown>[]
       : [];
-    const outline = outlines.find((candidate) =>
+    let outline = outlines.find((candidate) =>
       canonicalUUID(String(candidate.id)) === canonicalUUID(request.outline_id)
     );
     if (!outline) {
-      throw new Error(
-        `Could not update project snapshot: outline ${request.outline_id} not found in snapshot`,
-      );
+      // The device may have accepted before the initial empty outline reached
+      // its snapshot. Rebuild that shell from the already committed owner row.
+      const { data: committedOutline, error: outlineError } = await db.from("outlines")
+        .select("id,name,local_project_id,lineage_id,story_arc_id")
+        .eq("id", request.outline_id).eq("user_id", userID).maybeSingle();
+      if (outlineError || !committedOutline) throw new Error("Could not read the accepted outline");
+      outline = {
+        id: committedOutline.id,
+        name: committedOutline.name,
+        localProjectID: committedOutline.local_project_id,
+        lineageID: committedOutline.lineage_id,
+        storyArcID: committedOutline.story_arc_id,
+        sections: [],
+      };
+      outlines.push(outline);
+      payload.outlines = outlines;
     }
     const existing = Array.isArray(outline.sections)
       ? outline.sections as Record<string, unknown>[]
       : [];
-    const replacements = (rows ?? []).map((row) => ({
+    const alreadyPublished = canonicalUUID(String(outline.acceptanceRevision ?? "")) === latestRevision;
+    const existingByID = new Map(existing.map((section) => [canonicalUUID(String(section.id)), section]));
+    const replacements = (rows ?? []).filter((row) =>
+      incomingIDs.has(canonicalUUID(String(row.id))) ||
+      (row.status === "accepted" && !existingByID.has(canonicalUUID(String(row.id))))
+    ).map((row) => ({
       id: canonicalUUID(String(row.id)),
       position: row.position,
       title: row.title,
@@ -663,8 +694,14 @@ async function mergeSectionsIntoSnapshot(
         ? row.recipe_requirement_ids
         : [],
     }));
-    outline.acceptanceRevision = canonicalUUID(runID);
-    outline.sections = mergeSectionsByCanonicalID(existing, replacements).sort((
+    outline.acceptanceRevision = latestRevision;
+    // Current relational rows include deliberate edits from the matching
+    // revision. Keep snapshot-only fields, never stale receipt fields.
+    const repair = replacements.map((saved) => {
+      const shown = existingByID.get(saved.id);
+      return alreadyPublished && shown ? { ...shown, ...saved } : saved;
+    });
+    outline.sections = mergeSectionsByCanonicalID(existing, repair).sort((
       a,
       b,
     ) => Number(a.position ?? 0) - Number(b.position ?? 0));
@@ -680,6 +717,30 @@ async function mergeSectionsIntoSnapshot(
     if (updated) return;
   }
   throw new Error("Project snapshot revision changed during acceptance; retry with the latest snapshot");
+}
+
+export async function snapshotIncludesReceipt(
+  snapshot: unknown, outlineID: string, receipt: Awaited<ReturnType<typeof acceptedSectionContentReceipt>>,
+): Promise<boolean> {
+  const outlines = (snapshot as { outlines?: unknown } | null)?.outlines;
+  if (!Array.isArray(outlines) || receipt.length === 0) return false;
+  const outline = outlines.find((candidate) => canonicalUUID(String(candidate?.id)) === canonicalUUID(outlineID));
+  if (!isUUID(outline?.acceptanceRevision) || !Array.isArray(outline.sections)) return false;
+  const byID = new Map(outline.sections.map((section: any) => [canonicalUUID(String(section?.id)), section]));
+  const matches = [];
+  for (const expected of receipt) {
+    const section: any = byID.get(expected.id);
+    if (!section || section.position !== expected.position || section.status === "deleted") return false;
+    matches.push({
+      id: expected.id, position: expected.position,
+      core_summary: typeof section.coreSummary === "string" ? section.coreSummary : null,
+      expanded_summary: typeof section.expandedSummary === "string" ? section.expandedSummary : null,
+    });
+  }
+  const observed = await acceptedSectionContentReceipt(matches);
+  return observed.every((section, index) =>
+    section.core_digest === receipt[index].core_digest && section.expanded_digest === receipt[index].expanded_digest
+  );
 }
 
 async function runJob(runID: string, userID: string) {
@@ -777,37 +838,13 @@ async function runJob(runID: string, userID: string) {
         `Atomic Accept All commit failed server-side: ${commit.error ?? "unknown"}`,
       );
     }
-    // PR 15 (continued): the project snapshot is a derived view of the
-    // relational rows. Run the snapshot merge AFTER the atomic commit
-    // succeeds — if it fails, the run is marked failed but the
-    // authoritative section writes (already committed) remain. A retry of
-    // the same run/request will reconcile the snapshot without losing
-    // positions (commit_outline_accept_run is idempotent).
-    let snapshotError: string | null = null;
+    // The relational commit already marked the run completed transactionally.
+    // Do not reverse it or move completed_at if the derivative write fails;
+    // a later owned status pull can publish the accepted rows without replay.
     try {
       await mergeSectionsIntoSnapshot(db, normalizedRequest, userID, runID);
     } catch (err) {
-      snapshotError = err instanceof Error ? err.message : String(err);
-      console.error("[accept-outline-sections] snapshot merge failed", err);
-    }
-    const committedDone = Number(commit.sections_done ?? normalizedSections.length);
-    if (snapshotError) {
-      // Relational Accept All is already committed. Keep the durable run
-      // retryable rather than reporting a terminal failure for a derived-view
-      // repair; the next worker invocation re-runs the idempotent snapshot RPC.
-      await db.from("outline_accept_runs").update({
-        status: "pending", sections_done: committedDone, sections_failed: 0,
-        error: `snapshot_repair_pending: ${snapshotError}`.slice(0, 2000),
-        completed_at: null,
-      }).eq("id", runID);
-      // Polling resumes the bounded repair. Do not recursively start workers
-      // while a snapshot remains unavailable or another writer is active.
-    } else {
-      const outcome = acceptRunTerminalOutcome(0, null, null);
-      await db.from("outline_accept_runs").update({
-        status: outcome.status, sections_done: committedDone, sections_failed: 0,
-        error: outcome.error, completed_at: new Date().toISOString(),
-      }).eq("id", runID);
+      console.error("[accept-outline-sections] completed receipt still needs snapshot publication", err);
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -838,7 +875,7 @@ Deno.serve(async (req) => {
       }
       const { data: accepted, error } = await db.from("outline_accept_runs")
         .select("id").eq("user_id", identity.user.id).eq("status", "completed")
-        .eq("request_json->>suggestion_run_id", suggestionRunID.toLowerCase()).limit(1);
+        .ilike("request_json->>suggestion_run_id", suggestionRunID).limit(1);
       if (error) return errorResponse("db_error", "Could not read acceptance state", 500);
       return response({ accepted: (accepted?.length ?? 0) > 0 });
     }
@@ -866,6 +903,24 @@ Deno.serve(async (req) => {
       // A later explicit delete may remove a completed run's sections. Keep
       // the original ID receipt so the device cannot mistake that for a restore.
       receiptContent = await acceptedSectionContentReceipt(rows ?? []);
+      // The relational RPC can complete just before the worker is killed.
+      // Repair a missing derivative on a later authenticated receipt pull,
+      // using only already accepted DB rows; no planning job is started.
+      if (receiptContent.length === receiptIDs.length && run.request_json?.acceptance_contract_version === 1) {
+        const request = run.request_json as RequestBody;
+        const { data: snapshot, error: readSnapshotError } = await db.from("project_snapshots")
+          .select("snapshot_json").eq("user_id", identity.user.id)
+          .eq("local_project_id", request.project_id).order("updated_at", { ascending: false })
+          .limit(1).maybeSingle();
+        if (!readSnapshotError && snapshot &&
+            !await snapshotIncludesReceipt(snapshot.snapshot_json, request.outline_id, receiptContent)) {
+          try {
+            await mergeSectionsIntoSnapshot(db, request, identity.user.id, run.id);
+          } catch (err) {
+            console.error("[accept-outline-sections] committed snapshot pull repair failed", err);
+          }
+        }
+      }
     }
     return response({
       run_id: run.id,
