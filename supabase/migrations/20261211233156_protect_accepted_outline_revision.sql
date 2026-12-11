@@ -254,6 +254,11 @@ declare
   v_result public.project_snapshots;
 begin
   v_lineage_id := nullif(p_snapshot_json #>> '{project,lineageID}', '')::uuid;
+  -- Match the accept-worker snapshot UPDATE / outline-extraction trigger's
+  -- lock order. Taking the outline lock first could deadlock that writer.
+  perform 1 from public.project_snapshots ps
+    where ps.user_id = p_user_id and ps.local_project_id = upper(p_local_project_id)
+    for update;
   -- Hold the same outline lock as Accept All while composing and writing the
   -- snapshot. An upload must be either before or after the acceptance commit.
   select o.* into v_outline from public.outlines o
