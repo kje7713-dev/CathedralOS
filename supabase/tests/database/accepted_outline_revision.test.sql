@@ -37,7 +37,7 @@ begin
       {"id":"00000000-0000-0000-0000-000000009182","acceptanceRevision":"00000000-0000-0000-0000-000000009187",
         "sections":[{"id":"00000000-0000-0000-0000-000000009186","summary":"Stale","coreSummary":"Stale core","expandedSummary":"Stale expansion","position":8}]},
       {"id":"00000000-0000-0000-0000-000000009188","localProjectID":"00000000-0000-0000-0000-000000009183",
-       "lineageID":"00000000-0000-0000-0000-000000009184","name":"Sibling","sections":[]}
+       "lineageID":"00000000-0000-0000-0000-000000009189","name":"Sibling","sections":[]}
     ]}'
   );
   perform set_config('test.outline_stale', v_snapshot.snapshot_json::text, true);
