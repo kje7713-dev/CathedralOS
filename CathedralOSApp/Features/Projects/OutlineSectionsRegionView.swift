@@ -984,10 +984,20 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             // 3 + 4. recover only a completed run whose idempotency key
             //    matches that exact request. `findRun` is best-effort and
             //    returns nil when no match exists.
-            guard let job = try await service.findRun(
+            // Exact identity is preferred. After termination, however, the
+            // durable local metadata may be absent and the original model key
+            // cannot be reconstructed from the current picker preference. Ask
+            // the authenticated backend for a checkpoint tied to this project
+            // lineage rather than silently hiding paid recoverable work.
+            let exactJob = try await service.findRun(
                 projectID: projectID,
                 idempotencyKey: request.idempotencyKey
-            ),
+            )
+            let job = exactJob ?? (try await service.findRecoverableRun(
+                projectID: projectID,
+                projectLineageID: project.stableLineageID
+            ))
+            guard let job,
             (job.status == "completed" ||
                 DataDurabilityCoordinator.hasPaidSavedSuggestionWork(job) ||
                 DataDurabilityCoordinator.hasRecoverableSuggestionCheckpoint(job)),
