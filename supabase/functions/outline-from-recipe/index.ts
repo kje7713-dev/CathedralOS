@@ -5753,11 +5753,11 @@ export async function isRecoverableIntegratedExtractionRun(
   }
 }
 
-// Supabase Free-plan Edge Functions have a 150s wall-clock limit. Leave
-// margin for request setup, billing settlement, and the durable checkpoint;
-// a 150s provider deadline can be killed by the platform before it throws.
-export const SUPABASE_FREE_WALL_CLOCK_MS = 150_000;
-export const OUTLINE_PROVIDER_TIMEOUT_MS = 130_000;
+// StoryDonkey runs on Supabase's paid Edge Functions tier, whose hosted
+// worker wall-clock limit is 400s. Keep margin for billing settlement and the
+// durable checkpoint after the provider returns.
+export const SUPABASE_PAID_WALL_CLOCK_MS = 400_000;
+export const OUTLINE_PROVIDER_TIMEOUT_MS = 300_000;
 // The selected GPT-5.4 mini deployment rejects larger structured completion
 // budgets. Keep this at the verified 16K provider ceiling; planning scale is
 // controlled by the bounded expansion stages rather than an invalid request.
@@ -5772,7 +5772,9 @@ export const INTEGRATED_EXTRACTION_OUTPUT_BUDGET = 20_000;
 export const MAX_INTEGRATED_CREATIVE_ATTEMPTS = 2;
 export const MAX_INTEGRATED_EXTRACTION_ATTEMPTS = 2;
 export const MAX_INTEGRATED_EXTRACTION_RECOVERIES = 1;
-const SUGGESTION_LEASE_MS = 3 * 60 * 1000;
+// A five-minute provider deadline needs a longer lease so the watchdog cannot
+// reclaim a live background worker before it can persist its terminal state.
+const SUGGESTION_LEASE_MS = 7 * 60 * 1000;
 export const MAX_SUGGESTION_ATTEMPTS = 5;
 export const MAX_SUGGESTION_NO_PROGRESS_MS = 10 * 60 * 1000;
 

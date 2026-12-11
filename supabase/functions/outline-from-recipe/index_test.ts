@@ -228,7 +228,7 @@ import {
   INTEGRATED_EXTRACTION_REASONING_EFFORT,
   INTEGRATED_EXTRACTION_OUTPUT_BUDGET,
   estimateOutlinePlanningCost,
-  SUPABASE_FREE_WALL_CLOCK_MS,
+  SUPABASE_PAID_WALL_CLOCK_MS,
   MAX_SUGGESTION_NO_PROGRESS_MS,
   returnSuggestionRunToPending,
   continuationHeaders,
@@ -7861,9 +7861,9 @@ Deno.test("scheduler recovery delay never terminalizes a saved checkpoint", () =
   }, now), null);
 });
 
-Deno.test("outline provider deadline leaves margin before Supabase Free wall clock", () => {
-  assertEquals(OUTLINE_PROVIDER_TIMEOUT_MS < SUPABASE_FREE_WALL_CLOCK_MS, true);
-  assertEquals(SUPABASE_FREE_WALL_CLOCK_MS - OUTLINE_PROVIDER_TIMEOUT_MS, 20_000);
+Deno.test("outline provider deadline leaves margin before Supabase paid wall clock", () => {
+  assertEquals(OUTLINE_PROVIDER_TIMEOUT_MS < SUPABASE_PAID_WALL_CLOCK_MS, true);
+  assertEquals(SUPABASE_PAID_WALL_CLOCK_MS - OUTLINE_PROVIDER_TIMEOUT_MS, 100_000);
 });
 
 Deno.test("outline billing estimate remains bounded while Luna Fast owns provider output ceiling", () => {
