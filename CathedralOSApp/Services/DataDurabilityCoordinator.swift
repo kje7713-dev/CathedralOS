@@ -1039,9 +1039,20 @@ final class DataDurabilityCoordinator: ObservableObject {
               let planningState = job.planningState,
               case let .string(nextAction)? = planningState["nextAction"] else { return false }
         guard !nextAction.isEmpty else { return false }
+        // Historical allocation metadata failures are recoverable only with
+        // the paid raw allocation checkpoint; unrelated server errors are not.
+        if job.errorCode == "server_error",
+           case let .string(phase)? = planningState["phase"],
+           phase == "allocation_response_received",
+           planningState["allocationProviderCheckpoint"] != nil,
+           let error = job.error,
+           error.contains("allocation section "),
+           ["assigns beat", "has non-canonical position", "has invalid position", "has invalid sectionID", "has invalid allocatedWordBudget"].contains(where: { error.contains($0) }) {
+            return ["outline-plan", "outline-plan-retry"].contains(nextAction)
+        }
         let recoverableCodes = Set([
             "insufficient_credits", "provider_output_exhausted", "provider_timeout",
-            "provider_outage", "provider_error", "failed_expansion",
+            "provider_outage", "provider_error", "failed_expansion", "allocation_budget_constraint",
         ])
         if job.errorCode == "insufficient_credits" { return true }
         let planningAction = ["outline-plan", "outline-plan-retry", "outline-suggestions"].contains(nextAction) ||
