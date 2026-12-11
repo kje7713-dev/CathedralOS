@@ -256,12 +256,16 @@ struct OutlineSuggestionJob: Codable {
     let leaseExpiresAt: String?
     let storyBlueprint: JSONValue?
     let planningPath: String?
+    /// The server-owned request and original idempotency identity are returned
+    /// for cold-relaunch recovery. They must not be rebuilt from picker state.
+    let request: OutlineSuggestionRequest?
+    let idempotencyKey: String?
 
     enum CodingKeys: String, CodingKey {
         case runID = "run_id"
         case status, suggestions, warnings, error, sourceRecipe, creditCostCharged, remainingCredits
         case errorCode, diagnostics, planningState, attemptCount, updatedAt, leaseExpiresAt
-        case storyBlueprint, planningPath
+        case storyBlueprint, planningPath, request, idempotencyKey
     }
 
     init(
@@ -280,7 +284,9 @@ struct OutlineSuggestionJob: Codable {
         updatedAt: String?,
         leaseExpiresAt: String?,
         storyBlueprint: JSONValue? = nil,
-        planningPath: String? = nil
+        planningPath: String? = nil,
+        request: OutlineSuggestionRequest? = nil,
+        idempotencyKey: String? = nil
     ) {
         self.runID = runID
         self.status = status
@@ -298,6 +304,8 @@ struct OutlineSuggestionJob: Codable {
         self.leaseExpiresAt = leaseExpiresAt
         self.storyBlueprint = storyBlueprint
         self.planningPath = planningPath
+        self.request = request
+        self.idempotencyKey = idempotencyKey
     }
 }
 

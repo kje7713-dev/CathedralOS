@@ -1268,13 +1268,31 @@ final class DataDurabilityCoordinator: ObservableObject {
     func resumeFailedSuggestionRun(
         projectID: UUID,
         lineageID: UUID,
+        runID: String,
+        request: OutlineSuggestionRequest,
+        idempotencyKey: String,
         service: OutlineSuggestionService = OutlineSuggestionService()
     ) {
         guard suggestionPollingTasks[projectID] == nil,
-              var metadata = loadSuggestionRunMetadata(lineageID: lineageID, projectID: projectID) else { return }
-        metadata.status = "recovery_pending"
-        metadata.runID = nil
-        metadata.updatedAt = Date()
+              !runID.isEmpty,
+              !idempotencyKey.isEmpty,
+              request.idempotencyKey == idempotencyKey else { return }
+        var metadata = SuggestionRunMetadata(
+            projectID: projectID,
+            lineageID: lineageID,
+            request: request,
+            idempotencyKey: idempotencyKey,
+            runID: runID,
+            status: "recovery_pending",
+            createdAt: Date(),
+            updatedAt: Date(),
+            serverStage: nil,
+            serverRecoveryState: "paid_checkpoint_recovery_pending",
+            serverCompletedStages: nil,
+            serverAttemptCount: nil,
+            serverUpdatedAt: nil,
+            serverLeaseExpiresAt: nil
+        )
         activeSuggestionRuns[projectID] = metadata
         persistSuggestionRun(metadata)
         suggestionRunFailure = nil
@@ -1354,6 +1372,15 @@ final class DataDurabilityCoordinator: ObservableObject {
         let maxReconnectMisses = 20
         while !Task.isCancelled {
             do {
+                // A user-initiated recovery carries the discovered server run
+                // ID for identity, but resumes through the original request
+                // and idempotency key so the backend continues at its saved
+                // checkpoint instead of merely rereading the failed row.
+                if metadata.status == "recovery_pending", metadata.runID != nil {
+                    metadata.runID = nil
+                    activeSuggestionRuns[metadata.projectID] = metadata
+                    persistSuggestionRun(metadata)
+                }
                 let job: OutlineSuggestionJob
                 if let runID = metadata.runID {
                     job = try await service.suggestionStatus(runID: runID)

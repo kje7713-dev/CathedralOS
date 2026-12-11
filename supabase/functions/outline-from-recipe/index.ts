@@ -6659,6 +6659,10 @@ export function suggestionRunResponse(run: any): Record<string, unknown> {
     creditCostCharged: billingUnresolved ? null : run.credit_cost_charged,
     remainingCredits: billingUnresolved ? null : run.remaining_credits,
     sourceRecipe: run.request_json?.recipe ?? null,
+    // Recovery clients must resume the server-owned request, not rebuild one
+    // from the current picker after a cold relaunch.
+    request: run.request_json ?? null,
+    idempotencyKey: run.idempotency_key ?? run.request_json?.idempotencyKey ?? null,
     attemptCount: run.attempt_count ?? 0,
     updatedAt: run.updated_at,
     leaseExpiresAt: run.lease_expires_at,
