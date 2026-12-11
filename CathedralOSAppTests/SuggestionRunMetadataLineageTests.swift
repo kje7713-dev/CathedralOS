@@ -665,6 +665,33 @@ final class SuggestionRunMetadataLineageTests: XCTestCase {
         return (coordinator, defaults, suiteName)
     }
 
+    func testRejectedFailedSuggestionResumeReportsFailureWithoutStarting() throws {
+        let (coordinator, defaults, suiteName) = try makeCoordinatorWithIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let projectID = UUID()
+        let lineageID = UUID()
+        let key = "resume-original"
+        let request = makeRequest(modelID: "gpt-6.1-sol", idempotencyKey: key)
+
+        XCTAssertFalse(coordinator.resumeFailedSuggestionRun(
+            projectID: projectID,
+            lineageID: lineageID,
+            runID: "",
+            request: request,
+            idempotencyKey: key
+        ))
+        XCTAssertNil(coordinator.activeSuggestionRun(for: projectID))
+
+        XCTAssertFalse(coordinator.resumeFailedSuggestionRun(
+            projectID: projectID,
+            lineageID: lineageID,
+            runID: "server-run",
+            request: request,
+            idempotencyKey: "resume-stale"
+        ))
+        XCTAssertNil(coordinator.activeSuggestionRun(for: projectID))
+    }
+
     private func seedLineageEntry(
         in defaults: UserDefaults,
         lineageID: UUID,

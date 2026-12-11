@@ -1265,6 +1265,7 @@ final class DataDurabilityCoordinator: ObservableObject {
     /// credits. Clearing runID forces the same idempotency key through POST;
     /// the backend requeues only when a durable expansion checkpoint proves
     /// earlier settled stages can be resumed without replay or double charge.
+    @discardableResult
     func resumeFailedSuggestionRun(
         projectID: UUID,
         lineageID: UUID,
@@ -1272,11 +1273,11 @@ final class DataDurabilityCoordinator: ObservableObject {
         request: OutlineSuggestionRequest,
         idempotencyKey: String,
         service: OutlineSuggestionService = OutlineSuggestionService()
-    ) {
+    ) -> Bool {
         guard suggestionPollingTasks[projectID] == nil,
               !runID.isEmpty,
               !idempotencyKey.isEmpty,
-              request.idempotencyKey == idempotencyKey else { return }
+              request.idempotencyKey == idempotencyKey else { return false }
         var metadata = SuggestionRunMetadata(
             projectID: projectID,
             lineageID: lineageID,
@@ -1297,6 +1298,7 @@ final class DataDurabilityCoordinator: ObservableObject {
         persistSuggestionRun(metadata)
         suggestionRunFailure = nil
         attachSuggestionTask(metadata, service: service)
+        return true
     }
 
     /// Reconnects to the durable server run without rebuilding a request.
