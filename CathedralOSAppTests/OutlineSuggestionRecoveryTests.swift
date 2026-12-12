@@ -1,4 +1,5 @@
 import XCTest
+import SwiftData
 @testable import CathedralOSApp
 
 // MARK: - OutlineSuggestionRecoveryTests
@@ -249,5 +250,106 @@ final class OutlineSuggestionRecoveryTests: XCTestCase {
         let b = makeRequest(outlineID: UUID(uuidString: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"))
         XCTAssertNotEqual(key(for: a), key(for: b),
             "nil outline_id (legacy caller path) must hash differently from a populated outline_id so legacy callers cannot collide with the new contract")
+    }
+}
+
+
+/// Regression for opening a blank outline in a recovered project library.
+final class OutlineScreenLocalRecordsTests: XCTestCase {
+    @MainActor
+    func testEmptyRecoveredOutlineDoesNotFetchAnyOutputs() throws {
+        try withRecoveredStore { context in
+            let project = StoryProject(name: "Recovered fixture")
+            let active = Outline(name: "Empty but valid outline")
+            let recipe = PromptPack(name: "Saved recipe")
+            context.insert(project)
+            context.insert(active)
+            context.insert(recipe)
+            active.project = project
+            recipe.project = project
+
+            // Other stories' output and section rows must not be fetched to
+            // open this empty outline.
+            for index in 0..<7 {
+                let otherProject = StoryProject(name: "Other project \(index)")
+                let otherOutline = Outline(name: "Other outline")
+                let otherSection = OutlineSection(position: 0)
+                context.insert(otherProject)
+                context.insert(otherOutline)
+                context.insert(otherSection)
+                otherOutline.project = otherProject
+                otherSection.outline = otherOutline
+                for outputIndex in 0..<10 {
+                    let output = GenerationOutput(title: "Other revision \(outputIndex)")
+                    context.insert(output)
+                    output.project = otherProject
+                    output.outlineSectionID = otherSection.id
+                }
+            }
+            try context.save()
+
+            XCTAssertEqual(RecipeSelectionService().resolve(for: project).selectedRecipe?.id, recipe.id)
+            let reopened = ModelContext(context.container)
+            let rows = try OutlineScreenLocalRecords.sections(in: reopened, outlineID: active.id)
+            XCTAssertTrue(rows.isEmpty)
+            XCTAssertTrue(try OutlineScreenLocalRecords.outputs(in: reopened, visibleSectionIDs: rows.map(\.id)).isEmpty)
+            let outputs = OutlineScreenLocalRecords.groupOutputs(visibleSectionIDs: rows.map(\.id)) { _ in
+                XCTFail("Opening a project without sections queried unrelated generated prose")
+                return []
+            }
+            XCTAssertTrue(outputs.isEmpty)
+        }
+    }
+
+    @MainActor
+    func testVisibleChaptersKeepOnlyTheirOwnOutputRevisions() throws {
+        try withRecoveredStore { context in
+            let outline = Outline()
+            let otherOutline = Outline()
+            context.insert(outline)
+            context.insert(otherOutline)
+
+            let top = OutlineSection(position: 3)
+            let earlierTop = OutlineSection(position: 1)
+            let child = OutlineSection(position: 0)
+            let deleted = OutlineSection(position: 4)
+            let unrelated = OutlineSection(position: 0)
+            for section in [top, earlierTop, child, deleted, unrelated] { context.insert(section) }
+            for section in [top, earlierTop, child, deleted] { section.outline = outline }
+            child.parent = top
+            deleted.status = "deleted"
+            unrelated.outline = otherOutline
+
+            let older = GenerationOutput(title: "Earlier revision")
+            let newest = GenerationOutput(title: "Latest revision")
+            let other = GenerationOutput(title: "Unrelated")
+            let orphan = GenerationOutput(title: "Legacy unlinked output")
+            for output in [older, newest, other, orphan] { context.insert(output) }
+            older.outlineSectionID = top.id
+            older.createdAt = Date(timeIntervalSince1970: 1)
+            newest.outlineSectionID = top.id
+            newest.createdAt = Date(timeIntervalSince1970: 2)
+            other.outlineSectionID = unrelated.id
+            try context.save()
+
+            let reopened = ModelContext(context.container)
+            let rows = try OutlineScreenLocalRecords.sections(in: reopened, outlineID: outline.id)
+            XCTAssertEqual(rows.map(\.id), [earlierTop.id, top.id])
+            let outputs = try OutlineScreenLocalRecords.outputs(in: reopened, visibleSectionIDs: rows.map(\.id))
+            XCTAssertEqual(Set(outputs.keys), Set([top.id]))
+            XCTAssertEqual(outputs[top.id]?.map(\.id), [newest.id, older.id])
+        }
+    }
+
+    @MainActor
+    private func withRecoveredStore(_ run: (ModelContext) throws -> Void) throws {
+        let fileManager = FileManager.default
+        let dir = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("RecoveredFixture.sqlite")
+        let schema = Schema([StoryProject.self, PromptPack.self, Outline.self, OutlineSection.self, GenerationOutput.self])
+        let container = try ModelContainer(for: schema, configurations: ModelConfiguration(url: url))
+        try run(ModelContext(container))
     }
 }
