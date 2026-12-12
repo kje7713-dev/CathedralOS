@@ -34,6 +34,8 @@ enum OutlineSuggestionError: Error, LocalizedError {
     case providerRequestInvalid
     case providerAuthenticationFailed
     case modelUnavailable
+    case storyShapeNotSynced
+    case storyShapeLookupUnavailable
     case unsupportedModelConfiguration
     case providerRateLimited
     case providerOutage
@@ -75,6 +77,11 @@ enum OutlineSuggestionError: Error, LocalizedError {
         case .providerBillingUnavailable: return "The AI provider's billing service is unavailable. Billing status is unavailable; try again later."
         case .providerRequestInvalid: return "StoryDonkey encountered an internal generation request error."
         case .providerAuthenticationFailed: return "The AI provider rejected the generation request authentication."
+
+        case .storyShapeNotSynced:
+            return "Story Shape is not synced. Save or check Story Shape, then try again. No credits were charged."
+        case .storyShapeLookupUnavailable:
+            return "Could not verify Story Shape. Try again when cloud sync is available. No credits were charged."
         case .modelUnavailable: return "The selected AI model is currently unavailable."
         case .unsupportedModelConfiguration: return "This model does not support the requested outline configuration."
         case .providerRateLimited: return "The AI provider is rate-limiting outline planning. Wait a moment before trying again."
@@ -355,6 +362,8 @@ struct OutlineSuggestionService {
         case "provider_billing_unavailable": return .providerBillingUnavailable
         case "provider_request_invalid", "invalid_request": return .providerRequestInvalid
         case "provider_authentication_failed": return .providerAuthenticationFailed
+        case "story_shape_not_synced": return .storyShapeNotSynced
+        case "story_shape_lookup_unavailable": return .storyShapeLookupUnavailable
         case "model_unavailable": return .modelUnavailable
         case "rate_limited": return .rateLimited
         case "provider_overloaded", "provider_timeout", "provider_outage": return .providerOutage
@@ -383,7 +392,7 @@ struct OutlineSuggestionService {
     /// Recover the latest completed run for this project without starting or
     /// charging a new AI request. The server scopes the query to the user and
     /// matches the project ID captured in the durable request payload.
-    func latestCompletedRun(projectID: UUID) async throws -> OutlineSuggestionResult? {
+    func latestCompletedJob(projectID: UUID) async throws -> OutlineSuggestionJob? {
         let client: SupabaseBackendClient
         do { client = try SupabaseBackendClient() }
         catch { throw OutlineSuggestionError.notConfigured(reason: String(describing: error)) }
@@ -401,7 +410,12 @@ struct OutlineSuggestionService {
         if httpResponse.statusCode == 404 { return nil }
         guard (200...299).contains(httpResponse.statusCode) else { throw OutlineSuggestionError.serverError(statusCode: httpResponse.statusCode, body: String(data: data, encoding: .utf8)) }
         let job = try decodeJob(data)
-        guard job.status == "completed", let sourceRecipe = job.sourceRecipe else { return nil }
+        return job.status == "completed" ? job : nil
+    }
+
+    func latestCompletedRun(projectID: UUID) async throws -> OutlineSuggestionResult? {
+        guard let job = try await latestCompletedJob(projectID: projectID),
+              let sourceRecipe = job.sourceRecipe else { return nil }
         return try result(from: job, fallbackRecipe: sourceRecipe)
     }
 

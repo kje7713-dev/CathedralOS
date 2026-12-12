@@ -12,12 +12,14 @@ import {
   fetchLeafSectionTotals,
   hashCanonicalRecipe,
   lineageMismatchResponse,
+  lookupAcceptanceStatus,
   missingRequiredRecipeObligationIDs,
   mergeSectionsByCanonicalID,
   mergeSectionsIntoSnapshot,
   normalizeStoryArcBeatIDs,
   sectionRow,
   snapshotIncludesReceipt,
+  shouldStartAcceptanceWorker,
   validate,
 } from "./index.ts";
 
@@ -237,7 +239,7 @@ Deno.test("arc linkage fails closed for an actually missing UUID", async () => {
   } catch (error) {
     message = error instanceof Error ? error.message : String(error);
   }
-  assertEquals(message, `Story arc beat linkage is unavailable: ${BEAT_B}`);
+  assertEquals(message, "story_shape_beats_missing: Story arc beat linkage is unavailable");
 });
 
 Deno.test("Accept All rejects malformed non-null story arc beat IDs", () => {
@@ -845,30 +847,54 @@ Deno.test("a snapshot may be verified or repaired from an already committed rece
   assertEquals(await snapshotIncludesReceipt({ outlines: [{ id: outlineID, acceptanceRevision, sections: [saved] }] }, outlineID, receipt), true);
 });
 
-Deno.test("a committed snapshot repair replaces same-ID stale bodies and order", async () => {
+Deno.test("cold status lookup publishes the same saved sections and Story Shape before reporting accepted", async () => {
   const id = "00000000-0000-4000-8000-000000009181";
   const outlineID = "00000000-0000-4000-8000-000000009182";
   const runID = "00000000-0000-4000-8000-000000009183";
-  const row = { id, position: 0, status: "accepted", title: "Committed title",
+  const beatID = "00000000-0000-4000-8000-000000009185";
+  const siblingArc = { id: "00000000-0000-4000-8000-000000009186", marker: "preserve" };
+  const row = { id, position: 0, status: "accepted", title: "Committed title", story_arc_beat_id: beatID,
     summary: "Current deliberate edit", core_summary: "Original locked core",
     expanded_summary: "Current deliberate edit" };
   const storyArcID = "00000000-0000-4000-8000-000000009184";
-  let snapshot: any = { outlines: [{
+  const suggestionRunID = "00000000-0000-4000-8000-000000009187";
+  const status = { id: runID, outline_id: outlineID, status: "completed",
+    request_json: { outline_id: outlineID, project_id: "fixture", sections: [{ id }],
+      acceptance_contract_version: 1, suggestion_run_id: suggestionRunID },
+  };
+  let snapshotWrites = 0;
+  let rejectWrite = true;
+  let deleted = false;
+  let snapshot: any = { storyArcs: [siblingArc], outlines: [{
     id: outlineID, acceptanceRevision: runID, storyArcID: null,
     sections: [{ id, position: 7, summary: "Stale", expandedSummary: "Stale", coreSummary: "Wrong",
       status: "accepted", snapshotOnly: "keep" }],
   }] };
   const db = { from(table: string) {
     let next: any;
+    let lookupBySuggestion = false;
     const query: any = {
-      select() { return query; }, eq() { return query; },
+      select() { return query; }, eq() { return query; }, in() { return query; },
+      ilike(key: string, value: string) {
+        assertEquals(key, "request_json->>suggestion_run_id");
+        assertEquals(value, suggestionRunID);
+        lookupBySuggestion = true;
+        return query;
+      },
       order() { return query; }, not() { return query; }, limit() { return query; },
       update(patch: any) { next = patch; return query; },
-      neq() { return { data: [row] }; },
+      neq() { return { data: deleted ? [] : [row] }; },
       maybeSingle() {
-        if (table === "outline_accept_runs") return { data: { id: runID } };
-        if (table === "outlines") return { data: { id: outlineID, story_arc_id: storyArcID } };
-        if (next) { snapshot = next.snapshot_json; return { data: { id } }; }
+        if (table === "outline_accept_runs") return { data: lookupBySuggestion ? status : { id: runID } };
+        if (table === "outlines") return { data: { id: outlineID, story_arc_id: storyArcID, local_project_id: "fixture", lineage_id: "lineage" } };
+        if (table === "story_arcs") return { data: { id: storyArcID, local_project_id: "fixture", lineage_id: "lineage",
+          story_arc_beats: [{ id: beatID, position: 0, label: "Opening", role: "opening", details: "Test beat" }] } };
+        if (next) {
+          if (rejectWrite) return { error: { message: "fixture publication unavailable" } };
+          snapshotWrites++;
+          snapshot = next.snapshot_json;
+          return { data: { snapshot_json: snapshot } };
+        }
         return { data: { id, snapshot_json: snapshot, updated_at: "2026-12-11T22:40:00Z" } };
       },
     };
@@ -876,13 +902,43 @@ Deno.test("a committed snapshot repair replaces same-ID stale bodies and order",
   } };
   const receipt = await acceptedSectionContentReceipt([row]);
   assertEquals(await snapshotIncludesReceipt(snapshot, outlineID, receipt), false);
-  await mergeSectionsIntoSnapshot(db as any, { outline_id: outlineID, project_id: "fixture",
-    sections: [{ id }] } as any, "owner", runID);
+  const cold = new URLSearchParams({ suggestion_run_id: suggestionRunID });
+  const noNewWorker = () => { throw new Error("Committed receipt must not start a worker"); };
+  const unavailable = await lookupAcceptanceStatus(db as any, "owner", cold, noNewWorker);
+  assertEquals(unavailable.status, 503);
+  assertEquals(snapshotWrites, 0);
+  rejectWrite = false;
+  const result = await lookupAcceptanceStatus(db as any, "owner", cold, noNewWorker);
+  assertEquals(result.status, 200);
+  assertEquals((await result.json()).accepted, true);
+  assertEquals(snapshotWrites, 1);
+  assertEquals((await (await lookupAcceptanceStatus(db as any, "owner", cold, noNewWorker)).json()).accepted, true);
+  assertEquals(snapshotWrites, 1);
   assertEquals(await snapshotIncludesReceipt(snapshot, outlineID, receipt), true);
   assertEquals(snapshot.outlines[0].storyArcID, storyArcID);
+  assertEquals(snapshot.storyArcs[0], siblingArc);
+  assertEquals(snapshot.storyArcs[1].beats[0].id, beatID);
+  assertEquals(await snapshotIncludesReceipt(snapshot, outlineID, receipt, runID, {
+    id: storyArcID, requiredBeats: [beatID],
+  }), true);
+  assertEquals(await snapshotIncludesReceipt({ ...snapshot, storyArcs: [] }, outlineID, receipt, runID, {
+    id: storyArcID, requiredBeats: [beatID],
+  }), false);
+  assertEquals(await snapshotIncludesReceipt(snapshot, outlineID, receipt, outlineID), false);
+  assertEquals(await snapshotIncludesReceipt(snapshot, outlineID, receipt, runID, {
+    id: storyArcID, requiredBeats: [beatID], sectionBeats: new Map([[id, storyArcID]]),
+  }), false);
   const corrected = snapshot.outlines[0].sections[0];
   assertEquals(corrected.summary, row.summary);
   assertEquals(corrected.snapshotOnly, "keep");
+  // A later explicit delete stays deleted even when this cold device has
+  // no local recovery marker and still knows the old draft's original ID.
+  deleted = true;
+  snapshot = { ...snapshot, outlines: [] };
+  const afterDelete = await (await lookupAcceptanceStatus(db as any, "owner", cold, noNewWorker)).json();
+  assertEquals(afterDelete.accepted, true);
+  assertEquals(afterDelete.accepted_section_content, []);
+  assertEquals(snapshotWrites, 1);
 });
 
 Deno.test("a saved plan can recover exactly one arc from all its referenced beats", () => {
@@ -948,5 +1004,47 @@ Deno.test("acceptance cannot rebind a foreign arc, a different project or lineag
     const db = makeUnlinkedArcDB(options);
     assertEquals(await bindUnlinkedReviewedArc(db as any, arcFixture), { linked: false });
     assertEquals(db.writes, 0);
+  }
+});
+
+Deno.test("status pulls recover only pending or orphaned acceptance workers", () => {
+  const now = Date.parse("2026-12-12T13:00:00Z");
+  const earlier = "2026-12-12T12:30:00Z";
+  const current = "2026-12-12T12:59:55Z";
+  const future = "2026-12-12T13:00:55Z";
+  for (const [status, updated_at, worker_lease_expires_at, expected] of [
+    ["pending", current, null, true],
+    ["running", current, future, false],
+    ["running", current, earlier, true],
+    ["running", current, null, false],
+    ["running", earlier, null, true],
+    ["completed", earlier, earlier, false],
+    ["failed", earlier, null, false],
+  ] as const) assertEquals(shouldStartAcceptanceWorker({ status, updated_at, worker_lease_expires_at }, now), expected);
+});
+
+Deno.test("an older saved draft can repair a missing shape only from a unique exact server match", () => {
+  const saved = { title: "Start", summary: "Original expansion", coreSummary: "Original core", storyArcBeatID: "beat" };
+  const request = { title: saved.title, summary: saved.summary, storyArcBeatID: "beat" } as any;
+  assertEquals(hydrateReviewedSections([request], [saved], true)[0].coreSummary, "Original core");
+  assertThrows(() => hydrateReviewedSections([{ ...request, summary: "Changed" }], [saved], true));
+  assertThrows(() => hydrateReviewedSections([request], [saved, { ...saved }], true));
+  assertThrows(() => hydrateReviewedSections([request, request], [saved], true));
+});
+
+Deno.test("a temporary receipt lookup error is never a permanent 404", async () => {
+  const queryID = "00000000-0000-4000-8000-000000009183";
+  const params = new URLSearchParams({ run_id: queryID });
+  const kick = () => { throw new Error("Lookup failure cannot start a worker"); };
+  for (const withError of [true, false]) {
+    const filters: unknown[][] = [];
+    const chain = {
+      select() { return chain; },
+      eq(...filter: unknown[]) { filters.push(filter); return chain; },
+      maybeSingle() { return { data: null, error: withError ? { code: "500" } : null }; },
+    };
+    const res = await lookupAcceptanceStatus({ from: () => chain } as any, "owner", params, kick);
+    assertEquals(res.status, withError ? 503 : 404);
+    assertEquals(filters, [["user_id", "owner"], ["id", queryID]]);
   }
 });

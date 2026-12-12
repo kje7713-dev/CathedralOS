@@ -288,6 +288,16 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
     @State private var suggestionSourceRecipe: PromptPackExportPayload?
     @State private var suggestionsLoading = false
     @State private var recoverableSuggestions: OutlineSuggestionResult?
+    @State private var savedPlanScope: [UUID?]?
+    @State private var savedPlanIdentity: (key: String, model: String?, reasoning: String?, path: String?)?
+    @State private var recoveryLookupID: UUID?
+    @State private var checkedPlanScope: [UUID?]?
+    @State private var recoveryStatus: String?
+    @State private var savedPlanSyncPending = false
+    @State private var checkingSavedPlan = false
+    @State private var preparingNewPlan = false
+    @State private var savingOutlineDeletion = false
+    @State private var showingStartNewPlanConfirm = false
     @State private var suggestionBlueprint: JSONValue?
     @State private var suggestionPlanningPath: String?
     @State private var suggestionRunID: String?
@@ -300,7 +310,6 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
     @State private var localOutlineReady = false
     @State private var chapterRunStatusReady = false
     @State private var suggestionsError: String?
-    @State private var suggestionsNotice: String?
     @State private var suggestionsFeedback: String?
     @AppStorage(OutlineSectionsModelCatalog.preferenceKey) private var preferredOutlineModelID = OutlineSectionsModelCatalog.defaultID
     @AppStorage(OutlineSectionsModelCatalog.reasoningPreferenceKey) private var preferredOutlineReasoningEffort = "low"
@@ -408,8 +417,11 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         .navigationDestination(item: $readerSection) { section in
             ChapterReaderView(chapter: section, project: project)
         }
-        .task {
+        .task(id: project.stableLineageID) {
             localOutlineReady = false
+            clearSavedPlan()
+            checkedPlanScope = nil
+            recoveryStatus = nil
             chapterRunStatusReady = false
             // Render local content first. Recovering old chapter runs or
             // looking up sharing status should not block the outline planner.
@@ -446,8 +458,15 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             chapterRunStatusReady = true
             consumeGenerationLaunch()
             await restorePersistedPublicSharingEligibility()
-            guard !Task.isCancelled else { return }
+        }
+        .task(id: savedPlanLookupScope) {
+            guard localOutlineReady else { return }
             await loadRecoverableSuggestions()
+        }
+        .onChange(of: acceptanceBlocksOutlineChanges) { wasBlocked, isBlocked in
+            if wasBlocked && !isBlocked {
+                Task { await loadRecoverableSuggestions() }
+            }
         }
         .onChange(of: durabilityCoordinator.suggestionRunRevision) { _, _ in
             consumeSuggestionCoordinatorEvent()
@@ -460,19 +479,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         // selection state mutates. The chooser Menu and Suggest Sections
         // button both consume `recipeSelection` so this keeps them in sync.
         .onChange(of: recipeSelectionKey) { _, _ in
-            let previousSelection = recipeSelection
-            let prior = previousSelection?.selectedRecipe?.id
-            // A `.autoSelected -> .pending` transition happens when a 2nd
-            // recipe is added; preserve recoverable suggestions so re-picking
-            // the original recipe re-surfaces them. Only an EXPLICIT prior
-            // selection that has now changed should clear recoverable.
-            let priorWasExplicit = previousSelection?.kind == .selected
             recipeSelection = recipeSelectionService.resolve(for: project)
-            if priorWasExplicit,
-               let priorID = prior,
-               priorID != recipeSelection?.selectedRecipe?.id {
-                recoverableSuggestions = nil
-            }
         }
         // PR #342: observe the cathedralOSGenerationOutputsChanged notification
         // posted by DataDurabilityCoordinator.runOperation after any sync (manual
@@ -495,6 +502,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             syncSectionsOrder()
         }
         .onDisappear {
+            guard !savedPlanSyncPending, !acceptanceBlocksOutlineChanges else { return }
             Task { await DataDurabilityCoordinator.shared.saveProject(project, context: modelContext) }
         }
         .sheet(item: $editingSection) { section in
@@ -531,78 +539,16 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 runOutlineError = nil
             }
         }
-        .alert(suggestionsFeedbackTitle, isPresented: suggestionsFeedbackPresented) {
-            if let recoveryCode = recoverableSuggestionFailureCode,
-               recoverableSuggestions?.suggestions.isEmpty ?? true {
-                Button(recoveryCode == "insufficient_credits" ? "Resume After Adding Credits" : "Resume Outline") {
-                    suggestionsFeedback = nil
-                    recoverableSuggestions = nil
-                    recoverableSuggestionFailureCode = nil
-                    guard let runID = recoverableSuggestionRunID,
-                          let request = recoverableSuggestionRequest,
-                          let idempotencyKey = recoverableSuggestionIdempotencyKey else {
-                        suggestionsLoading = false
-                        suggestionsFeedback = "This saved outline checkpoint could not be resumed safely. No new generation was started."
-                        return
-                    }
-                    suggestionsLoading = true
-                    let resumed = durabilityCoordinator.resumeFailedSuggestionRun(
-                        projectID: project.id,
-                        lineageID: project.stableLineageID,
-                        runID: runID,
-                        request: request,
-                        idempotencyKey: idempotencyKey
-                    )
-                    if !resumed {
-                        // The coordinator rejects unsafe duplicate, incomplete,
-                        // or stale resume requests without starting a server
-                        // request. Do not leave the alert's loading state stuck.
-                        suggestionsLoading = false
-                        suggestionsFeedback = "This saved outline checkpoint could not be resumed safely. No new generation was started."
-                    }
-                }
-            }
-            if !(recoverableSuggestions?.suggestions.isEmpty ?? true) {
-                Button("Review Suggestions") {
-                    suggestionsFeedback = nil
-                    outlineSheet = .suggestions
-                }
-            }
-            Button("OK", role: .cancel) { suggestionsFeedback = nil }
+        .alert("Start a new plan?", isPresented: $showingStartNewPlanConfirm) {
+            Button("Choose a model") { outlineSheet = .modelPicker }
+            Button("Keep saved plan", role: .cancel) {}
         } message: {
-            Text(suggestionsFeedback ?? "Suggestions are ready.")
-        }
-        .alert(suggestionsAlertTitle, isPresented: suggestionsAlertPresented) {
-            if suggestionsError?.hasPrefix(OutlineSuggestionError.recipeConflictPrefix) == true {
-                Button("Rebuild with Updated Recipe") {
-                    suggestionsError = nil
-                    rebuildAfterDelete = true
-                    showingDeleteAllConfirm = true
-                }
-            }
-            Button("OK", role: .cancel) {
-                suggestionsError = nil
-                suggestionsNotice = nil
-            }
-        } message: {
-            Text(suggestionsAlertMessage)
+            Text("There is a saved plan that has not been accepted. Starting over uses additional credits and replaces it as the current draft. Continue the saved plan to keep your work.")
         }
         .alert("Could Not Accept Section", isPresented: embedErrorPresented) {
             Button("OK", role: .cancel) { embedError = nil }
         } message: {
             Text(embedError ?? "An unknown error occurred.")
-        }
-        // Accept All runs outside this view, so its terminal error must also
-        // be rendered here. The review sheet can disappear during reconciliation;
-        // without this fallback the shared coordinator's error is silent.
-        .alert(durabilityCoordinator.acceptRefreshRecoveryAvailable ? "Outline saved" : "Accept All Failed", isPresented: acceptAllFailurePresented) {
-            if durabilityCoordinator.acceptRunError?.hasPrefix("Accept All completed, but refreshing") == true,
-               durabilityCoordinator.acceptRefreshRecoveryProjectIdentity?.lineageID == project.stableLineageID {
-                Button("Retry Sync") { retryAcceptAllRefresh() }
-            }
-            Button("OK", role: .cancel) { durabilityCoordinator.dismissAcceptRunError() }
-        } message: {
-            Text(durabilityCoordinator.acceptRunError ?? "Accept All failed.")
         }
         .alert("Delete Error", isPresented: deleteErrorPresented) {
             Button("OK") { deleteError = nil }
@@ -616,7 +562,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             Button("Cancel", role: .cancel) { rebuildAfterDelete = false }
         } message: {
             Text(rebuildAfterDelete
-                ? "This permanently deletes the \(sectionsOrder.count) existing outline sections and starts a new plan using the updated recipe. Attached work may lose its section link. This cannot be undone."
+                ? "This permanently deletes the \(sectionsOrder.count) existing outline sections. You can then choose a model to plan with the updated recipe. Attached work may lose its section link. This cannot be undone."
                 : "This will permanently delete all \(sectionsOrder.count) section\(sectionsOrder.count == 1 ? "" : "s") from the server. This cannot be undone.")
         }
         .sheet(item: $outlineSheet) { sheet in
@@ -680,18 +626,15 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         }
     }
 
-    /// Accept All is server-authoritative. If the terminal job succeeded but
-    /// targeted local refresh failed, still consume the paid draft so the old
-    /// Resume Suggestions action cannot reappear on the next render.
+    /// Consume the draft only from an explicitly verified restore callback.
     private func handleAcceptAllCompleted() {
         // A different run may have surfaced while acceptance was in flight.
-        if let runID = recoverableSuggestions?.runID ?? suggestionRunID,
-           !durabilityCoordinator.wasAcceptedSuggestionRun(runID) { return }
-        recoverableSuggestions = nil
-        suggestions = []
-        suggestionSourceRecipe = nil
-        recoverableSuggestionFailureCode = nil
-        suggestionsFeedback = nil
+        guard let runID = suggestionRunID ?? recoverableSuggestions?.runID,
+              durabilityCoordinator.wasAcceptedSuggestionRun(runID),
+              durabilityCoordinator.acceptRefreshRecoveryProjectIdentity?.lineageID != project.stableLineageID ||
+                  durabilityCoordinator.isAcceptRefreshRetrying else { return }
+        if outlineSheet?.id == OutlineSheet.suggestions.id { outlineSheet = nil }
+        clearSavedPlan()
     }
 
     private func retryAcceptAllRefresh() {
@@ -721,7 +664,6 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             refreshedAcceptedOutline = (try? modelContext.fetch(descriptor))?.first
         }
         onProjectRefreshed?(localProjectID, lineageID)
-        handleAcceptAllCompleted()
         syncSectionsOrder()
     }
 
@@ -754,28 +696,10 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
     // PR 542 fix: each hoisted property below replaces an inline
     // `isPresented: Binding(get:set:)` so the type-checker doesn't have
     // to re-derive the closure inline.
-    private var suggestionsFeedbackPresented: Binding<Bool> {
-        Binding(
-            get: { self.suggestionsFeedback != nil },
-            set: { if !$0 { self.suggestionsFeedback = nil } }
-        )
-    }
     private var embedErrorPresented: Binding<Bool> {
         Binding(
             get: { self.embedError != nil },
             set: { if !$0 { self.embedError = nil } }
-        )
-    }
-    private var acceptAllFailurePresented: Binding<Bool> {
-        Binding(
-            get: {
-                let isRefreshFailure = self.durabilityCoordinator.acceptRunError?.hasPrefix("Accept All completed, but refreshing") == true
-                return self.durabilityCoordinator.activeAcceptRun == nil
-                    && self.durabilityCoordinator.acceptRunError != nil
-                    && (!isRefreshFailure
-                        || self.durabilityCoordinator.acceptRefreshRecoveryProjectIdentity?.lineageID == self.project.stableLineageID)
-            },
-            set: { if !$0 { self.durabilityCoordinator.dismissAcceptRunError() } }
         )
     }
     private var deleteErrorPresented: Binding<Bool> {
@@ -832,30 +756,6 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         try? modelContext.save()
     }
 
-    private var suggestionsAlertTitle: String {
-        suggestionsError == nil ? "Suggestions Running" : "Suggest Sections Failed"
-    }
-
-    private var suggestionsAlertMessage: String {
-        suggestionsError ?? suggestionsNotice ?? "An unknown error occurred."
-    }
-
-    private var suggestionsAlertPresented: Binding<Bool> {
-        Binding(
-            get: { suggestionsError != nil || suggestionsNotice != nil },
-            set: { isPresented in
-                if !isPresented {
-                    suggestionsError = nil
-                    suggestionsNotice = nil
-                }
-            }
-        )
-    }
-
-    private var suggestionsFeedbackTitle: String {
-        recoverableSuggestionFailureCode != nil ? "Outline Checkpoint Saved — Action Needed" : "Suggestions Ready"
-    }
-
     private var suggestionsReady: Bool {
         // PR 1: explicit recipe selection. Never fall back to promptPacks.first.
         guard localOutlineReady, recipeSelection?.isReadyForSuggestSections == true else { return false }
@@ -870,58 +770,47 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
     }
 
     private func consumeSuggestionCoordinatorEvent() {
+        guard !savingOutlineDeletion else { return }
         if let completed = durabilityCoordinator.completedSuggestionRun,
            completed.projectID == project.id,
-           let currentKey = currentSuggestionIdempotencyKey(
-               modelID: completed.modelID,
-               reasoningEffort: completed.reasoningEffort,
-               usePreferredModel: false
-           ),
-           currentKey == completed.idempotencyKey,
            let result = durabilityCoordinator.consumeCompletedSuggestion(for: project.id) {
             suggestionsLoading = false
-            if let runID = result.runID, durabilityCoordinator.wasAcceptedSuggestionRun(runID) { return }
-            let isRecoverableDraft = completed.isRecoverableDraft
-            suggestions = result.suggestions
-            suggestionSourceRecipe = result.sourceRecipe
-            suggestionBlueprint = result.storyBlueprint
-            suggestionPlanningPath = result.planningPath
-            suggestionRunID = result.runID
-            recoverableSuggestions = result
-            recoverableSuggestionFailureCode = completed.failureCode
-            var feedback: String
-            if isRecoverableDraft {
-                if result.suggestions.isEmpty {
-                    if completed.failureCode == "insufficient_credits" {
-                        feedback = "This outline run paused because the next stage needs more credits. Add credits, then tap Resume After Adding Credits. Completed stages will not be repeated or charged again."
-                    } else {
-                        feedback = "This outline run stopped after a recoverable planning interruption. Tap Resume Outline to continue the same run; completed stages will not be repeated or charged again."
-                    }
-                } else {
-                    feedback = DataDurabilityCoordinator.paidSavedSuggestionFeedback(
+            if scopedSuggestionKey(
+                modelID: completed.modelID,
+                reasoningEffort: completed.reasoningEffort,
+                planningPath: result.planningPath
+            ) == completed.idempotencyKey,
+               let runID = result.runID,
+               !durabilityCoordinator.wasAcceptedSuggestionRun(runID),
+               !result.suggestions.isEmpty {
+                let scope = savedPlanScopeKey
+                setSavedSuggestions(result, scope: scope)
+                savedPlanIdentity = (completed.idempotencyKey, completed.modelID, completed.reasoningEffort, result.planningPath)
+                checkedPlanScope = scope
+                suggestionsError = nil
+                if completed.isRecoverableDraft {
+                    suggestionsFeedback = DataDurabilityCoordinator.paidSavedSuggestionFeedback(
                         result: result,
                         failureCode: completed.failureCode,
                         failureMessage: completed.failureMessage
                     )
+                } else if let charged = result.creditCostCharged {
+                    suggestionsFeedback = "Plan ready to review. Charged \(String(format: "%.2f", charged)) credits."
                 }
             } else {
-                feedback = "Suggestions generated. Charged \(String(format: "%.2f", result.creditCostCharged ?? 0)) credits."
+                // A failed empty checkpoint, or an event for a changed
+                // recipe, must be checked by its original server identity.
+                Task { await loadRecoverableSuggestions() }
             }
-            if let remaining = result.remainingCredits, !isRecoverableDraft {
-                feedback += " Remaining balance: \(String(format: "%.2f", remaining)) credits."
-            }
-            suggestionsFeedback = feedback
-        } else if durabilityCoordinator.completedSuggestionRun?.projectID == project.id {
-            // A completed server run may belong to the recipe snapshot that
-            // was active when it was charged, not the user's edited recipe.
-            // Do not apply or present that stale result to the current outline.
-            _ = durabilityCoordinator.consumeCompletedSuggestion(for: project.id)
-            suggestionsLoading = false
-            suggestionsError = "The original run completed for an earlier recipe snapshot. Restore that recipe to review it; no result was applied to the current outline."
         }
         if let message = durabilityCoordinator.consumeSuggestionFailure(for: project.id) {
             suggestionsLoading = false
+            // Preserve the exact session and do not make fresh generation
+            // available until its authoritative checkpoint lookup finishes.
             suggestionsError = message
+            if durabilityCoordinator.activeSuggestionRun(for: project.id)?.isActive != true {
+                Task { await loadRecoverableSuggestions() }
+            }
         }
     }
 
@@ -944,6 +833,18 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         reasoningEffort: String? = nil,
         usePreferredModel: Bool = true
     ) -> String? {
+        scopedSuggestionKey(
+            modelID: usePreferredModel ? (modelID ?? OutlineSectionsModelCatalog.defaultID) : modelID,
+            reasoningEffort: reasoningEffort,
+            planningPath: suggestionRunMetadataForRecovery()?.request.planningPath ?? OutlineSuggestionService.productionPlanningPath
+        )
+    }
+
+    private func scopedSuggestionKey(
+        modelID: String?,
+        reasoningEffort: String?,
+        planningPath: String?
+    ) -> String? {
         guard let recipe = recipeSelection?.selectedRecipe,
               let project = recipe.project,
               let arc = project.storyArcs.first,
@@ -958,7 +859,6 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         guard let material = try? AuthoritativeProjectMaterial.resolve(project: project, in: modelContext) else {
             return nil
         }
-        let planningPath = suggestionRunMetadataForRecovery()?.request.planningPath ?? OutlineSuggestionService.productionPlanningPath
         return try? OutlineSuggestionService().makeRequest(
             recipe: recipe,
             arc: arc,
@@ -968,7 +868,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             existingSections: currentOutline?.sections ?? [],
             material: material,
             requestGenerationID: currentSuggestionGenerationID(),
-            modelID: usePreferredModel ? (modelID ?? OutlineSectionsModelCatalog.defaultID) : modelID,
+            modelID: modelID,
             reasoningEffort: reasoningEffort,
             planningPath: planningPath
         ).idempotencyKey
@@ -986,118 +886,151 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         )
     }
 
+    // The lineage and generation separate another project, an explicit
+    // delete, and fresh billing intent. Verify the full request separately:
+    // matching only a project/recipe UUID could resurrect paid stale work.
+    private var savedPlanScopeKey: [UUID?] {
+        [project.id, project.stableLineageID, currentOutline?.id,
+         recipeSelection?.selectedRecipe?.id, project.storyArcs.first?.id,
+         project.storyArcs.first?.templateID, currentSuggestionGenerationID()]
+    }
+
+    private var savedPlanLookupScope: [UUID?] {
+        savedPlanScopeKey + [localOutlineReady ? project.id : nil]
+    }
+
+    private var hasCurrentSavedPlan: Bool {
+        savedPlanScope == savedPlanScopeKey &&
+            (recoverableSuggestions != nil || recoverableSuggestionRunID != nil)
+    }
+
+    private var acceptanceBlocksOutlineChanges: Bool {
+        durabilityCoordinator.isAcceptRunInitiating ||
+            durabilityCoordinator.activeAcceptRun?.projectLineageID == project.stableLineageID ||
+            durabilityCoordinator.acceptRefreshRecoveryProjectIdentity?.lineageID == project.stableLineageID
+    }
+
+    private var freshGenerationReady: Bool {
+        suggestionsReady && checkedPlanScope == savedPlanScopeKey && !suggestionRunActive &&
+            !preparingNewPlan && !checkingSavedPlan && !savedPlanSyncPending &&
+            !savingOutlineDeletion && !acceptanceBlocksOutlineChanges && recoveryStatus == nil
+    }
+
+    private func clearSavedPlan() {
+        recoveryLookupID = nil
+        checkingSavedPlan = false
+        savedPlanScope = nil
+        savedPlanIdentity = nil
+        savedPlanSyncPending = false
+        recoveryStatus = nil
+        recoverableSuggestions = nil
+        recoverableSuggestionRunID = nil
+        recoverableSuggestionRequest = nil
+        recoverableSuggestionIdempotencyKey = nil
+        recoverableSuggestionFailureCode = nil
+        suggestionsFeedback = nil
+        suggestions = []
+        suggestionSourceRecipe = nil
+        suggestionBlueprint = nil
+        suggestionPlanningPath = nil
+        suggestionRunID = nil
+    }
+
+    private func setSavedSuggestions(_ result: OutlineSuggestionResult, scope: [UUID?]) {
+        savedPlanScope = scope
+        recoverableSuggestions = result
+        recoverableSuggestionRunID = nil
+        recoverableSuggestionRequest = nil
+        recoverableSuggestionIdempotencyKey = nil
+    }
+
+    private func savedPlanCandidateMatches(_ job: OutlineSuggestionJob) -> Bool {
+        guard let stored = job.request,
+              let outlineID = currentOutline?.id,
+              let recipeID = recipeSelection?.selectedRecipe?.id,
+              let key = scopedSuggestionKey(
+                  modelID: stored.modelID,
+                  reasoningEffort: stored.reasoningEffort,
+                  planningPath: stored.planningPath
+              ) else { return false }
+        return job.matchesRecoverableIdentity(
+            projectID: project.id, lineageID: project.stableLineageID, outlineID: outlineID,
+            recipeID: recipeID, currentRequestKey: key
+        )
+    }
+
     private func loadRecoverableSuggestions() async {
-        guard !Task.isCancelled, !suggestionRunActive else { return }
-        let startingGenerationID = currentSuggestionGenerationID()
-        let startingSelectionKey = recipeSelectionKey
-        // PR 6: recover by exact planning identity, NOT by latest completed
-        // project run. The previous implementation surfaced stale suggestions
-        // whenever the recipe content, arc beats, or existing section
-        // contracts changed under the same PromptPack/project UUID pair.
-        //
-        // 1. resolve the explicitly selected recipe (already established in PR 1)
-        guard let recipe = recipeSelection?.selectedRecipe,
-              let project = recipe.project,
-              let arc = project.storyArcs.first,
-              let templateID = arc.templateID,
-              let template = StoryArcTemplate.allTemplates.first(where: { $0.id == templateID }) else {
+        guard !Task.isCancelled, !suggestionRunActive, !preparingNewPlan, !savingOutlineDeletion,
+              !acceptanceBlocksOutlineChanges else { return }
+        let scope = savedPlanScopeKey
+        if savedPlanScope != nil && savedPlanScope != scope { clearSavedPlan() }
+        guard suggestionsReady else {
+            checkedPlanScope = scope
             return
         }
-        // PR 6 refactor: project.id is non-optional, so it cannot live in a
-        // guard-let chain. Bind after the guard exits; the binding is required
-        // because the findRun call below uses `projectID` as a named argument.
-        let projectID = project.id
+        let lookupID = UUID()
+        recoveryLookupID = lookupID
+        checkingSavedPlan = true
+        recoveryStatus = nil
+        defer {
+            if recoveryLookupID == lookupID { checkingSavedPlan = false }
+        }
+        func lookupIsCurrent() -> Bool {
+            !Task.isCancelled && recoveryLookupID == lookupID && savedPlanScopeKey == scope &&
+                !suggestionRunActive && !savingOutlineDeletion && !preparingNewPlan && !acceptanceBlocksOutlineChanges
+        }
         do {
             let service = OutlineSuggestionService()
-            guard let material = try? AuthoritativeProjectMaterial.resolve(project: project, in: modelContext) else {
-                recoverableSuggestions = nil
-                return
-            }
-            // 2. build the current OutlineSuggestionRequest using the current
-            //    recipe, arc, Outline, existing sections, format and canonical
-            //    lineage. The idempotency key is derived from the full request
-            //    so any change to recipe content, arc beats, or section
-            //    contracts produces a different key.
-            // PR 4 rebased: pass current Outline + explicit requestedFormat
-            // so outline/lineage/format identity feeds the exact-match key.
-            let request = try service.makeRequest(
-                recipe: recipe,
-                arc: arc,
-                arcTemplate: template,
-                outline: currentOutline,
-                requestedFormat: "novel",
-                existingSections: currentOutline?.sections ?? [],
-                material: material,
-                requestGenerationID: currentSuggestionGenerationID(),
-                modelID: suggestionRunMetadataForRecovery()?.request.modelID,
-                reasoningEffort: suggestionRunMetadataForRecovery()?.request.reasoningEffort,
-                planningPath: suggestionRunMetadataForRecovery()?.request.planningPath ?? OutlineSuggestionService.productionPlanningPath
+            let metadata = suggestionRunMetadataForRecovery()
+            let exactKey = scopedSuggestionKey(
+                modelID: metadata?.request.modelID,
+                reasoningEffort: metadata?.request.reasoningEffort,
+                planningPath: metadata?.request.planningPath ?? OutlineSuggestionService.productionPlanningPath
             )
-            // 3 + 4. recover only a completed run whose idempotency key
-            //    matches that exact request. `findRun` is best-effort and
-            //    returns nil when no match exists.
-            // Exact identity is preferred. After termination, however, the
-            // durable local metadata may be absent and the original model key
-            // cannot be reconstructed from the current picker preference. Ask
-            // the authenticated backend for a checkpoint tied to this project
-            // lineage rather than silently hiding paid recoverable work.
-            let exactJob = try await service.findRun(
-                projectID: projectID,
-                idempotencyKey: request.idempotencyKey
-            )
-            let job: OutlineSuggestionJob?
-            if let exactJob {
-                job = exactJob
-            } else {
-                job = try await service.findRecoverableRun(
-                    projectID: projectID,
-                    projectLineageID: project.stableLineageID
-                )
+            var match: OutlineSuggestionJob?
+            if let exactKey,
+               let exact = try await service.findRun(projectID: project.id, idempotencyKey: exactKey),
+               savedPlanCandidateMatches(exact) {
+                match = exact
             }
-            guard !Task.isCancelled, !suggestionRunActive,
-                  currentSuggestionGenerationID() == startingGenerationID,
-                  recipeSelectionKey == startingSelectionKey else { return }
-            guard let job,
-            !durabilityCoordinator.wasAcceptedSuggestionRun(job.runID),
-            (job.status == "completed" ||
-                DataDurabilityCoordinator.hasPaidSavedSuggestionWork(job) ||
-                DataDurabilityCoordinator.hasRecoverableSuggestionCheckpoint(job)),
-            let sourceRecipe = job.sourceRecipe else {
-                recoverableSuggestions = nil
+            guard lookupIsCurrent() else { return }
+            if match == nil {
+                // Local metadata is dropped after terminal completion. Fetch
+                // candidates by lineage and recover only if their original
+                // model/effort, recipe, outline, and generation reproduce the
+                // exact idempotency key, never just because they are newest.
+                let failed = try await service.findRecoverableRun(projectID: project.id, projectLineageID: project.stableLineageID)
+                guard lookupIsCurrent() else { return }
+                if let failed, savedPlanCandidateMatches(failed) {
+                    match = failed
+                } else if let completed = try await service.latestCompletedJob(projectID: project.id),
+                          savedPlanCandidateMatches(completed) {
+                    match = completed
+                }
+            }
+            guard lookupIsCurrent() else { return }
+            guard let job = match else {
+                if savedPlanSyncPending {
+                    recoveryStatus = "This device could not confirm the saved outline's status yet."
+                } else {
+                    clearSavedPlan()
+                    checkedPlanScope = scope
+                }
                 return
             }
-            let alreadyAccepted = (try? await SectionEmbedService().hasAcceptedSuggestionRun(job.runID)) == true
-            guard !Task.isCancelled, !suggestionRunActive,
-                  currentSuggestionGenerationID() == startingGenerationID,
-                  recipeSelectionKey == startingSelectionKey else { return }
-            if alreadyAccepted {
-                recoverableSuggestions = nil
+            if job.status == "starting" || job.status == "pending" || job.status == "running" {
+                savedPlanSyncPending = true
+                recoveryStatus = "The saved outline is still running on the server. Check its status before starting a new plan."
                 return
             }
-            let suggestions = job.suggestions ?? []
-            if suggestions.isEmpty,
-               DataDurabilityCoordinator.hasRecoverableSuggestionCheckpoint(job) {
-                // A later billable stage can pause after enrichment/allocation
-                // have been charged but before any outline sections exist.
-                // Keep the checkpoint visible after relaunch so the user can
-                // add credits and resume the same idempotent run.
-                recoverableSuggestionFailureCode = job.errorCode
-                recoverableSuggestionRunID = job.runID
-                recoverableSuggestionRequest = job.request
-                recoverableSuggestionIdempotencyKey = job.idempotencyKey ?? job.request?.idempotencyKey
-                suggestionsFeedback = job.errorCode == "insufficient_credits"
-                    ? "This outline run paused because the next stage needs more credits. Add credits, then tap Resume After Adding Credits. Completed stages will not be repeated or charged again."
-                    : "This outline run stopped after a recoverable planning interruption. Tap Resume Outline to continue the same run; completed stages will not be repeated or charged again."
-                recoverableSuggestions = nil
+            guard job.status == "completed" || DataDurabilityCoordinator.hasRecoverableSuggestionCheckpoint(job),
+                  let sourceRecipe = job.sourceRecipe else {
+                checkedPlanScope = scope
                 return
             }
-            guard !suggestions.isEmpty else {
-                recoverableSuggestions = nil
-                return
-            }
-            recoverableSuggestions = OutlineSuggestionResult(
+            let result = OutlineSuggestionResult(
                 runID: job.runID,
-                suggestions: suggestions,
+                suggestions: job.suggestions ?? [],
                 warnings: job.warnings ?? [],
                 creditCostCharged: job.creditCostCharged,
                 remainingCredits: job.remainingCredits,
@@ -1105,97 +1038,196 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 storyBlueprint: job.storyBlueprint,
                 planningPath: job.planningPath
             )
-            suggestionBlueprint = job.storyBlueprint
-            suggestionPlanningPath = job.planningPath
-            suggestionRunID = job.runID
-            recoverableSuggestionFailureCode = job.errorCode
+            if !result.suggestions.isEmpty {
+                // Disable review while we verify whether Accept All already
+                // committed. Keep the exact paid draft for a same-identity retry.
+                setSavedSuggestions(result, scope: scope)
+                if let stored = job.request {
+                    savedPlanIdentity = (job.idempotencyKey ?? stored.idempotencyKey, stored.modelID, stored.reasoningEffort, stored.planningPath)
+                }
+                savedPlanSyncPending = true
+                let acceptance = try await SectionEmbedService().suggestionAcceptanceLookup(job.runID)
+                guard lookupIsCurrent() else { return }
+                if acceptance.accepted {
+                    guard let expectedOutlineID = job.request?.outline_id,
+                          acceptance.outlineID == nil || acceptance.outlineID == expectedOutlineID else {
+                        recoveryStatus = "Could not verify the saved outline for this project. Try Sync again."
+                        return
+                    }
+                    if let receiptIDs = acceptance.acceptedSectionIDs,
+                       let content = acceptance.acceptedSectionContent,
+                       content.count < receiptIDs.count {
+                        // The original receipt is real, but an explicit
+                        // later deletion removed members. Never revive it.
+                        clearSavedPlan()
+                        checkedPlanScope = scope
+                        return
+                    }
+                    recoveryStatus = "Outline saved. Syncing the accepted sections to this device…"
+                    let report = try await ProjectCloudSyncService.shared.restoreProject(
+                        localProjectID: project.id, projectLineageID: project.stableLineageID,
+                        into: modelContext, includeTombstoned: false
+                    )
+                    guard lookupIsCurrent() else { return }
+                    guard let restoredProject = report.projects.first(where: { $0.stableLineageID == project.stableLineageID }),
+                          let restoredOutline = restoredProject.outlines.first(where: { $0.id == expectedOutlineID }),
+                          try verifyRestoredSavedPlan(acceptance, outline: restoredOutline) else {
+                        recoveryStatus = "Outline saved. The accepted sections have not synced here yet."
+                        return
+                    }
+                    refreshedAcceptedOutline = restoredOutline
+                    clearSavedPlan()
+                    checkedPlanScope = scope
+                    handleProjectRefreshed(restoredProject.id, restoredProject.stableLineageID)
+                    return
+                }
+                if acceptance.status == "pending" || acceptance.status == "running" {
+                    recoveryStatus = "Acceptance is still running on the server. Check again to sync the completed outline."
+                    return
+                }
+                savedPlanSyncPending = false
+                if job.status == "failed" {
+                    suggestionsFeedback = DataDurabilityCoordinator.paidSavedSuggestionFeedback(
+                        result: result, failureCode: job.errorCode, failureMessage: job.error
+                    )
+                }
+            } else if let request = job.request, DataDurabilityCoordinator.hasRecoverableSuggestionCheckpoint(job) {
+                savedPlanScope = scope
+                recoverableSuggestionFailureCode = job.errorCode
+                recoverableSuggestionRunID = job.runID
+                recoverableSuggestionRequest = request
+                recoverableSuggestionIdempotencyKey = job.idempotencyKey ?? request.idempotencyKey
+                savedPlanSyncPending = false
+                suggestionsFeedback = job.errorCode == "insufficient_credits"
+                    ? "Add credits before continuing. Completed stages will not be repeated or charged again."
+                    : "Continue from the saved checkpoint. Completed stages will not be repeated or charged again."
+            }
+            checkedPlanScope = scope
         } catch {
-            // Recovery is best-effort and must not block the normal Suggest flow.
-            guard !Task.isCancelled, !suggestionRunActive,
-                  currentSuggestionGenerationID() == startingGenerationID,
-                  recipeSelectionKey == startingSelectionKey else { return }
-            recoverableSuggestions = nil
+            guard lookupIsCurrent() else { return }
+            recoveryStatus = savedPlanSyncPending
+                ? "This device could not verify or sync the saved outline."
+                : "This device could not check for a saved plan."
         }
     }
 
-    private func openRecoverableSuggestions() {
-        guard let result = recoverableSuggestions else { return }
-        suggestions = result.suggestions
-        suggestionSourceRecipe = result.sourceRecipe
-        suggestionBlueprint = result.storyBlueprint
-        suggestionPlanningPath = result.planningPath
-        suggestionRunID = result.runID
-        outlineSheet = .suggestions
+    private func verifyRestoredSavedPlan(_ receipt: SuggestionAcceptanceLookup, outline: Outline) throws -> Bool {
+        let outlineID = outline.id
+        let stored = try modelContext.fetch(FetchDescriptor<OutlineSection>()).filter {
+            $0.outline?.id == outlineID && $0.status != "deleted"
+        }
+        // Old deployments don't provide a write receipt. Never clear a paid
+        // draft on successful fetch of an empty snapshot.
+        guard let expected = receipt.acceptedSectionIDs else { return !stored.isEmpty }
+        let sections = Dictionary(stored.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let ids = Set(expected)
+        guard !ids.isEmpty, ids.isSubset(of: Set(sections.keys)) else { return false }
+        if let content = receipt.acceptedSectionContent {
+            return Set(content.map(\.id)) == ids && content.allSatisfy { entry in
+                guard let section = sections[entry.id] else { return false }
+                return section.position == entry.position &&
+                    AcceptedOutlineSectionContent.summaryDigest(section.coreSummary) == entry.coreDigest &&
+                    AcceptedOutlineSectionContent.summaryDigest(section.expandedSummary) == entry.expandedDigest
+            }
+        }
+        return receipt.acceptanceRevision == nil || outline.acceptanceRevision == receipt.acceptanceRevision
+    }
+
+    private func continueSavedPlan() {
+        guard hasCurrentSavedPlan, !savedPlanSyncPending, !suggestionRunActive else { return }
+        if let result = recoverableSuggestions {
+            guard let identity = savedPlanIdentity,
+                  scopedSuggestionKey(modelID: identity.model, reasoningEffort: identity.reasoning, planningPath: identity.path) == identity.key else {
+                recoveryStatus = "The recipe or Story Shape changed. Check for a plan that matches the current build."
+                return
+            }
+            suggestions = result.suggestions
+            suggestionSourceRecipe = result.sourceRecipe
+            suggestionBlueprint = result.storyBlueprint
+            suggestionPlanningPath = result.planningPath
+            suggestionRunID = result.runID
+            outlineSheet = .suggestions
+            return
+        }
+        guard let runID = recoverableSuggestionRunID,
+              let request = recoverableSuggestionRequest,
+              let key = recoverableSuggestionIdempotencyKey,
+              scopedSuggestionKey(modelID: request.modelID, reasoningEffort: request.reasoningEffort, planningPath: request.planningPath) == key else {
+            recoveryStatus = "The saved checkpoint no longer matches this outline. Check for saved work again."
+            return
+        }
+        suggestionsError = nil
+        suggestionsLoading = durabilityCoordinator.resumeFailedSuggestionRun(
+            projectID: project.id, lineageID: project.stableLineageID,
+            runID: runID, request: request, idempotencyKey: key
+        )
+        if !suggestionsLoading {
+            recoveryStatus = "This checkpoint could not be resumed. Check for saved work again. No new plan was started."
+        }
     }
 
     private func prepareOutlinePlanning() {
-        outlineSheet = .modelPicker
+        guard freshGenerationReady else { return }
+        if hasCurrentSavedPlan {
+            showingStartNewPlanConfirm = true
+        } else {
+            outlineSheet = .modelPicker
+        }
     }
 
     private func loadSuggestions(modelID: String, reasoningEffort: String? = nil) async {
-        // Never replace a live server run just because the local view appears stalled.
-        // The durable coordinator must receive an authoritative terminal status first.
-        guard !suggestionRunActive else { return }
-        // Suggest Sections is an explicit fresh-run intent. Advance the
-        // generation before building the request so a completed run from an
-        // earlier tap is available only through Resume Suggestions, rather
-        // than being returned as the new result with the old charge.
-        durabilityCoordinator.beginNewSuggestionGeneration(for: project.stableLineageID)
-        recoverableSuggestions = nil
-        recoverableSuggestionFailureCode = nil
-        // PR 1: explicit recipe selection. Use the same selected recipe as
-        // loadRecoverableSuggestions and the review-sheet source.
+        // Only deliberate model confirmation gets here; retry/reconnect
+        // always reuses the original immutable request and billing identity.
+        guard freshGenerationReady else { return }
         guard let recipe = recipeSelection?.selectedRecipe,
               let arc = project.storyArcs.first,
               let templateID = arc.templateID,
               let template = StoryArcTemplate.allTemplates.first(where: { $0.id == templateID }) else {
-            suggestionsError = "Need a Recipe and a Story Arc template first."
+            suggestionsError = "Choose a recipe and a Story Shape first."
             return
         }
-        guard SupabaseConfiguration.projectURL != nil else {
-            suggestionsError = "Backend not configured."
-            return
-        }
+        let scope = savedPlanScopeKey
+        let arcID = arc.id
+        preparingNewPlan = true
+        suggestionsError = nil
+        defer { preparingNewPlan = false }
         do {
-            // Resolve once at the Suggest boundary. The same snapshot flows
-            // through reconcile, validation, and export so no stale inverse
-            // relationship can drop selected material.
+            // Save the build (and backup on cloud failure) and push the arc's
+            // exact beat IDs before requesting any paid work. If this fails,
+            // the current paid draft and previous generation are untouched.
+            try modelContext.save()
+            // Publish the arc first: the outline row created/updated by the
+            // snapshot trigger has a foreign key to this server arc UUID.
+            _ = try await StoryArcSyncService().syncArc(arc: arc, modelContext: modelContext)
+            guard !Task.isCancelled, savedPlanScopeKey == scope, project.storyArcs.first?.id == arcID,
+                  !suggestionRunActive, !savingOutlineDeletion, !acceptanceBlocksOutlineChanges else { return }
+            let save = await durabilityCoordinator.saveProject(project, context: modelContext)
+            guard case .cloudSaved = save else { throw OutlineSuggestionError.storyShapeNotSynced }
+            guard !Task.isCancelled, savedPlanScopeKey == scope, project.storyArcs.first?.id == arcID,
+                  !suggestionRunActive, !savingOutlineDeletion, !acceptanceBlocksOutlineChanges else { return }
             let material = try AuthoritativeProjectMaterial.resolve(project: project, in: modelContext)
             RecipeReferenceReconciler.reconcile(recipe, material: material, in: modelContext)
             let service = OutlineSuggestionService()
-            // PR 4: pass current Outline (server validates ownership +
-            // canonical lineage pre-billable) and explicit requestedFormat
-            // so enrichment provenance is persisted to this outline and
-            // the server does not fall back to implicit "novel".
+            // Make a draft request before advancing the generation so a
+            // recipe integrity error cannot retire the previous paid draft.
             let request = try service.makeRequest(
-                recipe: recipe,
-                arc: arc,
-                arcTemplate: template,
-                outline: currentOutline,
-                requestedFormat: "novel",
-                existingSections: currentOutline?.sections ?? [],
-                material: material,
-                requestGenerationID: currentSuggestionGenerationID(),
-                modelID: modelID,
-                reasoningEffort: reasoningEffort,
+                recipe: recipe, arc: arc, arcTemplate: template, outline: currentOutline,
+                requestedFormat: "novel", existingSections: currentOutline?.sections ?? [],
+                material: material, modelID: modelID, reasoningEffort: reasoningEffort,
                 planningPath: OutlineSuggestionService.productionPlanningPath
             )
-            DiagnosticLog.write("outline-request-encoded modelID=\(request.modelID ?? "nil") reasoningEffort=\(request.reasoningEffort ?? "nil")")
-            suggestionsError = nil
-            suggestionsNotice = nil
+            let generationID = durabilityCoordinator.beginNewSuggestionGeneration(for: project.stableLineageID)
+            let fresh = request.forNewGeneration(generationID, syncedStoryArcID: arcID)
+            clearSavedPlan()
             suggestionsLoading = true
-            // PR 6: pass canonical stableLineageID so the durable run key
-            // survives local project UUID drift.
             durabilityCoordinator.beginSuggestionRun(
-                projectID: project.id,
-                lineageID: project.stableLineageID,
-                request: request,
-                service: service
+                projectID: project.id, lineageID: project.stableLineageID, request: fresh, service: service
             )
         } catch let error as OutlineSuggestionError {
             suggestionsError = error.localizedDescription
         } catch {
-            suggestionsError = error.localizedDescription
+            guard !Task.isCancelled, savedPlanScopeKey == scope else { return }
+            suggestionsError = "Could not save and sync the recipe and Story Shape. Try again. No credits were charged."
         }
     }
 
@@ -1216,44 +1248,12 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                         .foregroundStyle(CathedralTheme.Colors.secondaryText)
                 }
                 .accessibilityLabel("Delete All Sections")
-                .disabled(sectionsOrder.isEmpty)
+                .disabled(sectionsOrder.isEmpty || suggestionRunActive || preparingNewPlan ||
+                          savingOutlineDeletion || savedPlanSyncPending || acceptanceBlocksOutlineChanges)
             }
             Text("Make the outline")
                 .font(CathedralTheme.Typography.headline(20, weight: .semibold))
-            let connectionUnavailable = durabilityCoordinator.activeSuggestionRun(for: project.id)?.status == "connection_unavailable"
-            if connectionUnavailable {
-                CathedralPrimaryButton("Reconnect", systemImage: "arrow.clockwise") {
-                    suggestionsLoading = true
-                    suggestionsError = nil
-                    suggestionsNotice = nil
-                    durabilityCoordinator.reconnectSuggestionRun(
-                        projectID: project.id,
-                        lineageID: project.stableLineageID
-                    )
-                }
-            } else {
-                CathedralPrimaryButton(
-                    suggestionRunActive ? "Working…" : "Make the outline",
-                    systemImage: suggestionRunActive ? "arrow.clockwise" : "sparkles"
-                ) {
-                    if suggestionRunActive {
-                        suggestionsNotice = "Your outline suggestions are still running or reconnecting. The original job and selected model are preserved. No new generation was started."
-                    } else {
-                        prepareOutlinePlanning()
-                    }
-                }
-                .disabled(!suggestionsReady)
-            }
-            if recoverableSuggestions != nil {
-                Button {
-                    openRecoverableSuggestions()
-                } label: {
-                    Label("Continue the saved plan", systemImage: "arrow.uturn.backward.circle")
-                        .font(CathedralTheme.Typography.body(13, weight: .semibold))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(CathedralTheme.Colors.accent)
-            }
+            outlinePlanningActions
             if outlineHasSections {
                 Button {
                     runAllSections()
@@ -1307,6 +1307,66 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                     EmptyView()
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var outlinePlanningActions: some View {
+        if durabilityCoordinator.activeSuggestionRun(for: project.id)?.status == "connection_unavailable" {
+            CathedralPrimaryButton("Reconnect", systemImage: "arrow.clockwise") {
+                suggestionsLoading = true
+                suggestionsError = nil
+                durabilityCoordinator.reconnectSuggestionRun(projectID: project.id, lineageID: project.stableLineageID)
+            }
+        } else if suggestionRunActive || preparingNewPlan || savingOutlineDeletion {
+            ProgressView(preparingNewPlan ? "Saving recipe and Story Shape…" : savingOutlineDeletion ? "Deleting outline…" : "Planning outline…")
+        } else if let status = recoveryStatus, !checkingSavedPlan {
+            Text(status)
+                .font(.footnote)
+                .foregroundStyle(CathedralTheme.Colors.secondaryText)
+            Button(savedPlanSyncPending ? "Retry Sync" : "Check Saved Plan") {
+                Task { await loadRecoverableSuggestions() }
+            }
+            .accessibilityIdentifier("retry-outline-plan-recovery")
+        } else if checkingSavedPlan || (suggestionsReady && checkedPlanScope != savedPlanScopeKey) {
+            ProgressView("Checking for a saved plan…")
+        } else if hasCurrentSavedPlan && !savedPlanSyncPending && durabilityCoordinator.acceptRefreshRecoveryProjectIdentity?.lineageID != project.stableLineageID {
+            CathedralPrimaryButton("Continue the saved plan", systemImage: "arrow.uturn.backward.circle") {
+                continueSavedPlan()
+            }
+            .accessibilityIdentifier("continue-saved-outline-plan")
+            Button("Start a new plan (uses credits)") { prepareOutlinePlanning() }
+                .disabled(!freshGenerationReady)
+                .accessibilityIdentifier("start-new-outline-plan")
+        } else if durabilityCoordinator.acceptRefreshRecoveryProjectIdentity?.lineageID != project.stableLineageID {
+            CathedralPrimaryButton("Make the outline", systemImage: "sparkles") { prepareOutlinePlanning() }
+                .disabled(!freshGenerationReady)
+                .accessibilityIdentifier("make-outline-plan")
+        }
+
+        if hasCurrentSavedPlan, !savedPlanSyncPending, let suggestionsFeedback {
+            Text(suggestionsFeedback)
+                .font(.footnote)
+                .foregroundStyle(CathedralTheme.Colors.secondaryText)
+        }
+        if let suggestionsError {
+            Text(suggestionsError)
+                .font(.footnote)
+                .foregroundStyle(CathedralTheme.Colors.secondaryText)
+            if suggestionsError.hasPrefix(OutlineSuggestionError.recipeConflictPrefix) {
+                Button("Rebuild with Updated Recipe") {
+                    rebuildAfterDelete = true
+                    showingDeleteAllConfirm = true
+                }
+                .disabled(savingOutlineDeletion || suggestionRunActive)
+            }
+        }
+        if localOutlineReady && !suggestionsReady && !hasCurrentSavedPlan {
+            Text(recipeSelection?.selectedRecipe == nil
+                 ? "Choose a recipe before making an outline."
+                 : "Choose a Story Shape before making an outline.")
+                .font(.footnote)
+                .foregroundStyle(CathedralTheme.Colors.secondaryText)
         }
     }
 
@@ -1479,17 +1539,27 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
     /// succeeds. The backend's recipe-provenance guard remains unchanged.
     private func deleteAllSections(replanAfterDeletion: Bool = false) {
         guard let outline = currentOutline else { return }
-        guard !suggestionRunActive, !(projectRunStatus?.blocksNewGeneration ?? false) else {
+        guard !suggestionRunActive, !preparingNewPlan, !savingOutlineDeletion, !savedPlanSyncPending,
+              !acceptanceBlocksOutlineChanges, !(projectRunStatus?.blocksNewGeneration ?? false) else {
             deleteError = "Finish the active generation before replacing outline sections."
             return
         }
+        savingOutlineDeletion = true
+        recoveryLookupID = nil
+        checkingSavedPlan = false
         Task {
+            defer { savingOutlineDeletion = false }
             do {
                 // Fetch independently of the SwiftData relationship cache, which
                 // can lag behind a server refresh after Accept All.
                 let localSections = try modelContext.fetch(FetchDescriptor<OutlineSection>())
                     .filter { $0.outline?.id == outline.id }
                 try await OutlineSectionCloudDeletion().deleteAllSections(outlineID: outline.id)
+                // Retire recovery as soon as the cloud delete succeeds, even
+                // if the local save below subsequently needs reconciliation.
+                durabilityCoordinator.beginNewSuggestionGeneration(for: project.stableLineageID)
+                clearSavedPlan()
+                suggestionsError = nil
                 for section in localSections {
                     modelContext.delete(section)
                 }
@@ -1500,13 +1570,13 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                     return
                 }
                 await DataDurabilityCoordinator.shared.saveProject(project, context: modelContext)
-                if replanAfterDeletion {
-                    await loadSuggestions(modelID: OutlineSectionsModelCatalog.defaultID)
-                } else {
-                    durabilityCoordinator.beginNewSuggestionGeneration(for: project.stableLineageID)
-                }
+                checkedPlanScope = savedPlanScopeKey
+                savingOutlineDeletion = false
+                if replanAfterDeletion { prepareOutlinePlanning() }
             } catch {
                 deleteError = error.localizedDescription
+                savingOutlineDeletion = false
+                await loadRecoverableSuggestions()
             }
         }
     }

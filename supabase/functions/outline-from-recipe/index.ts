@@ -1183,6 +1183,8 @@ interface OutlineFromRecipeRequest {
   // stale Outline reference (delete + restore, sync race) cannot survive
   // into a paid LLM call.
   project_lineage_id?: string;
+  /** Additive fresh-run preflight. The synced project StoryArc ID, not the template ID. */
+  story_arc_id?: string;
   idempotencyKey?: string;
   /** Non-billable planning estimate request; never creates a durable run. */
   estimate_only?: boolean;
@@ -6402,7 +6404,9 @@ async function sha256Hex(value: string): Promise<string> {
 }
 
 export async function logicalSuggestionIdentity(body: OutlineFromRecipeRequest): Promise<{ key: string; fingerprint: string }> {
-  const { idempotencyKey: _ignored, ...withoutKey } = body;
+  // The Story Shape ID enables a readiness check on fresh admission. It
+  // doesn't change the story payload or invalidate an older reconnect.
+  const { idempotencyKey: _ignored, story_arc_id: _readinessOnly, ...withoutKey } = body;
   const fingerprint = await sha256Hex(stableJson(withoutKey));
   return { key: body.idempotencyKey?.trim() || `legacy:${fingerprint}`, fingerprint };
 }
@@ -9254,7 +9258,81 @@ export async function recoverWatchdogRun(
   return corsResponse(JSON.stringify({ run_id: run.id, status: "pending", watchdog: true }), { status: 202 });
 }
 
-Deno.serve(async (req: Request) => {
+const STORY_SHAPE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function storyShapeUUID(value: unknown): string | null {
+  return typeof value === "string" && STORY_SHAPE_UUID.test(value) ? value.toLowerCase() : null;
+}
+
+/**
+ * Read one owned, synchronized shape with its beats as a single DB result.
+ * An existing outline link is authoritative. A missing link is not a license
+ * to write: acceptance can hydrate it once it owns the saved artifact.
+ */
+export async function freshStoryShapePreflight(
+  db: ReturnType<typeof admin>,
+  body: OutlineFromRecipeRequest,
+  userID: string,
+  outline: { story_arc_id?: string | null },
+): Promise<Response | null> {
+  // Existing app versions omit the field. Estimates and already saved runs
+  // never reach this helper, even if their wire body contains the new field.
+  if (body.story_arc_id == null) return null;
+  const notSynced = () => errorResponse(
+    "story_shape_not_synced",
+    "Save and sync Story Shape, then try Make the outline again. No outline run started and no credits were charged.",
+    409,
+  );
+  const requestedArc = storyShapeUUID(body.story_arc_id);
+  const requestedBeatIDs = body.arcTemplate.beats.map(({ id }) => storyShapeUUID(id));
+  if (!requestedArc || (outline.story_arc_id != null && storyShapeUUID(outline.story_arc_id) !== requestedArc) ||
+      requestedBeatIDs.some((id) => id === null) || new Set(requestedBeatIDs).size !== requestedBeatIDs.length) {
+    return notSynced();
+  }
+
+  // Scoped to the authenticated owner and validated outline lineage prior to
+  // exposing any row. Project text is compared case-insensitively afterwards
+  // to handle UUID casing differences between old and current clients.
+  const { data: arc, error } = await db.from("story_arcs")
+    .select("id,user_id,local_project_id,lineage_id,template_id,story_arc_beats(id,position)")
+    .eq("id", requestedArc)
+    .eq("user_id", userID)
+    .eq("lineage_id", body.project_lineage_id!)
+    .maybeSingle();
+  if (error) {
+    console.error("[outline-from-recipe] Story Shape preflight lookup failed", error.code);
+    return errorResponse(
+      "story_shape_lookup_unavailable",
+      "Could not verify Story Shape right now. Try again. No outline run started and no credits were charged.",
+      503,
+    );
+  }
+  if (storyShapeUUID(arc?.id) !== requestedArc || arc?.user_id !== userID ||
+      String(arc.local_project_id).toLowerCase() !== body.recipe.project.id.toLowerCase() ||
+      storyShapeUUID(arc.lineage_id) !== storyShapeUUID(body.project_lineage_id) ||
+      (arc.template_id != null && storyShapeUUID(arc.template_id) !== storyShapeUUID(body.arcTemplate.id))) {
+    return notSynced();
+  }
+  const beats = arc.story_arc_beats;
+  if (!Array.isArray(beats) || beats.length !== requestedBeatIDs.length ||
+      beats.some(({ position }) => !Number.isInteger(position) || position < 0) ||
+      new Set(beats.map(({ position }) => position)).size !== beats.length) {
+    return notSynced();
+  }
+  const ordered = [...beats].sort((a, b) => a.position - b.position);
+  return ordered.every(({ id }, index) => storyShapeUUID(id) === requestedBeatIDs[index]) ? null : notSynced();
+}
+
+interface OutlineSuggestionHttpDependencies {
+  createUserClient?: (authHeader: string) => ReturnType<typeof createClient>;
+  createAdminClient?: typeof admin;
+  generationCredential?: string;
+}
+
+export async function handleOutlineSuggestionRequest(
+  req: Request,
+  dependencies: OutlineSuggestionHttpDependencies = {},
+): Promise<Response> {
   if (req.method === "OPTIONS") return corsResponse("", { status: 204 });
   if (req.method !== "GET" && req.method !== "POST") {
     return errorResponse("method_not_allowed", "GET or POST required", 405);
@@ -9272,10 +9350,11 @@ Deno.serve(async (req: Request) => {
   }
   const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
   const anonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
-  const userClient = createClient(supabaseUrl, anonKey, {
-    global: { headers: { Authorization: authHeader } },
-    auth: { persistSession: false },
-  });
+  const userClient = dependencies.createUserClient?.(authHeader) ??
+    createClient(supabaseUrl, anonKey, {
+      global: { headers: { Authorization: authHeader } },
+      auth: { persistSession: false },
+    });
   const { data: { user }, error: authErr } = await userClient.auth.getUser();
   if (authErr || !user) {
     return errorResponse("not_authenticated", "Invalid token", 401);
@@ -9403,7 +9482,7 @@ Deno.serve(async (req: Request) => {
     return errorResponse("invalid_audience_compatibility", intimacyCompatibilityError, 422);
   }
   body = { ...body, recipe: { ...body.recipe, project: { ...body.recipe.project, intimacyRating: normalizeIntimacyRating(body.recipe.project.intimacyRating) } } };
-  const db = admin();
+  const db = dependencies.createAdminClient?.() ?? admin();
   // Current clients must identify the concrete Outline and canonical project
   // lineage. Validate against the real schema (local_project_id + lineage_id)
   // before rate limiting, run creation, or any billable work.
@@ -9412,7 +9491,7 @@ Deno.serve(async (req: Request) => {
   }
   const { data: outlineRow, error: outlineError } = await db
     .from("outlines")
-    .select("id, user_id, local_project_id, lineage_id, source_recipe_hash")
+    .select("id, user_id, local_project_id, lineage_id, source_recipe_hash, story_arc_id")
     .eq("id", body.outline_id)
     .maybeSingle();
   if (outlineError) return errorResponse("db_error", "Could not verify outline ownership", 500);
@@ -9468,7 +9547,8 @@ Deno.serve(async (req: Request) => {
     }
   }
 
-  const generationCredential = Deno.env.get("OPENAI_API_KEY") ?? Deno.env.get("XAI_API_KEY") ?? "";
+  const generationCredential = dependencies.generationCredential ??
+    Deno.env.get("OPENAI_API_KEY") ?? Deno.env.get("XAI_API_KEY") ?? "";
   if (!generationCredential) return errorResponse("not_configured", "No generation provider is configured", 500);
   // PR 7: calculate both identities BEFORE checkRateLimit so reconnects
   // can short-circuit without consuming a rate-limit slot or logging.
@@ -9724,6 +9804,8 @@ Deno.serve(async (req: Request) => {
   // PR 7: only NEW logical requests reach checkRateLimit. Reconnects were
   // handled by the resolve-existing path above; this is a fresh
   // outline-from-recipe request with a brand-new idempotency key.
+  const storyShapeError = await freshStoryShapePreflight(db, canonicalBody, user.id, outlineRow);
+  if (storyShapeError) return storyShapeError;
   // Apply the production route only after the existing-run lookup. This
   // preserves the identity and planning path of an older TestFlight run while
   // ensuring every new request fingerprints and persists the effective path.
@@ -9873,4 +9955,6 @@ Deno.serve(async (req: Request) => {
     }),
     { status: 202 },
   );
-});
+}
+
+Deno.serve((req) => handleOutlineSuggestionRequest(req));

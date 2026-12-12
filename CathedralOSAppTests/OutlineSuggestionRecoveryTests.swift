@@ -145,6 +145,69 @@ final class OutlineSuggestionRecoveryTests: XCTestCase {
         )
     }
 
+    func testFreshWireRequestChecksRealArcWithoutChangingReconnectIdentity() throws {
+        let identity = makeRequest().withModelID("grok-4.3").withReasoningEffort("high")
+        let generation = fixtureUUID(51)
+        let arc = fixtureUUID(52)
+        let fresh = identity.forNewGeneration(generation, syncedStoryArcID: arc)
+        let data = try JSONEncoder().encode(fresh)
+        let decoded = try JSONDecoder().decode(OutlineSuggestionRequest.self, from: data)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let before = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(identity)) as? [String: Any])
+
+        XCTAssertNil(before["story_arc_id"], "Legacy receipts and estimates must still omit the fresh-only field")
+        XCTAssertEqual(payload["story_arc_id"] as? String, arc.uuidString)
+        XCTAssertEqual(decoded.story_arc_id, arc)
+        XCTAssertEqual(decoded.modelID, "grok-4.3")
+        XCTAssertEqual(decoded.reasoningEffort, "high")
+        XCTAssertEqual(decoded.idempotencyKey, OutlineSuggestionService.idempotencyKey(for: identity, generationID: generation))
+        XCTAssertNotEqual(decoded.story_arc_id?.uuidString, identity.arcTemplate.id)
+    }
+
+    func testLineageFallbackCannotSurfaceDifferentProjectOutlineRecipeOrGeneration() throws {
+        let identity = makeRequest().withModelID("grok-4.3")
+        let currentGeneration = fixtureUUID(51)
+        let oldRequest = identity.forNewGeneration(currentGeneration, syncedStoryArcID: fixtureUUID(52))
+        let oldJob = OutlineSuggestionJob(
+            runID: fixtureUUID(53).uuidString, status: "failed", suggestions: [], warnings: nil,
+            error: nil, errorCode: "provider_outage", sourceRecipe: oldRequest.recipe, creditCostCharged: 4,
+            remainingCredits: nil, diagnostics: nil, planningState: nil, attemptCount: nil,
+            updatedAt: nil, leaseExpiresAt: nil, request: oldRequest, idempotencyKey: oldRequest.idempotencyKey
+        )
+        let project = identity.recipe.project.id
+        let lineage = try XCTUnwrap(identity.project_lineage_id)
+        let outline = try XCTUnwrap(identity.outline_id)
+        let recipe = identity.recipe.promptPack.id
+        let same = OutlineSuggestionService.idempotencyKey(for: identity, generationID: currentGeneration)
+        let afterDelete = OutlineSuggestionService.idempotencyKey(for: identity, generationID: fixtureUUID(54))
+        XCTAssertTrue(oldJob.matchesRecoverableIdentity(projectID: project, lineageID: lineage, outlineID: outline, recipeID: recipe, currentRequestKey: same))
+        XCTAssertFalse(oldJob.matchesRecoverableIdentity(projectID: project, lineageID: lineage, outlineID: outline, recipeID: recipe, currentRequestKey: afterDelete))
+        XCTAssertFalse(oldJob.matchesRecoverableIdentity(projectID: fixtureUUID(55), lineageID: lineage, outlineID: outline, recipeID: recipe, currentRequestKey: same))
+        XCTAssertFalse(oldJob.matchesRecoverableIdentity(projectID: project, lineageID: fixtureUUID(56), outlineID: outline, recipeID: recipe, currentRequestKey: same))
+        XCTAssertFalse(oldJob.matchesRecoverableIdentity(projectID: project, lineageID: lineage, outlineID: fixtureUUID(57), recipeID: recipe, currentRequestKey: same))
+        XCTAssertFalse(oldJob.matchesRecoverableIdentity(projectID: project, lineageID: lineage, outlineID: outline, recipeID: fixtureUUID(58), currentRequestKey: same))
+    }
+
+    func testColdAcceptanceReceiptDecodesScopeAndDeletionGap() throws {
+        let outlineID = fixtureUUID(58)
+        let sectionID = fixtureUUID(59)
+        let revision = fixtureUUID(60)
+        let json = try JSONSerialization.data(withJSONObject: [
+            "accepted": true, "status": "completed", "outline_id": outlineID.uuidString,
+            "accepted_section_ids": [sectionID.uuidString], "accepted_section_content": [],
+            "acceptance_revision": revision.uuidString
+        ])
+        let receipt = try JSONDecoder().decode(SuggestionAcceptanceLookup.self, from: json)
+        XCTAssertTrue(receipt.accepted)
+        XCTAssertEqual(receipt.outlineID, outlineID)
+        XCTAssertEqual(receipt.acceptanceRevision, revision)
+        XCTAssertEqual(receipt.acceptedSectionIDs, [sectionID])
+        XCTAssertEqual(receipt.acceptedSectionContent?.count, 0)
+        let legacy = try JSONDecoder().decode(SuggestionAcceptanceLookup.self, from: Data(#"{"accepted":true}"#.utf8))
+        XCTAssertTrue(legacy.accepted)
+        XCTAssertNil(legacy.acceptedSectionIDs)
+    }
+
     // MARK: - Same request → same key
 
     func testSameRequestProducesSameIdempotencyKey() {
