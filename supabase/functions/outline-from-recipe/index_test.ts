@@ -9746,8 +9746,8 @@ Deno.test("delegated production worker dispatches three checkpointed stage model
     override from(table: string): any {
       if (table !== "generation_provider_attempts") return super.from(table);
       const filters: Record<string, unknown> = {};
-      const q = { select() { return q; }, eq(key: string, value: unknown) { filters[key] = value; return q; },
-        async maybeSingle() { return { error: null, data: ledger.get(String(filters.attempt_key)) === filters.action &&
+      const q = { select() { return q; }, eq(key: string, value: unknown) { filters[key] = value; return q; }, limit() { return q; },
+        async maybeSingle() { return { error: null, data: ledger.get(String(filters.attempt_key ?? filters.action)) === filters.action &&
           filters.user_id === "user-worker" && filters.feature_run_id === "run-worker-fixture"
           ? { status: "settled", usage_event_id: "usage", settled_charge_credits: 1 } : null }; } };
       return q;
