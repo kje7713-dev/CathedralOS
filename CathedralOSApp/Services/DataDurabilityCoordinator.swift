@@ -519,6 +519,111 @@ final class DataDurabilityCoordinator: ObservableObject {
         var isTerminal: Bool { typedStatus?.isTerminal == true }
     }
 
+    enum AcceptReviewState: Equatable {
+        case submitting
+        case running(done: Int, total: Int, reconnecting: Bool)
+        case restoring
+        case failed(String)
+        case savedNeedsSync
+        case syncingSaved
+        case synced
+    }
+
+    private struct AcceptReviewIdentity: Codable, Hashable {
+        let lineageID: UUID
+        let outlineID: UUID
+        let suggestionRunID: String?
+
+        init(lineageID: UUID, outlineID: UUID, suggestionRunID: String?) {
+            self.lineageID = lineageID
+            self.outlineID = outlineID
+            self.suggestionRunID = suggestionRunID?.lowercased()
+        }
+
+        init(_ run: AcceptRunMetadata) {
+            self.init(lineageID: run.projectLineageID, outlineID: run.outlineID, suggestionRunID: run.suggestionRunID)
+        }
+    }
+
+    private struct AcceptReviewFailureRecord: Codable {
+        let identity: AcceptReviewIdentity
+        let message: String
+    }
+
+    private static let acceptReviewFailuresKey = "cathedralos.acceptOutline.reviewFailures"
+    @Published private var acceptReviewStates: [AcceptReviewIdentity: AcceptReviewState] = [:]
+
+    private var savedAcceptReviewFailures: [AcceptReviewFailureRecord] {
+        guard let data = acceptRunDefaults.data(forKey: Self.acceptReviewFailuresKey) else { return [] }
+        return (try? JSONDecoder().decode([AcceptReviewFailureRecord].self, from: data)) ?? []
+    }
+
+    func acceptReviewState(projectLineageID: UUID, outlineID: UUID, suggestionRunID: String?) -> AcceptReviewState? {
+        let key = AcceptReviewIdentity(lineageID: projectLineageID, outlineID: outlineID, suggestionRunID: suggestionRunID)
+        if let recovery = acceptRefreshRecovery,
+           recovery.lineageID == key.lineageID,
+           recovery.outlineID == key.outlineID,
+           (recovery.suggestionRunID?.lowercased() == key.suggestionRunID ||
+               (recovery.suggestionRunID == nil && suggestionRunID.map { wasAcceptedSuggestionRun($0) } == true)) {
+            return isAcceptRefreshRetrying ? .syncingSaved : .savedNeedsSync
+        }
+        if let current = acceptReviewStates[key] { return current }
+        if suggestionRunID.map({ wasAcceptedSuggestionRun($0) }) != true,
+           let saved = savedAcceptReviewFailures.first(where: { $0.identity == key }) {
+            return .failed(saved.message)
+        }
+        return nil
+    }
+
+    private func publishAcceptReviewState(_ state: AcceptReviewState, for key: AcceptReviewIdentity) {
+        acceptReviewStates[key] = state
+        // Only sanitized actionable failures are kept across launch; active
+        // acceptance and Retry Sync use the coordinator’s durable receipts.
+        var saved = savedAcceptReviewFailures
+        let priorCount = saved.count
+        saved.removeAll { $0.identity == key }
+        if case .failed(let message) = state {
+            saved.append(.init(identity: key, message: message))
+        } else if priorCount == saved.count {
+            return
+        }
+        if let data = try? JSONEncoder().encode(Array(saved.suffix(20))) {
+            acceptRunDefaults.set(data, forKey: Self.acceptReviewFailuresKey)
+        }
+    }
+
+    nonisolated static func isMissingServerStoryShape(_ error: Error) -> Bool {
+        guard let server = error as? SectionEmbedError,
+              case .serverError(409, let body) = server,
+              let data = body?.data(using: .utf8) else { return false }
+        struct AcceptErrorBody: Decodable { let errorCode: String }
+        return (try? JSONDecoder().decode(AcceptErrorBody.self, from: data))?.errorCode == "story_shape_beats_missing"
+    }
+
+    nonisolated static func acceptReviewFailureMessage(_ detail: String) -> String {
+        let normalized = detail.lowercased()
+        if normalized.contains("story_shape_beats_missing") || normalized.contains("beat_without_arc") || normalized.contains("beat_not_in_arc") ||
+           normalized.contains("beat_foreign_arc") || normalized.contains("story arc") || normalized.contains("story shape") {
+            return "Story Shape could not be matched to this draft. Close this review, open and save Story Shape, then reopen the same draft and retry."
+        }
+        if normalized.contains("recipe_project_mismatch") || normalized.contains("suggestion_run_mismatch") ||
+           normalized.contains("suggestion_recipe_mismatch") || normalized.contains("suggestion_selection_mismatch") ||
+           normalized.contains("lineage_mismatch") || normalized.contains("idempotency_conflict") {
+            return "This draft no longer matches the current project state. Reopen the project and review the saved draft before retrying."
+        }
+        if normalized.contains("sign in") || normalized.contains("not_authenticated") || normalized.contains("server error 401") {
+            return "Sign in again, then return to this draft and tap Retry Accept."
+        }
+        if normalized.contains("another accept all") || normalized.contains("already starting") ||
+           normalized.contains("already in progress") {
+            return "Another acceptance is in progress. Wait for it to finish, then tap Retry Accept."
+        }
+        if normalized.contains("recovery must finish") || normalized.contains("refresh recovery is pending") {
+            return "Finish syncing the other project before retrying this draft."
+        }
+        return "Couldn’t confirm acceptance. Tap Retry Accept to submit the same draft without generating another outline."
+    }
+
     @Published private(set) var activeAcceptRun: AcceptRunMetadata?
     @Published private(set) var acceptRunError: String?
     @Published private(set) var acceptRefreshRecoveryAvailable = false
@@ -545,6 +650,11 @@ final class DataDurabilityCoordinator: ObservableObject {
         var acceptedSectionIDs: [UUID]? = nil
         var acceptedSectionContent: [AcceptedOutlineSectionContent]? = nil
         var acceptanceRevision: UUID? = nil
+        var suggestionRunID: String? = nil
+
+        var reviewIdentity: AcceptReviewIdentity? {
+            outlineID.map { AcceptReviewIdentity(lineageID: lineageID, outlineID: $0, suggestionRunID: suggestionRunID) }
+        }
     }
 
     private static let acceptedSuggestionRunsKey = "cathedralos.acceptOutline.consumedSuggestionRuns"
@@ -658,9 +768,17 @@ final class DataDurabilityCoordinator: ObservableObject {
         suggestionRunID: String? = nil,
         context: ModelContext,
         service: any SectionEmbedServicing = SectionEmbedService(),
+        repairMissingStoryShape: (@MainActor () async throws -> Void)? = nil,
         onProjectRefreshed: ((UUID, UUID?) -> Void)? = nil,
         onAcceptAllCompleted: (() -> Void)? = nil
     ) {
+        let identity = AcceptReviewIdentity(lineageID: projectLineageID, outlineID: outlineID, suggestionRunID: suggestionRunID)
+        func refuse(_ message: String) {
+            reportAcceptRunError(message)
+            if acceptReviewStates[identity] == nil || !isAcceptRunInitiating && activeAcceptRun.map(AcceptReviewIdentity.init) != identity {
+                publishAcceptReviewState(.failed(Self.acceptReviewFailureMessage(message)), for: identity)
+            }
+        }
         // Checkpoint 1: Accept All tapped.
         logger.log("accept_all: tapped outline=\(outlineID.uuidString, privacy: .public) project=\(projectID.uuidString, privacy: .public)")
 
@@ -668,7 +786,7 @@ final class DataDurabilityCoordinator: ObservableObject {
         // intentionally nil. Do not mistake its polling task for stale state
         // and cancel the in-flight POST on a duplicate tap.
         if isAcceptRunInitiating {
-            reportAcceptRunError("Accept All is already starting for this outline.")
+            refuse("Accept All is already starting for this outline.")
             return
         }
 
@@ -678,7 +796,7 @@ final class DataDurabilityCoordinator: ObservableObject {
         if let existing = activeAcceptRun, existing.isActive,
            existing.projectLineageID != projectLineageID || existing.outlineID != outlineID {
             logger.error("accept_all: refused due to in-flight run existing_run=\(existing.runID, privacy: .public) existing_status=\(existing.status, privacy: .public) existing_project=\(existing.projectLineageID.uuidString, privacy: .public) existing_outline=\(existing.outlineID.uuidString, privacy: .public) requested_project=\(projectLineageID.uuidString, privacy: .public) requested_outline=\(outlineID.uuidString, privacy: .public)")
-            reportAcceptRunError("Another Accept All is in progress. Wait for it to finish, or restart the app to clear it.")
+            refuse("Another Accept All is in progress. Wait for it to finish, or restart the app to clear it.")
             return
         }
         // Same-project/outline guard: if there is an active run for the same
@@ -688,14 +806,14 @@ final class DataDurabilityCoordinator: ObservableObject {
         if let existing = activeAcceptRun, existing.isActive,
            existing.projectLineageID == projectLineageID, existing.outlineID == outlineID {
             logger.log("accept_all: refused due to same-outline active run run=\(existing.runID, privacy: .public) status=\(existing.status, privacy: .public)")
-            reportAcceptRunError("Accept All is already in progress for this outline.")
+            refuse("Accept All is already in progress for this outline.")
             return
         }
         // A completed server Accept All may still have a device-refresh
         // checkpoint. Do not let another project replace that single durable
         // recovery record before the user retries the targeted refresh.
         if acceptRefreshRecovery != nil {
-            reportAcceptRunError("Accept All refresh recovery is pending. Retry Sync before accepting another project.")
+            refuse("Accept All refresh recovery is pending. Retry Sync before accepting another project.")
             return
         }
         // Stale-state reconciliation: if a terminal run is held in memory or
@@ -716,7 +834,7 @@ final class DataDurabilityCoordinator: ObservableObject {
 
         guard isRecoveryReadyForUploads else {
             logger.error("accept_all: refused due to recovery not ready")
-            reportAcceptRunError("Recovery must finish before Accept All can sync.")
+            refuse("Recovery must finish before Accept All can sync.")
             return
         }
 
@@ -725,6 +843,7 @@ final class DataDurabilityCoordinator: ObservableObject {
         // and run-ID.
         acceptRunError = nil
         isAcceptRunInitiating = true
+        publishAcceptReviewState(.submitting, for: identity)
         acceptRunInitiationRevision &+= 1
         logger.log("accept_all: initiation started")
         acceptPollingTask = Task { @MainActor [weak self] in
@@ -732,25 +851,36 @@ final class DataDurabilityCoordinator: ObservableObject {
             do {
                 // Checkpoint 2: POST starting.
                 logger.log("accept_all: POST starting outline=\(outlineID.uuidString, privacy: .public)")
-                let queued = try await service.startAcceptAll(
-                    edgeFunctionURL: edgeFunctionURL,
-                    outlineID: outlineID,
-                    projectID: projectID,
-                    // PR 13 (recipe-to-acceptance recovery arc): forward the
-                    // canonical stableLineageID so the server can validate
-                    // it matches outline.lineage_id (rejects 409
-                    // lineage_mismatch when both sides are present and
-                    // differ). Backward-compat: older callers omit this and
-                    // the server logs the gap and skips the lineage check.
-                    projectLineageID: projectLineageID,
-                    suggestions: suggestions,
-                    startingPosition: startingPosition,
-                    idempotencyKey: idempotencyKey,
-                    sourceRecipe: sourceRecipe,
-                    storyBlueprint: storyBlueprint,
-                    planningPath: planningPath,
-                    suggestionRunID: suggestionRunID
-                )
+                func submitSameDraft() async throws -> AcceptOutlineSectionsResult {
+                    try await service.startAcceptAll(
+                        edgeFunctionURL: edgeFunctionURL,
+                        outlineID: outlineID,
+                        projectID: projectID,
+                        // PR 13 (recipe-to-acceptance recovery arc): forward the
+                        // canonical stableLineageID so the server can validate
+                        // it matches outline.lineage_id (rejects 409
+                        // lineage_mismatch when both sides are present and
+                        // differ). Backward-compat: older callers omit this and
+                        // the server logs the gap and skips the lineage check.
+                        projectLineageID: projectLineageID,
+                        suggestions: suggestions,
+                        startingPosition: startingPosition,
+                        idempotencyKey: idempotencyKey,
+                        sourceRecipe: sourceRecipe,
+                        storyBlueprint: storyBlueprint,
+                        planningPath: planningPath,
+                        suggestionRunID: suggestionRunID
+                    )
+                }
+                let queued: AcceptOutlineSectionsResult
+                do {
+                    queued = try await submitSameDraft()
+                } catch where Self.isMissingServerStoryShape(error) {
+                    guard let repairMissingStoryShape else { throw error }
+                    try await repairMissingStoryShape()
+                    try Task.checkCancellation()
+                    queued = try await submitSameDraft()
+                }
                 // Checkpoint 3: run ID received.
                 logger.log("accept_all: run_id received run=\(queued.runID, privacy: .public) status=\(queued.status, privacy: .public)")
                 var metadata = AcceptRunMetadata(
@@ -769,6 +899,7 @@ final class DataDurabilityCoordinator: ObservableObject {
                     suggestionRunID: suggestionRunID
                 )
                 self.activeAcceptRun = metadata
+                self.publishAcceptReviewState(.running(done: metadata.sectionsDone, total: metadata.sectionsTotal, reconnecting: false), for: identity)
                 self.isAcceptRunInitiating = false
                 self.persistAcceptRun(metadata)
                 await self.pollAcceptRun(
@@ -784,6 +915,7 @@ final class DataDurabilityCoordinator: ObservableObject {
                 self.activeAcceptRun = nil
                 self.isAcceptRunInitiating = false
                 self.acceptRunError = error.localizedDescription
+                self.publishAcceptReviewState(.failed(Self.acceptReviewFailureMessage(error.localizedDescription)), for: identity)
                 self.acceptRunRevision &+= 1
             }
         }
@@ -819,6 +951,9 @@ final class DataDurabilityCoordinator: ObservableObject {
         else { return }
         activeAcceptRun = metadata
         acceptRunError = metadata.error
+        if !metadata.isTerminal {
+            publishAcceptReviewState(.running(done: metadata.sectionsDone, total: metadata.sectionsTotal, reconnecting: false), for: AcceptReviewIdentity(metadata))
+        }
         if metadata.isTerminal {
             // Persisted terminal run: reconcile immediately and clear so the
             // next tap is not blocked by the prior terminal state.
@@ -879,6 +1014,7 @@ final class DataDurabilityCoordinator: ObservableObject {
                     )
                     return
                 }
+                publishAcceptReviewState(.running(done: metadata.sectionsDone, total: metadata.sectionsTotal, reconnecting: false), for: AcceptReviewIdentity(metadata))
             } catch is CancellationError {
                 break
             } catch {
@@ -889,6 +1025,7 @@ final class DataDurabilityCoordinator: ObservableObject {
                 if Self.isPermanentAcceptPollFailure(error) {
                     logger.error("accept_all_poll: permanent failure run=\(metadata.runID, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
                     acceptRunError = "Accept All server run is no longer available. The local state has been cleared so you can try again."
+                    publishAcceptReviewState(.failed("The previous acceptance could not be found. Your draft stays saved. Tap Retry Accept to submit the same draft."), for: AcceptReviewIdentity(metadata))
                     acceptRunRevision &+= 1
                     clearAcceptRunState(reason: "server reported run not found or permanent failure")
                     return
@@ -898,44 +1035,20 @@ final class DataDurabilityCoordinator: ObservableObject {
                 // reopen can also reattach if the process was suspended or
                 // terminated.
                 acceptRunError = error.localizedDescription
+                publishAcceptReviewState(.running(done: metadata.sectionsDone, total: metadata.sectionsTotal, reconnecting: true), for: AcceptReviewIdentity(metadata))
             }
             try? await Task.sleep(nanoseconds: 3_000_000_000)
         }
         acceptPollingTask = nil
     }
 
-    /// True when a polling failure is permanent and the server will never
-    /// recover the run. Used by `pollAcceptRun` to decide whether to clear
-    /// stale state instead of retrying forever.
-    ///
-    /// - HTTP 404 / "accept run not found": server has no such run.
-    /// - Malformed run UUID: client-side data corruption.
-    /// - Invalid response body that cannot be a transient network blip.
+    /// Only a definitive not-found/gone response can discard a tracked job.
+    /// A 401, gateway body that fails to decode, or other transient response
+    /// can occur after the server accepted the same draft.
     static func isPermanentAcceptPollFailure(_ error: Error) -> Bool {
-        // SectionEmbedError wraps the HTTP status from accept-outline-sections.
-        if let server = error as? SectionEmbedError {
-            switch server {
-            case .serverError(let status, _):
-                // 404 / 410 = server has no such run.
-                if status == 404 || status == 410 { return true }
-                // Other 4xx (except 401 re-auth and 429 rate-limit) are
-                // permanent: the request will never succeed for this run id.
-                if (400...499).contains(status) && status != 401 && status != 429 { return true }
-                return false
-            case .invalidResponse:
-                // Persistent invalid-response for the same run id is permanent.
-                // Without this branch, a permanently bad server response would
-                // loop forever and block every future Accept All tap.
-                return true
-            case .notConfigured, .notAuthenticated, .rateLimited, .providerError, .networkError:
-                return false
-            }
-        }
-        // Unrecognised error types (URLSession transport, NSURLError*, etc.)
-        // are treated as transient so a server-owned job is not lost to a
-        // transient transport blip. CancellationError is handled separately
-        // by the poll loop's `catch is CancellationError`.
-        return false
+        guard let server = error as? SectionEmbedError,
+              case .serverError(let status, _) = server else { return false }
+        return status == 404 || status == 410
     }
 
     private func finishAcceptRun(
@@ -945,10 +1058,14 @@ final class DataDurabilityCoordinator: ObservableObject {
         onAcceptAllCompleted: (() -> Void)? = nil
     ) async {
         let serverAccepted = metadata.typedStatus == .completed &&
+            metadata.sectionsTotal > 0 &&
+            metadata.sectionsDone == metadata.sectionsTotal &&
             metadata.sectionsFailed == 0 &&
             metadata.error == nil
+        let reviewIdentity = AcceptReviewIdentity(metadata)
         var refreshSucceeded = false
         if serverAccepted {
+            publishAcceptReviewState(.restoring, for: reviewIdentity)
             // Remember the paid draft as consumed even if this device is
             // offline or relaunches before the accepted outline is visible.
             recordAcceptedSuggestionRun(metadata.suggestionRunID)
@@ -980,6 +1097,7 @@ final class DataDurabilityCoordinator: ObservableObject {
                 onProjectRefreshed?(metadata.projectID, metadata.projectLineageID)
                 clearAcceptRefreshRecovery()
                 refreshSucceeded = true
+                publishAcceptReviewState(.synced, for: reviewIdentity)
             } catch {
                 let message = "Accept All completed, but refreshing this project failed: \(error.localizedDescription)"
                 acceptRunError = message
@@ -990,12 +1108,15 @@ final class DataDurabilityCoordinator: ObservableObject {
                     outlineID: metadata.outlineID,
                     acceptedSectionIDs: metadata.acceptedSectionIDs,
                     acceptedSectionContent: metadata.acceptedSectionContent,
-                    acceptanceRevision: metadata.acceptanceRevision
+                    acceptanceRevision: metadata.acceptanceRevision,
+                    suggestionRunID: metadata.suggestionRunID
                 ))
+                publishAcceptReviewState(.savedNeedsSync, for: reviewIdentity)
             }
         } else {
             acceptRunError = metadata.error ??
                 (metadata.sectionsFailed > 0 ? "\(metadata.sectionsFailed) section(s) failed." : "Accept All failed.")
+            publishAcceptReviewState(.failed(Self.acceptReviewFailureMessage(acceptRunError ?? "")), for: reviewIdentity)
         }
         acceptRunDefaults.removeObject(forKey: Self.acceptRunKey)
         activeAcceptRun = nil
@@ -1029,6 +1150,7 @@ final class DataDurabilityCoordinator: ObservableObject {
         }
         guard !isAcceptRefreshRetrying else { return }
         isAcceptRefreshRetrying = true
+        if let key = recovery.reviewIdentity { publishAcceptReviewState(.syncingSaved, for: key) }
         acceptRunError = nil
         acceptRunRevision &+= 1
         Task { @MainActor [weak self] in
@@ -1059,6 +1181,7 @@ final class DataDurabilityCoordinator: ObservableObject {
                 self.logger.log("Accept All refresh retry complete: \(report.summaryMessage, privacy: .public)")
                 onProjectRefreshed?(recovery.projectID, recovery.lineageID)
                 self.clearAcceptRefreshRecovery()
+                if let key = recovery.reviewIdentity { self.publishAcceptReviewState(.synced, for: key) }
                 self.acceptRunRevision &+= 1
                 self.outputRefreshRevision &+= 1
                 NotificationCenter.default.post(name: .cathedralOSGenerationOutputsChanged, object: nil)
@@ -1069,6 +1192,7 @@ final class DataDurabilityCoordinator: ObservableObject {
                 var pending = recovery
                 pending.message = message
                 self.persistAcceptRefreshRecovery(pending)
+                if let key = recovery.reviewIdentity { self.publishAcceptReviewState(.savedNeedsSync, for: key) }
                 self.acceptRunRevision &+= 1
             }
             self.isAcceptRefreshRetrying = false

@@ -12,6 +12,8 @@ on:
       - 'supabase/migrations/*_protect_accepted_outline_revision.sql'
       - 'supabase/migrations/*_restore_authenticated_outline_snapshot_save.sql'
       - 'supabase/tests/database/accepted_outline_revision.test.sql'
+      - 'supabase/migrations/*_recover_interrupted_outline_acceptance.sql'
+      - 'supabase/tests/database/outline_accept_worker_lease.test.sql'
       - 'supabase/functions/generate-story/_integrated_blueprint_handoff_test.ts'
       - 'supabase/functions/sync-story-arc/**'
       - 'supabase/functions/outline-suggestion-watchdog/**'
@@ -358,3 +360,7 @@ jobs:
         run: >-
           supabase db test --local
           supabase/tests/database/accepted_outline_revision.test.sql
+      - name: Run interrupted outline acceptance recovery pgTAP test
+        run: >-
+          supabase db test --local
+          supabase/tests/database/outline_accept_worker_lease.test.sql

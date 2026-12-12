@@ -144,6 +144,7 @@ final class FakeAcceptAllService: SectionEmbedServicing {
         )
     )
     private(set) var startCallCount = 0
+    private(set) var startKeys: [String] = []
     private(set) var statusCallCount = 0
     private(set) var lastStartRequest: (edgeFunctionURL: URL, outlineID: UUID, projectID: UUID, projectLineageID: UUID?)?
 
@@ -161,6 +162,7 @@ final class FakeAcceptAllService: SectionEmbedServicing {
         suggestionRunID: String?
     ) async throws -> AcceptOutlineSectionsResult {
         startCallCount += 1
+        startKeys.append(idempotencyKey)
         lastStartRequest = (edgeFunctionURL, outlineID, projectID, projectLineageID)
         switch startResponse {
         case .success(let r): return r
@@ -229,6 +231,159 @@ private func waitForAcceptAllStartRequest(_ service: FakeAcceptAllService) async
 
 @MainActor
 final class AcceptAllLifecycleTests: XCTestCase {
+
+    func testReviewPreflightIsSingleFlightThroughAsyncPreparationAndRetainsError() async throws {
+        let preflight = OutlineAcceptReviewPreflight()
+        var prepareCalls = 0
+        var release: CheckedContinuation<Void, Never>?
+        preflight.start {
+            prepareCalls += 1
+            await withCheckedContinuation { release = $0 }
+            throw OutlineAcceptReviewPreflightError.missingStoryShape
+        }
+        preflight.start { prepareCalls += 100 }
+        for _ in 0..<40 where release == nil {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertEqual(prepareCalls, 1)
+        XCTAssertTrue(preflight.isPreparing)
+        XCTAssertNil(preflight.failure)
+        release?.resume()
+        for _ in 0..<40 where preflight.isPreparing {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertFalse(preflight.isPreparing)
+        XCTAssertTrue(preflight.failure?.contains("reopen the same draft") == true)
+
+        preflight.start { prepareCalls += 1 }
+        for _ in 0..<40 where preflight.isPreparing {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertEqual(prepareCalls, 2)
+        XCTAssertNil(preflight.failure)
+    }
+
+    func testMissingServerBeatsSyncOnceAndRepostIdenticalDraft() async throws {
+        let coordinator = makeCoordinator()
+        let service = FakeAcceptAllService()
+        let projectID = UUID(), outlineID = UUID()
+        let draftID = UUID().uuidString
+        let context = try makeInMemoryContext()
+        let missing = SectionEmbedError.serverError(statusCode: 409, body: #"{"errorCode":"story_shape_beats_missing"}"#)
+        service.startResponse = .throwError(missing)
+        var syncCalls = 0
+        coordinator.beginAcceptAll(
+            edgeFunctionURL: URL(string: "https://example.test/accept")!,
+            outlineID: outlineID, projectID: projectID, projectLineageID: projectID,
+            suggestions: [makeSuggestion()], startingPosition: 0, idempotencyKey: "original-paid-draft",
+            sourceRecipe: makeRecipe(), suggestionRunID: draftID, context: context, service: service,
+            repairMissingStoryShape: { syncCalls += 1 }
+        )
+        for _ in 0..<40 where coordinator.isAcceptRunInitiating {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertEqual(syncCalls, 1)
+        XCTAssertEqual(service.startKeys, ["original-paid-draft", "original-paid-draft"])
+        XCTAssertEqual(service.statusCallCount, 0)
+        XCTAssertFalse(coordinator.wasAcceptedSuggestionRun(draftID))
+        XCTAssertFalse(DataDurabilityCoordinator.isMissingServerStoryShape(
+            SectionEmbedError.serverError(statusCode: 409, body: #"{"errorCode":"lineage_mismatch"}"#)
+        ))
+    }
+
+    func testReviewShowsScopedStoryShape409UntilSameDraftAccepts() async throws {
+        let defaults = UserDefaults(suiteName: "AcceptReviewFailure.\(UUID().uuidString)")!
+        func makeReopenableCoordinator() -> DataDurabilityCoordinator {
+            DataDurabilityCoordinator(
+                authService: StubAuthSignedInForLifecycle(),
+                projectSyncService: StubProjectSyncServiceForLifecycle(),
+                outputSyncService: StubOutputSyncServiceForLifecycle(), defaults: defaults
+            )
+        }
+        let coordinator = makeReopenableCoordinator()
+        let service = FakeAcceptAllService()
+        let context = try makeInMemoryContext()
+        let projectID = UUID(), outlineID = UUID()
+        let draftID = UUID().uuidString
+        service.startResponse = .throwError(SectionEmbedError.serverError(
+            statusCode: 409,
+            body: #"{"errorCode":"beat_without_arc","message":"unlinked outline"}"#
+        ))
+
+        func submitSameDraft() {
+            coordinator.beginAcceptAll(
+                edgeFunctionURL: URL(string: "https://example.test/accept")!,
+                outlineID: outlineID, projectID: projectID, projectLineageID: projectID,
+                suggestions: [makeSuggestion()], startingPosition: 0, idempotencyKey: "same-reviewed-draft",
+                sourceRecipe: makeRecipe(), suggestionRunID: draftID, context: context, service: service
+            )
+        }
+        func status(_ requestedDraft: String) -> DataDurabilityCoordinator.AcceptReviewState? {
+            coordinator.acceptReviewState(projectLineageID: projectID, outlineID: outlineID, suggestionRunID: requestedDraft)
+        }
+
+        submitSameDraft()
+        XCTAssertEqual(status(draftID), .submitting)
+        for _ in 0..<40 where status(draftID) == .submitting {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        guard case .failed(let message) = status(draftID) else {
+            return XCTFail("The rejected draft must remain in review")
+        }
+        XCTAssertTrue(message.contains("Story Shape"))
+        XCTAssertTrue(message.contains("reopen the same draft"))
+        XCTAssertFalse(message.contains("beat_without_arc"))
+        XCTAssertNil(status(UUID().uuidString), "A different draft of this outline must not inherit the error.")
+        XCTAssertNil(coordinator.acceptReviewState(projectLineageID: UUID(), outlineID: outlineID, suggestionRunID: draftID))
+        XCTAssertEqual(service.statusCallCount, 0)
+        XCTAssertFalse(coordinator.wasAcceptedSuggestionRun(draftID))
+        XCTAssertEqual(makeReopenableCoordinator().acceptReviewState(projectLineageID: projectID, outlineID: outlineID, suggestionRunID: draftID), .failed(message))
+
+        service.startResponse = .success(.init(
+            runID: "99999999-9999-4999-8999-999999999998", status: "pending",
+            sectionsTotal: 1, sectionsDone: 0, sectionsFailed: 0, error: nil
+        ))
+        service.statusResponse = .success(.init(
+            runID: "99999999-9999-4999-8999-999999999998", status: "completed",
+            sectionsTotal: 1, sectionsDone: 1, sectionsFailed: 0, error: nil
+        ))
+        submitSameDraft()
+        for _ in 0..<40 where status(draftID) != .synced {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertEqual(status(draftID.lowercased()), .synced)
+        XCTAssertEqual(service.startCallCount, 2)
+        XCTAssertEqual(service.statusCallCount, 1)
+        XCTAssertTrue(coordinator.wasAcceptedSuggestionRun(draftID))
+        XCTAssertNil(makeReopenableCoordinator().acceptReviewState(projectLineageID: projectID, outlineID: outlineID, suggestionRunID: draftID))
+    }
+
+    func testTransientStatusFailureKeepsOwnedAcceptanceTracked() async throws {
+        let coordinator = makeCoordinator()
+        let service = FakeAcceptAllService()
+        let context = try makeInMemoryContext()
+        let projectID = UUID(), outlineID = UUID()
+        let draftID = UUID().uuidString
+        service.statusResponse = .throwError(SectionEmbedError.invalidResponse("Unexpected gateway response"))
+        XCTAssertFalse(DataDurabilityCoordinator.isPermanentAcceptPollFailure(SectionEmbedError.notAuthenticated))
+        XCTAssertFalse(DataDurabilityCoordinator.isPermanentAcceptPollFailure(SectionEmbedError.invalidResponse("gateway")))
+        XCTAssertTrue(DataDurabilityCoordinator.isPermanentAcceptPollFailure(SectionEmbedError.serverError(statusCode: 404, body: nil)))
+
+        coordinator.beginAcceptAll(
+            edgeFunctionURL: URL(string: "https://example.test/accept")!, outlineID: outlineID,
+            projectID: projectID, projectLineageID: projectID, suggestions: [makeSuggestion()], startingPosition: 0,
+            idempotencyKey: "reconnect-reviewed-draft", sourceRecipe: makeRecipe(), suggestionRunID: draftID,
+            context: context, service: service
+        )
+        let expected = DataDurabilityCoordinator.AcceptReviewState.running(done: 0, total: 0, reconnecting: true)
+        for _ in 0..<40 where coordinator.acceptReviewState(projectLineageID: projectID, outlineID: outlineID, suggestionRunID: draftID) != expected {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(coordinator.acceptReviewState(projectLineageID: projectID, outlineID: outlineID, suggestionRunID: draftID), expected)
+        XCTAssertNotNil(coordinator.activeAcceptRun)
+        XCTAssertEqual(service.startCallCount, 1)
+        coordinator.acceptPollingTask?.cancel()
+    }
 
     // 1. Fresh normal Accept All: no existing run, startAcceptAll invoked once,
     //    server run metadata persisted.
@@ -596,6 +751,8 @@ final class AcceptAllLifecycleTests: XCTestCase {
             outputSyncService: StubOutputSyncServiceForLifecycle(), defaults: defaults
         )
         XCTAssertTrue(reopened.acceptRefreshRecoveryAvailable)
+        XCTAssertEqual(reopened.acceptReviewState(projectLineageID: restored.stableLineageID, outlineID: outline.id, suggestionRunID: suggestionID), .savedNeedsSync)
+        XCTAssertNil(reopened.acceptReviewState(projectLineageID: restored.stableLineageID, outlineID: outline.id, suggestionRunID: UUID().uuidString))
         XCTAssertTrue(reopened.wasAcceptedSuggestionRun(suggestionID))
         XCTAssertFalse(reopened.wasAcceptedSuggestionRun("another-draft"))
         reopened.retryAcceptAllRefresh(context: context, service: service)
@@ -603,6 +760,7 @@ final class AcceptAllLifecycleTests: XCTestCase {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         XCTAssertFalse(reopened.acceptRefreshRecoveryAvailable)
+        XCTAssertEqual(reopened.acceptReviewState(projectLineageID: restored.stableLineageID, outlineID: outline.id, suggestionRunID: suggestionID), .synced)
         XCTAssertEqual(service.startCallCount, 1)
         let sections = try context.fetch(FetchDescriptor<OutlineSection>()).sorted { $0.position < $1.position }
         XCTAssertEqual(sections.map(\.coreSummary), (0..<37).map { Optional("Locked \($0)") })

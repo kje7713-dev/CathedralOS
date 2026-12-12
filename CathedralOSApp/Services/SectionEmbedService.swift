@@ -388,6 +388,25 @@ struct AcceptOutlineSectionsResult: Equatable {
     }
 }
 
+/// Cold recovery by the exact suggestion-run ID. Older backends return
+/// only `accepted`; receipt fields describe what must be visible locally.
+struct SuggestionAcceptanceLookup: Decodable {
+    let accepted: Bool
+    let status: String?
+    let outlineID: UUID?
+    let acceptedSectionIDs: [UUID]?
+    let acceptedSectionContent: [AcceptedOutlineSectionContent]?
+    let acceptanceRevision: UUID?
+
+    enum CodingKeys: String, CodingKey {
+        case accepted, status
+        case outlineID = "outline_id"
+        case acceptedSectionIDs = "accepted_section_ids"
+        case acceptedSectionContent = "accepted_section_content"
+        case acceptanceRevision = "acceptance_revision"
+    }
+}
+
 private struct AcceptOutlineJobResponse: Codable {
     let run_id: String
     let status: String
@@ -528,6 +547,10 @@ extension SectionEmbedService {
     /// This endpoint can never create a suggestion or acceptance job.
     func hasAcceptedSuggestionRun(_ runID: String) async throws -> Bool {
         guard UUID(uuidString: runID) != nil else { return false }
+        return try await suggestionAcceptanceLookup(runID).accepted
+    }
+
+    func suggestionAcceptanceLookup(_ runID: String) async throws -> SuggestionAcceptanceLookup {
         let client = try SupabaseBackendClient()
         let token = try await validAccessToken()
         var components = URLComponents(url: client.edgeFunctionURL(path: "accept-outline-sections"), resolvingAgainstBaseURL: false)
@@ -538,8 +561,7 @@ extension SectionEmbedService {
         let request = client.authorizedRequest(for: url, userAccessToken: token)
         let (data, response) = try await performRequest(request)
         try checkAcceptStatus(response: response, data: data)
-        struct Outcome: Decodable { let accepted: Bool }
-        return try JSONDecoder().decode(Outcome.self, from: data).accepted
+        return try JSONDecoder().decode(SuggestionAcceptanceLookup.self, from: data)
     }
 
     private func pollAcceptAll(runID: String) async throws -> AcceptOutlineSectionsResult {

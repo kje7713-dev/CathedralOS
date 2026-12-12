@@ -30,18 +30,79 @@ internal enum AcceptAllProjectResolver {
     }
 }
 
-/// Shown after the edge function returns 5-15 `OutlineSuggestion` payloads.
-/// Two actions:
-///   - Accept All: create OutlineSection records for every suggestion AND
-///     call embed-section for each (bulk accept). Shows progress + per-section
-///     status. On success, dismisses. On partial failure, shows alert listing
-///     which sections failed.
-///   - Cancel: dismiss the sheet (no records created)
-///
-/// Per-suggestion edit/delete is a follow-up (Phase 2 stretch).
+/// Owns the full device preparation window, before the shared coordinator has
+/// a server job to track. The same action is exercised by the lifecycle tests.
+@MainActor
+final class OutlineAcceptReviewPreflight: ObservableObject {
+    @Published private(set) var isPreparing = false
+    @Published private(set) var failure: String?
+    private var attemptID: UUID?
+    private var task: Task<Void, Never>?
+
+    func start(_ prepare: @escaping @MainActor () async throws -> Void) {
+        guard attemptID == nil else { return }
+        let attempt = UUID()
+        attemptID = attempt
+        failure = nil
+        isPreparing = true
+        task = Task { [weak self] in
+            defer { self?.end(attempt) }
+            do {
+                try Task.checkCancellation()
+                try await prepare()
+            } catch is CancellationError {
+                // Closing this sheet can only cancel device preparation.
+            } catch {
+                guard !Task.isCancelled, self?.attemptID == attempt else { return }
+                self?.failure = (error as? OutlineAcceptReviewPreflightError)?.errorDescription ??
+                    DataDurabilityCoordinator.acceptReviewFailureMessage(error.localizedDescription)
+            }
+        }
+    }
+
+    func cancel() {
+        task?.cancel()
+        if let attemptID { end(attemptID) }
+    }
+
+    private func end(_ attempt: UUID) {
+        guard attemptID == attempt else { return }
+        attemptID = nil
+        task = nil
+        isPreparing = false
+    }
+}
+
+enum OutlineAcceptReviewPreflightError: LocalizedError {
+    case backendUnavailable
+    case invalidDraft
+    case missingStoryShape
+    case wrongProjectVersion
+
+    var errorDescription: String? {
+        switch self {
+        case .backendUnavailable:
+            return "Acceptance is unavailable right now. The draft is still here. Try again when you’re connected."
+        case .invalidDraft:
+            return "This saved draft is missing Story Shape information. Close and reopen the project before retrying this draft."
+        case .missingStoryShape:
+            return DataDurabilityCoordinator.acceptReviewFailureMessage("story shape missing")
+        case .wrongProjectVersion:
+            return DataDurabilityCoordinator.acceptReviewFailureMessage("lineage_mismatch")
+        }
+    }
+}
+
+/// The review stays open until its own acceptance has been committed and
+/// restored, or the user explicitly closes it. Retrying never generates prose
+/// or requests another outline.
+@MainActor
 struct OutlineSuggestionsReviewView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var durabilityCoordinator: DataDurabilityCoordinator = .shared
+    @StateObject private var preflight = OutlineAcceptReviewPreflight()
+    @State private var verifiedLineageID: UUID?
+    @State private var didFinishReview = false
 
     let outline: Outline
     let suggestions: [OutlineSuggestion]
@@ -78,30 +139,104 @@ struct OutlineSuggestionsReviewView: View {
         self.onAcceptAllCompleted = onAcceptAllCompleted
     }
 
-    private var activeAcceptRun: DataDurabilityCoordinator.AcceptRunMetadata? {
-        guard let run = durabilityCoordinator.activeAcceptRun,
-              run.isActive,
-              run.outlineID == outline.id else { return nil }
-        return run
+    private var reviewLineageID: UUID { verifiedLineageID ?? project.stableLineageID }
+
+    private var acceptanceState: DataDurabilityCoordinator.AcceptReviewState? {
+        durabilityCoordinator.acceptReviewState(
+            projectLineageID: reviewLineageID,
+            outlineID: outline.id,
+            suggestionRunID: suggestionRunID
+        )
     }
 
-    /// True from the moment Accept All is tapped through to the run ID
-    /// being attached. Combines the coordinator's initiating state (set
-    /// BEFORE the POST) with the active run state (set AFTER the POST
-    /// returns). This eliminates the dead-button window between tap and
-    /// run ID that the bug report described.
-    private var accepting: Bool {
-        activeAcceptRun != nil || durabilityCoordinator.isAcceptRunInitiating
+    private var failure: String? {
+        if let failure = preflight.failure { return failure }
+        if case .failed(let message) = acceptanceState { return message }
+        return nil
     }
-    private var acceptingProgress: String {
-        if durabilityCoordinator.isAcceptRunInitiating && activeAcceptRun == nil {
-            return "Starting Accept All…"
+
+    private var canAccept: Bool {
+        guard !preflight.isPreparing, !durabilityCoordinator.isAcceptRunInitiating,
+              durabilityCoordinator.activeAcceptRun == nil,
+              durabilityCoordinator.acceptRefreshRecoveryProjectIdentity == nil else { return false }
+        switch acceptanceState {
+        case nil, .failed: return true
+        default: return false
         }
-        guard let run = activeAcceptRun else { return "" }
-        return "\(run.sectionsDone)/\(max(run.sectionsTotal, 1)) accepted…"
     }
-    private var acceptErrorMessage: String? { activeAcceptRun == nil ? durabilityCoordinator.acceptRunError : nil }
-    @State private var hasStartedAcceptance = false
+
+    private var closeDisabled: Bool {
+        if preflight.isPreparing { return true }
+        switch acceptanceState {
+        case .submitting, .syncingSaved: return true
+        default: return false
+        }
+    }
+
+    private var committed: Bool {
+        switch acceptanceState {
+        case .savedNeedsSync, .syncingSaved, .synced: return true
+        default: return false
+        }
+    }
+
+    @ViewBuilder
+    private var acceptanceStatus: some View {
+        if preflight.isPreparing {
+            statusRow("Preparing acceptance…", detail: "Checking the saved project and Story Shape.", working: true)
+        } else {
+            switch acceptanceState {
+            case .submitting:
+                statusRow("Starting acceptance…", detail: "Submitting this draft as it appears here.", working: true)
+            case .running(let done, let total, let reconnecting):
+                statusRow(
+                    reconnecting ? "Reconnecting to acceptance…" : "Accepting sections…",
+                    detail: reconnecting
+                        ? "Check your connection or sign in again, then reopen this draft. The same acceptance is still being tracked."
+                        : "\(done) of \(total > 0 ? total : suggestions.count) sections accepted. You can close this review while it finishes.",
+                    working: true
+                )
+            case .restoring:
+                statusRow("Outline saved", detail: "Syncing the accepted sections to this device.", working: true)
+            case .savedNeedsSync, .syncingSaved:
+                Section {
+                    statusRow(
+                        "Outline saved",
+                        detail: "The accepted sections haven’t loaded on this device. Retry Sync only fetches what’s already saved.",
+                        working: acceptanceState == .syncingSaved
+                    )
+                    if acceptanceState == .savedNeedsSync {
+                        Button("Retry Sync", action: retrySavedOutline)
+                            .accessibilityIdentifier("outlineReviewRetrySync")
+                    }
+                }
+            case .synced:
+                statusRow("Outline ready", detail: "Accepted sections are available on this device.")
+            case .failed, nil:
+                if let failure {
+                    statusRow("Couldn’t accept the draft", detail: failure)
+                } else if durabilityCoordinator.acceptRefreshRecoveryProjectIdentity != nil {
+                    statusRow("A saved outline needs to sync", detail: "Close this review and tap Retry Sync in the project that was already accepted.")
+                } else if durabilityCoordinator.activeAcceptRun != nil || durabilityCoordinator.isAcceptRunInitiating {
+                    statusRow("An acceptance is already in progress", detail: "Wait for it to finish before accepting this draft.")
+                }
+            }
+        }
+    }
+
+    private func statusRow(_ title: String, detail: String, working: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: CathedralTheme.Spacing.xs) {
+            HStack(spacing: CathedralTheme.Spacing.xs) {
+                if working { ProgressView().controlSize(.small) }
+                Text(title).font(CathedralTheme.Typography.body(14, weight: .semibold))
+            }
+            Text(detail)
+                .font(CathedralTheme.Typography.body(13))
+                .foregroundStyle(CathedralTheme.Colors.secondaryText)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("outlineReviewAcceptanceStatus")
+    }
 
     var body: some View {
         NavigationStack {
@@ -111,6 +246,7 @@ struct OutlineSuggestionsReviewView: View {
                         .font(CathedralTheme.Typography.body(13))
                         .foregroundStyle(CathedralTheme.Colors.secondaryText)
                 }
+                acceptanceStatus
                 Section("Suggestions") {
                     ForEach(suggestions) { suggestion in
                         VStack(alignment: .leading, spacing: CathedralTheme.Spacing.sm) {
@@ -140,198 +276,114 @@ struct OutlineSuggestionsReviewView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Close", action: closeReview)
+                        .disabled(closeDisabled)
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        acceptAll()
-                    } label: {
-                        if accepting {
-                            HStack(spacing: 6) {
-                                ProgressView()
-                                Text(acceptingProgress)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        } else {
-                            Text("Accept All").fontWeight(.semibold)
-                        }
+                if !committed {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(failure == nil ? "Accept All" : "Retry Accept", action: acceptAll)
+                            .fontWeight(.semibold)
+                            .accessibilityIdentifier("outlineReviewAccept")
+                            .disabled(!canAccept)
                     }
-                    .disabled(accepting)
                 }
             }
         }
+        .interactiveDismissDisabled(closeDisabled || committed)
         .task {
             durabilityCoordinator.resumeAcceptAllIfNeeded(
                 context: modelContext,
-                onProjectRefreshed: onProjectRefreshed,
-                onAcceptAllCompleted: acceptAllCompleted
+                onProjectRefreshed: projectDidRefresh
             )
-            hasStartedAcceptance = activeAcceptRun != nil
         }
-        .onChange(of: durabilityCoordinator.acceptRunRevision) { _, _ in
-            // Checkpoint: revision changed (either run lifecycle completed,
-            // stale state cleared, or explicit error reported).
-            NSLog("[accept_all] revision_changed revision=%u hasError=%d", durabilityCoordinator.acceptRunRevision, durabilityCoordinator.acceptRunError == nil ? 0 : 1)
-            if hasStartedAcceptance && durabilityCoordinator.acceptRunError == nil {
-                dismiss()
-            } else if hasStartedAcceptance,
-                      durabilityCoordinator.acceptRunError?.hasPrefix("Accept All completed, but refreshing") == true {
-                // The server accepted the sections, but this sheet must get
-                // out of the way so the parent project screen can present the
-                // retry-sync action without hiding it behind this alert.
-                acceptAllCompleted()
-            }
+        .onChange(of: acceptanceState, initial: true) { _, state in
+            if state == .synced { closeReview() }
         }
-        .onChange(of: durabilityCoordinator.acceptRunInitiationRevision) { _, _ in
-            // Checkpoint: initiation started or stale state cleared. Observers
-            // (e.g. on-device diagnostics) can tell that the coordinator was
-            // reached even before a server run ID exists.
-            NSLog("[accept_all] initiation_revision_changed revision=%u initiating=%d", durabilityCoordinator.acceptRunInitiationRevision, durabilityCoordinator.isAcceptRunInitiating ? 1 : 0)
-        }
-        .alert("Accept All", isPresented: Binding(
-            get: { acceptErrorMessage != nil },
-            set: { if !$0 { durabilityCoordinator.dismissAcceptRunError() } }
-        )) {
-            Button("OK", role: .cancel) { durabilityCoordinator.dismissAcceptRunError() }
-        } message: {
-            Text(acceptErrorMessage ?? "An unknown error occurred.")
-        }
+        .onDisappear { preflight.cancel() }
     }
 
-    private func acceptAllCompleted() {
-        // The server has committed the sections even if this device's targeted
-        // refresh failed. Close the review sheet and let the parent clear the
-        // paid draft so Resume Suggestions cannot reappear.
+    private func closeReview() {
+        finishReview(afterCommit: committed)
+    }
+
+    private func finishReview(afterCommit: Bool) {
+        guard !didFinishReview else { return }
+        didFinishReview = true
         dismiss()
-        onAcceptAllCompleted?()
+        if afterCommit { onAcceptAllCompleted?() }
+    }
+
+    private func projectDidRefresh(_ localProjectID: UUID, _ lineageID: UUID?) {
+        guard lineageID == reviewLineageID,
+              durabilityCoordinator.restoringAcceptedOutlineID == outline.id else { return }
+        if let run = durabilityCoordinator.activeAcceptRun {
+            guard run.suggestionRunID?.lowercased() == suggestionRunID?.lowercased() else { return }
+        } else {
+            guard acceptanceState == .syncingSaved else { return }
+        }
+        // This callback follows the exact receipt verification. Dismiss the
+        // sheet before forwarding the parent refresh, which consumes its input.
+        finishReview(afterCommit: true)
+        onProjectRefreshed?(localProjectID, lineageID)
+    }
+
+    private func retrySavedOutline() {
+        guard acceptanceState == .savedNeedsSync else { return }
+        durabilityCoordinator.retryAcceptAllRefresh(
+            context: modelContext,
+            projectID: project.id,
+            lineageID: reviewLineageID,
+            onProjectRefreshed: projectDidRefresh
+        )
     }
 
     private func acceptAll() {
-        guard !accepting else {
-            // Checkpoint: duplicate tap during initiation. Surface a diagnostic
-            // rather than silently dropping the second tap.
-            NSLog("[accept_all] duplicate_tap_during_initiation outline=%@", outline.id.uuidString)
-            durabilityCoordinator.reportAcceptRunError(
-                "Accept All is already starting. Wait for the run to attach."
-            )
-            return
-        }
-        // Checkpoint: Accept All tapped.
-        NSLog("[accept_all] tapped outline=%@ project=%@", outline.id.uuidString, project.id.uuidString)
-        guard let baseURL = SupabaseConfiguration.projectURL else {
-            NSLog("[accept_all] backend_not_configured outline=%@", outline.id.uuidString)
-            durabilityCoordinator.reportAcceptRunError(
-                "Accept All is unavailable because the backend is not configured."
-            )
-            return
-        }
-        // Use the project supplied to this view. The outline's inverse
-        // relationship may not be materialized after a cloud restore, and a
-        // missing relationship must not turn a tap into a silent no-op.
-        let projectID = project.id
-        hasStartedAcceptance = true
-
-        // Do not trust the relationship collection here: restored/legacy projects
-        // can have a persisted StoryArc whose relationship is not materialized on
-        // StoryProject, while the suggestions still carry its beat UUIDs. Fetch
-        // the root model and require every suggestion beat to belong to that arc
-        // before submitting anything to the durable Accept All job.
-        let parsedBeatIDs = suggestions.map { suggestion in
-            (
-                raw: suggestion.storyArcBeatID,
-                id: UUID(uuidString: suggestion.storyArcBeatID)
-            )
-        }
-        let malformedBeatIDs = parsedBeatIDs
-            .filter { $0.id == nil }
-            .map { $0.raw }
-        guard malformedBeatIDs.isEmpty else {
-            durabilityCoordinator.reportAcceptRunError(
-                "Could not accept these suggestions because they contain invalid Story Arc beat IDs: \(malformedBeatIDs.joined(separator: ", "))"
-            )
-            return
-        }
-        let expectedBeatIDs = Set(parsedBeatIDs.compactMap { $0.id })
-        let persistedArcs = (try? modelContext.fetch(FetchDescriptor<StoryArc>())) ?? []
-        guard let arc = persistedArcs.first(where: { candidate in
-            guard candidate.project?.id == projectID else { return false }
-            let beatIDs = Set(StoryArcSyncService.fetchAuthoritativeBeats(
-                arc: candidate,
-                modelContext: modelContext
-            ).map(\.id))
-            return expectedBeatIDs.isSubset(of: beatIDs)
-        }) else {
-            durabilityCoordinator.reportAcceptRunError(
-                "Could not find the Story Arc beats for these suggestions. Open the Story Arc, save it, and try Accept All again."
-            )
-            return
-        }
-
-        Task { @MainActor in
-            do {
-                // Resolve the server-owned Outline lineage first. The local
-                // project can carry a stale lineage after restore, while the
-                // Outline row already identifies the canonical project snapshot.
-                // Use that authoritative lineage as the targeted-restore key;
-                // never use a stale local value to look up the snapshot.
-                let serverOutlineLineageID = try await ProjectCloudSyncService.shared
-                    .fetchCanonicalOutlineLineage(outlineID: outline.id)
-                _ = try await ProjectCloudSyncService.shared.restoreProject(
-                    localProjectID: projectID,
-                    projectLineageID: serverOutlineLineageID,
-                    into: modelContext,
-                    includeTombstoned: false
-                )
-
-                // The review sheet may still hold the pre-restore SwiftData
-                // object. Resolve the current managed object by stable local ID
-                // before reading lineage or constructing the Accept All request.
-                let currentProject = try AcceptAllProjectResolver.resolveCanonical(
-                    localProjectID: projectID,
-                    in: modelContext
-                )
-                let canonicalLineageID = currentProject.stableLineageID
-                guard canonicalLineageID == serverOutlineLineageID else {
-                    throw ProjectCloudSyncError.outlineLineageMismatch(
-                        outlineID: outline.id.uuidString,
-                        projectLineageID: canonicalLineageID.uuidString,
-                        outlineLineageID: serverOutlineLineageID.uuidString
-                    )
-                }
-                // Keep the Story Arc relationship on the same freshly fetched
-                // project so its sync cannot read the stale captured object.
-                arc.project = currentProject
-
-                // Checkpoint: story arc sync started.
-                NSLog("[accept_all] story_arc_sync_started outline=%@ project=%@ lineage=%@", outline.id.uuidString, currentProject.id.uuidString, canonicalLineageID.uuidString)
-                _ = try await StoryArcSyncService().syncArc(arc: arc, modelContext: modelContext)
-                // Checkpoint: story arc sync completed.
-                NSLog("[accept_all] story_arc_sync_completed outline=%@ project=%@", outline.id.uuidString, currentProject.id.uuidString)
-                // Checkpoint: coordinator begin requested.
-                NSLog("[accept_all] coordinator_begin_requested outline=%@ project=%@ lineage=%@", outline.id.uuidString, currentProject.id.uuidString, canonicalLineageID.uuidString)
-                beginAccept(project: currentProject, projectLineageID: canonicalLineageID, baseURL: baseURL)
-            } catch {
-                NSLog("[accept_all] story_arc_sync_failed outline=%@ project=%@ error=%@", outline.id.uuidString, projectID.uuidString, error.localizedDescription)
-                durabilityCoordinator.reportAcceptRunError("Could not sync the Story Arc before acceptance: \(error.localizedDescription)")
-            }
-        }
+        guard canAccept else { return }
+        preflight.start { try await prepareAndBeginAccept() }
     }
 
-    private func beginAccept(project: StoryProject, projectLineageID: UUID, baseURL: URL) {
-        let edgeURL = baseURL.appendingPathComponent("functions/v1/accept-outline-sections")
+    private func prepareAndBeginAccept() async throws {
+        guard let baseURL = SupabaseConfiguration.projectURL else {
+            throw OutlineAcceptReviewPreflightError.backendUnavailable
+        }
+        let projectID = project.id
+        let outlineID = outline.id
+        let parsedBeatIDs = suggestions.compactMap { UUID(uuidString: $0.storyArcBeatID) }
+        guard !parsedBeatIDs.isEmpty, parsedBeatIDs.count == suggestions.count else {
+            throw OutlineAcceptReviewPreflightError.invalidDraft
+        }
+        let expectedBeatIDs = Set(parsedBeatIDs)
+        let serverLineageID = try await ProjectCloudSyncService.shared.fetchCanonicalOutlineLineage(outlineID: outlineID)
+        try Task.checkCancellation()
+        let hasSavedArtifact = suggestionRunID.flatMap(UUID.init(uuidString:)) != nil
+        let currentProject = try AcceptAllProjectResolver.resolve(localProjectID: projectID, in: modelContext)
+        if let explicitLocalLineage = currentProject.lineageID, explicitLocalLineage != serverLineageID {
+            throw OutlineAcceptReviewPreflightError.wrongProjectVersion
+        }
+        if !hasSavedArtifact && currentProject.lineageID != serverLineageID {
+            throw OutlineAcceptReviewPreflightError.wrongProjectVersion
+        }
+        // Let the server match the exact paid selection with its saved beats.
+        // A pull before Accept can delete the only on-device Shape when an
+        // older snapshot omits it. Only unsourced requests need local proof.
+        if !hasSavedArtifact {
+            let currentArc = try matchingStoryArc(projectID: projectID, expectedBeatIDs: expectedBeatIDs)
+            _ = try await StoryArcSyncService().syncArc(arc: currentArc, modelContext: modelContext)
+            try Task.checkCancellation()
+        }
+
+        verifiedLineageID = serverLineageID
         let requestBuilder = AcceptAllRequestBuilder(
-            projectID: project.id,
-            outlineID: outline.id,
+            projectID: currentProject.id,
+            outlineID: outlineID,
             suggestions: suggestions,
             sourceRecipe: sourceRecipe
         )
         durabilityCoordinator.beginAcceptAll(
-            edgeFunctionURL: edgeURL,
-            outlineID: outline.id,
-            projectID: project.id,
-            projectLineageID: projectLineageID,
+            edgeFunctionURL: baseURL.appendingPathComponent("functions/v1/accept-outline-sections"),
+            outlineID: outlineID,
+            projectID: currentProject.id,
+            projectLineageID: serverLineageID,
             suggestions: suggestions,
             startingPosition: (outline.sections.map { $0.position }.max() ?? -1) + 1,
             idempotencyKey: requestBuilder.idempotencyKey,
@@ -340,9 +392,24 @@ struct OutlineSuggestionsReviewView: View {
             planningPath: planningPath,
             suggestionRunID: suggestionRunID,
             context: modelContext,
-            onProjectRefreshed: onProjectRefreshed,
-            onAcceptAllCompleted: acceptAllCompleted
+            repairMissingStoryShape: {
+                // Only a typed missing-server-beat reply permits this fallback.
+                // Reuse the same draft and idempotency key, without a restore.
+                let currentArc = try matchingStoryArc(projectID: projectID, expectedBeatIDs: expectedBeatIDs)
+                _ = try await StoryArcSyncService().syncArc(arc: currentArc, modelContext: modelContext)
+            },
+            onProjectRefreshed: projectDidRefresh
         )
+    }
+
+    private func matchingStoryArc(projectID: UUID, expectedBeatIDs: Set<UUID>) throws -> StoryArc {
+        let persistedArcs = try modelContext.fetch(FetchDescriptor<StoryArc>())
+        guard let arc = persistedArcs.first(where: { candidate in
+            guard candidate.project?.id == projectID else { return false }
+            let beatIDs = StoryArcSyncService.fetchAuthoritativeBeats(arc: candidate, modelContext: modelContext).map(\.id)
+            return expectedBeatIDs.isSubset(of: Set(beatIDs))
+        }) else { throw OutlineAcceptReviewPreflightError.missingStoryShape }
+        return arc
     }
 
     private struct Badge: View {

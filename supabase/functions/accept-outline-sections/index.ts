@@ -219,7 +219,9 @@ type SavedSuggestion = Partial<Section> & {
 /** Preserve the locked core from the reviewed artifact. Older clients did not
  * send a planner section key or either summary; an exact, unique match is safe
  * to hydrate for them, while modern clients select using the stable source key. */
-export function hydrateReviewedSections(sections: Section[], source: SavedSuggestion[]): Section[] {
+export function hydrateReviewedSections(
+  sections: Section[], source: SavedSuggestion[], requireExact = false,
+): Section[] {
   const seen = new Set<SavedSuggestion>();
   return sections.map((submitted) => {
     const sameBeat = (saved: SavedSuggestion) =>
@@ -229,7 +231,7 @@ export function hydrateReviewedSections(sections: Section[], source: SavedSugges
       : sameBeat(saved) && saved.title === submitted.title &&
         (saved.summary === submitted.summary || saved.expandedSummary === submitted.summary));
     if (exactMatches.length !== 1) {
-      if (submitted.sourceSuggestionID) throw new Error("Selection is not a unique section in the saved suggestion run");
+      if (requireExact || submitted.sourceSuggestionID) throw new Error("Selection is not a unique section in the saved suggestion run");
       return submitted;
     }
     const saved = exactMatches[0];
@@ -258,7 +260,7 @@ export function hydrateReviewedSections(sections: Section[], source: SavedSugges
 
 async function hydrateFromOwnedSuggestionRun(
   db: ReturnType<typeof admin>, body: RequestBody, userID: string,
-  outlineLineage: string | null,
+  outlineLineage: string | null, requireExact = false,
 ): Promise<RequestBody | Response> {
   if (!body.suggestion_run_id) {
     return body.sections.some((s) => s.sourceSuggestionID)
@@ -282,7 +284,7 @@ async function hydrateFromOwnedSuggestionRun(
         await hashCanonicalRecipe(saved.request_json.recipe) !== await hashCanonicalRecipe(body.source_recipe_json)) {
       return errorResponse("suggestion_recipe_mismatch", "Saved suggestion run used a different recipe", 409);
     }
-    return { ...body, sections: hydrateReviewedSections(body.sections, saved.suggestions) };
+    return { ...body, sections: hydrateReviewedSections(body.sections, saved.suggestions, requireExact) };
   } catch (_) {
     return errorResponse("suggestion_selection_mismatch", "Selection does not match the saved suggestion run", 409);
   }
@@ -595,6 +597,8 @@ export function buildLengthContract(
   };
 }
 
+class SavedAcceptanceNeedsStoryShape extends Error {}
+
 export async function normalizeStoryArcBeatIDs(
   db: ReturnType<typeof admin>,
   sections: Section[],
@@ -624,8 +628,8 @@ export async function normalizeStoryArcBeatIDs(
     // Never silently erase the macro-to-section contract. The caller must
     // sync the owning arc first; accepting with NULL would make generation
     // lose Story Arc Context while reporting a successful outline.
-    throw new Error(
-      `Story arc beat linkage is unavailable: ${missing.join(", ")}`,
+    throw new SavedAcceptanceNeedsStoryShape(
+      "story_shape_beats_missing: Story arc beat linkage is unavailable",
     );
   }
   return sections;
@@ -684,7 +688,7 @@ export async function mergeSectionsIntoSnapshot(
       );
     }
     const latestRevision = await latestCommittedAcceptanceID(db, request.outline_id, userID);
-    if (latestRevision !== canonicalUUID(runID)) return; // A newer worker owns publication.
+    if (latestRevision !== canonicalUUID(runID)) return null; // A newer worker owns publication.
     const { data: rows, error: rowsError } = await db.from("outline_sections")
       .select(
         "id,position,title,summary,core_summary,expanded_summary,container,pov,terminal_beat,entry_state,dramatic_event,resulting_change,terminal_state,status,parent_id,story_arc_beat_id,target_words,target_words_min,target_words_max,recipe_requirement_ids",
@@ -725,6 +729,27 @@ export async function mergeSectionsIntoSnapshot(
       payload.outlines = outlines;
     }
     outline.storyArcID = committedOutline.story_arc_id;
+    const requiredBeats = (rows ?? []).filter((row) => incomingIDs.has(canonicalUUID(String(row.id))))
+      .flatMap((row) => row.story_arc_beat_id ? [String(row.story_arc_beat_id)] : []);
+    if (committedOutline.story_arc_id && !snapshotIncludesShape(payload, committedOutline.story_arc_id, requiredBeats)) {
+      // A fresh device restores only the snapshot, not standalone arc/beat rows.
+      const { data: shape, error: shapeError } = await db.from("story_arcs")
+        .select("id,local_project_id,lineage_id,template_id,customizations,story_arc_beats(id,position,role,label,details)")
+        .eq("id", committedOutline.story_arc_id).eq("user_id", userID)
+        .eq("local_project_id", committedOutline.local_project_id).maybeSingle();
+      if (shapeError || !shape || canonicalUUID(String(shape.lineage_id ?? "")) !==
+          canonicalUUID(String(committedOutline.lineage_id ?? ""))) {
+        throw new Error("Could not read the confirmed Story Shape");
+      }
+      const beats = (shape.story_arc_beats ?? []).sort((a, b) => a.position - b.position);
+      const arc = {
+        id: shape.id, localProjectID: shape.local_project_id, lineageID: shape.lineage_id,
+        templateID: shape.template_id, customizationsData: JSON.stringify(shape.customizations ?? {}), beats,
+      };
+      const arcs = Array.isArray(payload.storyArcs) ? payload.storyArcs as Record<string, unknown>[] : [];
+      payload.storyArcs = [...arcs.filter((item) => canonicalUUID(String(item?.id)) !== canonicalUUID(String(arc.id))), arc];
+      if (!snapshotIncludesShape(payload, shape.id, requiredBeats)) throw new Error("Confirmed Story Shape is missing accepted beats");
+    }
     const existing = Array.isArray(outline.sections)
       ? outline.sections as Record<string, unknown>[]
       : [];
@@ -773,29 +798,44 @@ export async function mergeSectionsIntoSnapshot(
     const { data: updated, error: updateError } = await db.from("project_snapshots").update({
       snapshot_json: payload,
     }).eq("id", snapshot.id).eq("user_id", userID)
-      .eq("updated_at", snapshot.updated_at).select("id").maybeSingle();
+      .eq("updated_at", snapshot.updated_at).select("snapshot_json").maybeSingle();
     if (updateError) {
       throw new Error(
         `Could not update project snapshot: ${updateError.message}`,
       );
     }
-    if (updated) return;
+    if (updated) return updated.snapshot_json;
   }
   throw new Error("Project snapshot revision changed during acceptance; retry with the latest snapshot");
 }
 
+function snapshotIncludesShape(snapshot: unknown, arcID: string, requiredBeats: string[]): boolean {
+  const arcs = (snapshot as { storyArcs?: unknown } | null)?.storyArcs;
+  if (!Array.isArray(arcs)) return false;
+  const arc = arcs.find((candidate) => canonicalUUID(String(candidate?.id)) === canonicalUUID(arcID));
+  if (!Array.isArray(arc?.beats)) return false;
+  const available = new Set(arc.beats.map((beat: { id?: string }) => canonicalUUID(String(beat?.id))));
+  return requiredBeats.every((beat) => available.has(canonicalUUID(beat)));
+}
+
 export async function snapshotIncludesReceipt(
   snapshot: unknown, outlineID: string, receipt: Awaited<ReturnType<typeof acceptedSectionContentReceipt>>,
+  revision?: string, shape?: { id: string | null; requiredBeats: string[]; sectionBeats?: Map<string, string> },
 ): Promise<boolean> {
   const outlines = (snapshot as { outlines?: unknown } | null)?.outlines;
   if (!Array.isArray(outlines) || receipt.length === 0) return false;
   const outline = outlines.find((candidate) => canonicalUUID(String(candidate?.id)) === canonicalUUID(outlineID));
   if (!isUUID(outline?.acceptanceRevision) || !Array.isArray(outline.sections)) return false;
+  if (revision && canonicalUUID(outline.acceptanceRevision) !== canonicalUUID(revision)) return false;
+  if (shape && canonicalUUID(String(outline.storyArcID ?? "")) !== canonicalUUID(shape.id ?? "")) return false;
+  if (shape?.id && !snapshotIncludesShape(snapshot, shape.id, shape.requiredBeats)) return false;
   const byID = new Map(outline.sections.map((section: any) => [canonicalUUID(String(section?.id)), section]));
   const matches = [];
   for (const expected of receipt) {
     const section: any = byID.get(expected.id);
     if (!section || section.position !== expected.position || section.status === "deleted") return false;
+    if (shape?.sectionBeats &&
+        canonicalUUID(String(section.storyArcBeatID ?? "")) !== (shape.sectionBeats.get(expected.id) ?? "")) return false;
     matches.push({
       id: expected.id, position: expected.position,
       core_summary: typeof section.coreSummary === "string" ? section.coreSummary : null,
@@ -808,17 +848,49 @@ export async function snapshotIncludesReceipt(
   );
 }
 
+export function shouldStartAcceptanceWorker(run: {
+  status: string; worker_lease_expires_at?: string | null; updated_at: string;
+}, now = Date.now()): boolean {
+  return run.status === "pending" || (run.status === "running" &&
+    (run.worker_lease_expires_at != null
+      ? Date.parse(run.worker_lease_expires_at) <= now
+      : Date.parse(run.updated_at) <= now - 15 * 60 * 1000));
+}
+
+function startAcceptanceWorker(runID: string, userID: string) {
+  // @ts-ignore EdgeRuntime is globally available in Supabase Edge Runtime.
+  EdgeRuntime.waitUntil(runJob(runID, userID));
+}
+
+async function markWorkerNeedsRetry(
+  db: ReturnType<typeof admin>, runID: string, userID: string, workerToken: string, detail: string,
+) {
+  const { error } = await db.from("outline_accept_runs").update({
+    status: "failed",
+    error: detail.slice(0, 2000),
+    completed_at: new Date().toISOString(),
+    worker_token: null,
+    worker_lease_expires_at: null,
+  }).eq("id", runID).eq("user_id", userID).eq("status", "running").eq("worker_token", workerToken);
+  if (error) throw new Error(`Could not publish acceptance result: ${error.code}`);
+}
+
 async function runJob(runID: string, userID: string) {
   const db = admin();
+  const workerToken = crypto.randomUUID();
   const { data: claimed, error: claimError } = await db.rpc(
-    "claim_outline_accept_run",
-    { p_run_id: runID },
+    "claim_outline_accept_run_leased",
+    { p_run_id: runID, p_user_id: userID, p_worker_token: workerToken },
   );
+  if (claimError) console.error("[accept-outline-sections] could not claim acceptance", claimError.code);
   if (claimError || !claimed?.[0]) return;
   const request = claimed[0].request_json as RequestBody;
   try {
-    const { data: persistedSections, error: persistedSectionsError } = await db.from("outline_sections").select("id,recipe_requirement_ids,status").eq("outline_id", request.outline_id).neq("status", "deleted");
-    if (persistedSectionsError) throw new Error(`Could not read existing outline obligations: ${persistedSectionsError.message}`);
+    if (!request || validate(request)) {
+      await markWorkerNeedsRetry(db, runID, userID, workerToken,
+        "saved_accept_request_invalid: The saved draft needs to be reopened before retrying.");
+      return;
+    }
     // Recipe requirement IDs are an internal audit index, not permission to
     // withhold the user's generated outline. Persist the authored sections and
     // retain any coverage gap for diagnostics; Accept All must not turn a
@@ -870,12 +942,10 @@ async function runJob(runID: string, userID: string) {
       recipe_requirement_ids: s.recipeRequirementIDs ?? [],
       blueprint_section_id: s.blueprintSectionID ?? null,
     }));
-    const commitFunction = normalizedRequest.planning_path === "integrated_blueprint_v1"
-      ? "commit_integrated_outline_accept_run"
-      : "commit_outline_accept_run";
     const commitArgs = {
         p_run_id: runID,
         p_user_id: userID,
+        p_worker_token: workerToken,
         p_outline_id: normalizedRequest.outline_id,
         p_recipe_hash: recipeHash,
         p_recipe_version: Number(recipeObj.version ?? 0),
@@ -883,7 +953,7 @@ async function runJob(runID: string, userID: string) {
         p_recipe_prompt_pack_name: String(recipeObj.promptPack?.name ?? ""),
         p_source_recipe_json: normalizedRequest.source_recipe_json,
         p_sections: sectionsPayload,
-        ...(commitFunction === "commit_integrated_outline_accept_run"
+        ...(normalizedRequest.planning_path === "integrated_blueprint_v1"
           ? {
             p_suggestion_run_id: normalizedRequest.suggestion_run_id,
             p_planning_path: normalizedRequest.planning_path,
@@ -891,18 +961,22 @@ async function runJob(runID: string, userID: string) {
           }
           : {}),
       };
-    const { data: commitResult, error: commitError } = await db.rpc(commitFunction, commitArgs);
-    if (commitError) {
-      throw new Error(
-        `Atomic Accept All commit failed: ${commitError.message}`,
-      );
-    }
+    const { data: commitResult, error: commitError } = await db.rpc("commit_outline_accept_run_leased", commitArgs);
+    // A failed transport may hide a committed transaction. Preserve the row
+    // as-is; the next owned receipt pull gets the truth or reclaims the lease.
+    if (commitError) throw new Error(`Acceptance confirmation unavailable: ${commitError.code}`);
     const commit = (Array.isArray(commitResult) ? commitResult[0] : commitResult) ?? {};
+    if (commit.status === "superseded") return;
     if (commit.status === "failed") {
-      throw new Error(
-        `Atomic Accept All commit failed server-side: ${commit.error ?? "unknown"}`,
-      );
+      const code = String(commit.sqlstate ?? "");
+      if (!code || /^(08|40|53|55|57|58)/.test(code)) {
+        throw new Error(`Transient acceptance transaction error: ${code}`);
+      }
+      await markWorkerNeedsRetry(db, runID, userID, workerToken,
+        `Atomic Accept All commit failed: ${commit.error ?? "unknown"}`);
+      return;
     }
+    if (commit.status !== "completed") throw new Error("Acceptance receipt missing");
     // The relational commit already marked the run completed transactionally.
     // Do not reverse it or move completed_at if the derivative write fails;
     // a later owned status pull can publish the accepted rows without replay.
@@ -912,13 +986,109 @@ async function runJob(runID: string, userID: string) {
       console.error("[accept-outline-sections] completed receipt still needs snapshot publication", err);
     }
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    await db.from("outline_accept_runs").update({
-      status: "failed",
-      error: `${err instanceof MissingRecipeObligationsError ? err.code + ": " : ""}${message}`.slice(0, 2000),
-      completed_at: new Date().toISOString(),
-    }).eq("id", runID);
+    if (err instanceof SavedAcceptanceNeedsStoryShape) {
+      try {
+        await markWorkerNeedsRetry(db, runID, userID, workerToken, err.message);
+        return;
+      } catch (_) {
+        // The same owned status pull can retry discovery on a transient DB error.
+      }
+    }
+    console.error("[accept-outline-sections] acceptance worker interrupted", err);
   }
+}
+
+export async function lookupAcceptanceStatus(
+  db: ReturnType<typeof admin>, userID: string, params: URLSearchParams,
+  kick = startAcceptanceWorker,
+): Promise<Response> {
+  const suggestionRunID = params.get("suggestion_run_id");
+  const runID = params.get("run_id");
+  if (suggestionRunID !== null ? !isUUID(suggestionRunID) : !isUUID(runID)) {
+    return errorResponse("invalid_request", "A valid run_id or suggestion_run_id is required", 400);
+  }
+  const owned = () => db.from("outline_accept_runs").select(
+    "id,outline_id,status,sections_total,sections_done,sections_failed,error,created_at,updated_at,completed_at,request_json,worker_lease_expires_at",
+  ).eq("user_id", userID);
+  // A cold device knows only the saved suggestion, not its acceptance job ID.
+  // Prefer a committed receipt over a later, unsuccessful duplicate request.
+  const bySuggestion = () => owned().ilike("request_json->>suggestion_run_id", suggestionRunID!)
+    .order("created_at", { ascending: false }).order("id", { ascending: false }).limit(1);
+  let result = suggestionRunID
+    ? await bySuggestion().eq("status", "completed").maybeSingle()
+    : await owned().eq("id", runID!).maybeSingle();
+  if (suggestionRunID && !result.error && !result.data) {
+    result = await bySuggestion().in("status", ["pending", "running"]).maybeSingle();
+  }
+  const { data: run, error } = result;
+  if (error) return errorResponse("accept_status_unavailable", "Could not read acceptance state", 503);
+  if (!run) return suggestionRunID
+    ? response({ accepted: false })
+    : errorResponse("not_found", "accept run not found", 404);
+  if (shouldStartAcceptanceWorker(run)) kick(run.id, userID);
+  const receiptIDs = run.status === "completed" ? acceptedSectionReceipt(run.request_json) : null;
+  let receiptContent = null;
+  if (receiptIDs) {
+    const { data: rows, error: receiptError } = await db.from("outline_sections")
+      .select("id,position,core_summary,expanded_summary,story_arc_beat_id")
+      .eq("outline_id", run.outline_id).in("id", receiptIDs).neq("status", "deleted");
+    if (receiptError) return errorResponse("db_error", "Could not verify saved section content", 500);
+    // A later explicit delete may remove a completed run's sections. Keep
+    // the original ID receipt so the device cannot mistake that for a restore.
+    receiptContent = await acceptedSectionContentReceipt(rows ?? []);
+    // The relational RPC can complete just before the worker is killed.
+    // Repair a missing derivative on a later authenticated receipt pull,
+    // using only already accepted DB rows; no planning job is started.
+    if (receiptContent.length === receiptIDs.length && run.request_json?.acceptance_contract_version === 1) {
+      const request = run.request_json as RequestBody;
+      try {
+        const latest = await latestCommittedAcceptanceID(db, request.outline_id, userID);
+        if (latest === canonicalUUID(run.id)) {
+          const [{ data: snapshot, error: readSnapshotError }, { data: outline, error: readOutlineError }] =
+            await Promise.all([
+              db.from("project_snapshots").select("snapshot_json").eq("user_id", userID)
+                .eq("local_project_id", request.project_id).order("updated_at", { ascending: false })
+                .limit(1).maybeSingle(),
+              db.from("outlines").select("story_arc_id")
+                .eq("id", request.outline_id).eq("user_id", userID).maybeSingle(),
+            ]);
+          if (readSnapshotError || readOutlineError || !snapshot || !outline) throw new Error("Snapshot receipt source unavailable");
+          const sectionBeats = new Map<string, string>((rows ?? []).map((row) => [
+            canonicalUUID(String(row.id)), canonicalUUID(String(row.story_arc_beat_id ?? "")),
+          ]));
+          const requiredBeats = [...new Set(sectionBeats.values())].filter(Boolean);
+          const shape = { id: outline.story_arc_id, requiredBeats, sectionBeats };
+          if (!await snapshotIncludesReceipt(snapshot.snapshot_json, request.outline_id, receiptContent, run.id, shape)) {
+            const published = await mergeSectionsIntoSnapshot(db, request, userID, run.id);
+            if (!await snapshotIncludesReceipt(published, request.outline_id, receiptContent, run.id, shape)) {
+              throw new Error("Saved acceptance changed during snapshot publication");
+            }
+          }
+        }
+      } catch (err) {
+        console.error("[accept-outline-sections] committed snapshot pull repair failed", err);
+        // On a cold device, keep the review visible until its publication is
+        // retrievable. A known run still reports its committed receipt.
+        if (suggestionRunID) return errorResponse("accept_sync_pending", "Outline saved; sync not ready yet", 503);
+      }
+    }
+  }
+  return response({
+    ...(suggestionRunID ? { accepted: run.status === "completed" } : {}),
+    outline_id: run.outline_id,
+    run_id: run.id,
+    status: run.status,
+    sections_total: run.sections_total,
+    sections_done: run.sections_done,
+    sections_failed: run.sections_failed,
+    error: run.error,
+    created_at: run.created_at,
+    updated_at: run.updated_at,
+    completed_at: run.completed_at,
+    accepted_section_ids: receiptIDs,
+    accepted_section_content: receiptContent,
+    acceptance_revision: run.status === "completed" && run.request_json?.acceptance_contract_version === 1 ? run.id : null,
+  });
 }
 
 Deno.serve(async (req) => {
@@ -932,75 +1102,7 @@ Deno.serve(async (req) => {
   }
   const db = admin();
   if (req.method === "GET") {
-    const params = new URL(req.url).searchParams;
-    const suggestionRunID = params.get("suggestion_run_id");
-    if (suggestionRunID !== null) {
-      if (!isUUID(suggestionRunID)) {
-        return errorResponse("invalid_request", "A valid suggestion_run_id is required", 400);
-      }
-      const { data: accepted, error } = await db.from("outline_accept_runs")
-        .select("id").eq("user_id", identity.user.id).eq("status", "completed")
-        .ilike("request_json->>suggestion_run_id", suggestionRunID).limit(1);
-      if (error) return errorResponse("db_error", "Could not read acceptance state", 500);
-      return response({ accepted: (accepted?.length ?? 0) > 0 });
-    }
-    const runID = params.get("run_id");
-    if (!isUUID(runID)) {
-      return errorResponse("missing_param", "run_id query param required", 400);
-    }
-    const { data: run, error } = await db.from("outline_accept_runs").select(
-      "id,outline_id,status,sections_total,sections_done,sections_failed,error,created_at,updated_at,completed_at,request_json",
-    ).eq("id", runID).eq("user_id", identity.user.id).single();
-    if (error || !run) {
-      return errorResponse("not_found", "accept run not found", 404);
-    }
-    if (run.status === "pending" && run.error?.startsWith("snapshot_repair_pending:")) {
-      // @ts-ignore EdgeRuntime is globally available in Supabase Edge Runtime.
-      EdgeRuntime.waitUntil(runJob(run.id, identity.user.id));
-    }
-    const receiptIDs = run.status === "completed" ? acceptedSectionReceipt(run.request_json) : null;
-    let receiptContent = null;
-    if (receiptIDs) {
-      const { data: rows, error: receiptError } = await db.from("outline_sections")
-        .select("id,position,core_summary,expanded_summary")
-        .eq("outline_id", run.outline_id).in("id", receiptIDs).neq("status", "deleted");
-      if (receiptError) return errorResponse("db_error", "Could not verify saved section content", 500);
-      // A later explicit delete may remove a completed run's sections. Keep
-      // the original ID receipt so the device cannot mistake that for a restore.
-      receiptContent = await acceptedSectionContentReceipt(rows ?? []);
-      // The relational RPC can complete just before the worker is killed.
-      // Repair a missing derivative on a later authenticated receipt pull,
-      // using only already accepted DB rows; no planning job is started.
-      if (receiptContent.length === receiptIDs.length && run.request_json?.acceptance_contract_version === 1) {
-        const request = run.request_json as RequestBody;
-        const { data: snapshot, error: readSnapshotError } = await db.from("project_snapshots")
-          .select("snapshot_json").eq("user_id", identity.user.id)
-          .eq("local_project_id", request.project_id).order("updated_at", { ascending: false })
-          .limit(1).maybeSingle();
-        if (!readSnapshotError && snapshot &&
-            !await snapshotIncludesReceipt(snapshot.snapshot_json, request.outline_id, receiptContent)) {
-          try {
-            await mergeSectionsIntoSnapshot(db, request, identity.user.id, run.id);
-          } catch (err) {
-            console.error("[accept-outline-sections] committed snapshot pull repair failed", err);
-          }
-        }
-      }
-    }
-    return response({
-      run_id: run.id,
-      status: run.status,
-      sections_total: run.sections_total,
-      sections_done: run.sections_done,
-      sections_failed: run.sections_failed,
-      error: run.error,
-      created_at: run.created_at,
-      updated_at: run.updated_at,
-      completed_at: run.completed_at,
-      accepted_section_ids: receiptIDs,
-      accepted_section_content: receiptContent,
-      acceptance_revision: run.status === "completed" && run.request_json?.acceptance_contract_version === 1 ? run.id : null,
-    });
+    return await lookupAcceptanceStatus(db, identity.user.id, new URL(req.url).searchParams);
   }
   let body: RequestBody;
   try {
@@ -1058,9 +1160,11 @@ Deno.serve(async (req) => {
       409,
     );
   }
-  const hasExplicitSavedSelection = !!body.suggestion_run_id &&
-    body.sections.length > 0 && body.sections.every((section) => !!section.sourceSuggestionID);
-  const hydrated = await hydrateFromOwnedSuggestionRun(db, body, identity.user.id, ownedOutline.lineage_id);
+  const mayRepairArc = !!body.suggestion_run_id && ownedOutline.story_arc_id == null &&
+    body.sections.some((section) => !!section.storyArcBeatID);
+  const hydrated = await hydrateFromOwnedSuggestionRun(
+    db, body, identity.user.id, ownedOutline.lineage_id, mayRepairArc,
+  );
   if (hydrated instanceof Response) return hydrated;
   body = { ...hydrated, acceptance_contract_version: 1 };
   // PR 13: every non-null submitted beat must belong to the outline's
@@ -1080,7 +1184,7 @@ Deno.serve(async (req) => {
       "Could not verify the Story Shape for this saved plan. The draft is still saved.",
       409,
     );
-    if (!outlineStoryArcID && (!hasExplicitSavedSelection ||
+    if (!outlineStoryArcID && (!mayRepairArc ||
         canonicalUUID(String(ownedOutline.local_project_id)) !== canonicalUUID(body.project_id))) {
       return noLinkedArc();
     }
@@ -1096,8 +1200,8 @@ Deno.serve(async (req) => {
     for (const id of submittedBeatIDs) {
       if (!arcBeatSet.has(id)) {
         return errorResponse(
-          "beat_not_in_arc",
-          `submitted beat ${id} does not belong to the outline's StoryArc`,
+          "story_shape_beats_missing",
+          "A beat from this saved draft is missing from the synced Story Shape. The draft is still saved.",
           409,
         );
       }
@@ -1194,24 +1298,33 @@ Deno.serve(async (req) => {
       run = existingRow;
     }
   }
-  const resolvedRun = run;
+  let resolvedRun = run;
   if (!resolvedRun) {
     return errorResponse("db_error", "Could not resolve accept run", 500);
   }
   if (resolvedRun.status === "failed") {
-    const { error: retryError } = await db.from("outline_accept_runs").update({
+    const { data: retry, error: retryError } = await db.from("outline_accept_runs").update({
       status: "pending",
       sections_done: 0,
       sections_failed: 0,
       error: null,
       completed_at: null,
-    }).eq("id", resolvedRun.id).eq("status", "failed");
-    if (retryError) return errorResponse("db_error", retryError.message, 500);
+      worker_token: null,
+      worker_lease_expires_at: null,
+      worker_attempts: 0,
+    }).eq("id", resolvedRun.id).eq("user_id", identity.user.id).eq("status", "failed")
+      .select("id,status,created_at,updated_at").maybeSingle();
+    if (retryError) return errorResponse("accept_status_unavailable", "Could not retry this acceptance", 503);
+    if (retry) resolvedRun = retry;
+    else {
+      const { data: current, error } = await db.from("outline_accept_runs")
+        .select("id,status,created_at,updated_at").eq("id", resolvedRun.id)
+        .eq("user_id", identity.user.id).maybeSingle();
+      if (error || !current) return errorResponse("accept_status_unavailable", "Could not read acceptance state", 503);
+      resolvedRun = current;
+    }
   }
-  // @ts-ignore EdgeRuntime is globally available in Supabase Edge Runtime.
-  EdgeRuntime.waitUntil(
-    runJob(resolvedRun.id, identity.user.id),
-  );
+  if (resolvedRun.status === "pending") startAcceptanceWorker(resolvedRun.id, identity.user.id);
   return response({
     run_id: resolvedRun.id,
     status: resolvedRun.status,

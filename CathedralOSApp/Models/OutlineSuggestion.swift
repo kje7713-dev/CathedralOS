@@ -108,6 +108,9 @@ struct OutlineSuggestionRequest: Codable {
     /// Optional model-specific reasoning level. Currently honored only by GPT-6 Luna, GPT-6.1 Sol, and GPT-6 Astra.
     let reasoningEffort: String?
     let planningPath: String?
+    /// Actual synced StoryArc UUID, not the shared template ID. Fresh-start
+    /// precondition only; older stored requests intentionally omit this field.
+    let story_arc_id: UUID?
 
     init(
         recipe: PromptPackExportPayload,
@@ -120,7 +123,8 @@ struct OutlineSuggestionRequest: Codable {
         requestedFormat: String?,
         modelID: String? = nil,
         reasoningEffort: String? = nil,
-        planningPath: String? = nil
+        planningPath: String? = nil,
+        story_arc_id: UUID? = nil
     ) {
         self.recipe = recipe
         self.arcTemplate = arcTemplate
@@ -133,6 +137,26 @@ struct OutlineSuggestionRequest: Codable {
         self.modelID = modelID
         self.reasoningEffort = reasoningEffort
         self.planningPath = planningPath
+        self.story_arc_id = story_arc_id
+    }
+
+    /// Preserve the historical identity contract (an empty encoded key and
+    /// no preflight field), then opt in to cloud verification on transport.
+    func forNewGeneration(_ generationID: UUID, syncedStoryArcID arcID: UUID) -> OutlineSuggestionRequest {
+        let identity = OutlineSuggestionRequest(
+            recipe: recipe, arcTemplate: arcTemplate, hint: hint,
+            existingSections: existingSections, idempotencyKey: "",
+            outline_id: outline_id, project_lineage_id: project_lineage_id,
+            requestedFormat: requestedFormat, modelID: modelID,
+            reasoningEffort: reasoningEffort, planningPath: planningPath
+        )
+        return OutlineSuggestionRequest(
+            recipe: recipe, arcTemplate: arcTemplate, hint: hint,
+            existingSections: existingSections, idempotencyKey: OutlineSuggestionService.idempotencyKey(for: identity, generationID: generationID),
+            outline_id: outline_id, project_lineage_id: project_lineage_id,
+            requestedFormat: requestedFormat, modelID: modelID,
+            reasoningEffort: reasoningEffort, planningPath: planningPath, story_arc_id: arcID
+        )
     }
 
     func withModelID(_ modelID: String) -> OutlineSuggestionRequest {
@@ -140,7 +164,7 @@ struct OutlineSuggestionRequest: Codable {
             recipe: recipe, arcTemplate: arcTemplate, hint: hint,
             existingSections: existingSections, idempotencyKey: idempotencyKey,
             outline_id: outline_id, project_lineage_id: project_lineage_id,
-            requestedFormat: requestedFormat, modelID: modelID, reasoningEffort: reasoningEffort, planningPath: planningPath
+            requestedFormat: requestedFormat, modelID: modelID, reasoningEffort: reasoningEffort, planningPath: planningPath, story_arc_id: story_arc_id
         )
     }
 
@@ -149,7 +173,7 @@ struct OutlineSuggestionRequest: Codable {
             recipe: recipe, arcTemplate: arcTemplate, hint: hint,
             existingSections: existingSections, idempotencyKey: idempotencyKey,
             outline_id: outline_id, project_lineage_id: project_lineage_id,
-            requestedFormat: requestedFormat, modelID: modelID, reasoningEffort: reasoningEffort, planningPath: planningPath
+            requestedFormat: requestedFormat, modelID: modelID, reasoningEffort: reasoningEffort, planningPath: planningPath, story_arc_id: story_arc_id
         )
     }
 }
@@ -268,6 +292,19 @@ struct OutlineSuggestionJob: Codable {
     /// for cold-relaunch recovery. They must not be rebuilt from picker state.
     let request: OutlineSuggestionRequest?
     let idempotencyKey: String?
+
+    /// The cloud's lineage lookup only discovers candidates. It cannot
+    /// authorize exposing or replaying a run for the currently visible build.
+    func matchesRecoverableIdentity(
+        projectID: UUID, lineageID: UUID, outlineID: UUID, recipeID: UUID, currentRequestKey: String
+    ) -> Bool {
+        guard let request else { return false }
+        return request.recipe.project.id == projectID &&
+            request.project_lineage_id == lineageID &&
+            request.outline_id == outlineID &&
+            request.recipe.promptPack.id == recipeID &&
+            currentRequestKey == (idempotencyKey ?? request.idempotencyKey)
+    }
 
     enum CodingKeys: String, CodingKey {
         case runID = "run_id"

@@ -159,6 +159,7 @@ import {
   flattenSuggestionResponse,
   validateRequest,
   logicalSuggestionIdentity,
+  handleOutlineSuggestionRequest,
   validateSuggestions,
   normalizeTerminalBeat,
   buildEnrichmentPrompt,
@@ -366,6 +367,176 @@ const sparseRequest = {
   },
 };
 
+const preflightID = (suffix: string) => `abcdabcd-0000-4000-8000-${suffix.padStart(12, "0")}`;
+const preflightUser = preflightID("01");
+const preflightArc = preflightID("02");
+const preflightProject = preflightID("03");
+const preflightLineage = preflightID("04");
+const preflightOutline = preflightID("05");
+const preflightTemplate = preflightID("06");
+const preflightBeats = [preflightID("07"), preflightID("08")];
+const preflightBody = {
+  ...sparseRequest,
+  recipe: {
+    ...sparseRequest.recipe,
+    project: { ...sparseRequest.recipe.project, id: preflightProject.toUpperCase(), intimacyRating: "unspecified" },
+  },
+  arcTemplate: {
+    ...sparseRequest.arcTemplate,
+    id: preflightTemplate,
+    beats: preflightBeats.map((id, index) => ({ ...sparseRequest.arcTemplate.beats[index], id: id.toUpperCase() })),
+  },
+  story_arc_id: preflightArc.toUpperCase(),
+  outline_id: preflightOutline,
+  project_lineage_id: preflightLineage,
+  idempotencyKey: "new-shape-run",
+  planningPath: "legacy_v1",
+  modelID: "gpt-6-luna",
+};
+const preflightCloudShape = {
+  id: preflightArc,
+  user_id: preflightUser,
+  local_project_id: preflightProject,
+  lineage_id: preflightLineage,
+  template_id: preflightTemplate,
+  // Embedded relation may not be sent in position order.
+  story_arc_beats: [{ id: preflightBeats[1], position: 4 }, { id: preflightBeats[0], position: 2 }],
+};
+
+function preflightHttpFixture(
+  options: {
+    cloudShape?: Record<string, unknown> | null;
+    linkedArcID?: string | null;
+    shapeError?: { code: string };
+    savedRun?: Record<string, unknown>;
+  } = {},
+) {
+  const reads: Array<{ table: string; filters: Record<string, unknown> }> = [];
+  const writes: string[] = [];
+  function forbid(name: string): never {
+    writes.push(name);
+    throw new Error("fixture must not enqueue, throttle, bill, or mutate: " + name);
+  }
+  const db = {
+    rpc: () => forbid("rpc"),
+    from(table: string) {
+      const filters: Record<string, unknown> = {};
+      const query = {
+        select: (_columns: string) => query,
+        eq: (field: string, value: unknown) => { filters[field] = value; return query; },
+        in: (field: string, values: unknown) => { filters[field] = values; return query; },
+        insert: () => forbid(table + ":insert"),
+        upsert: () => forbid(table + ":upsert"),
+        update: () => forbid(table + ":update"),
+        async maybeSingle() {
+          reads.push({ table, filters });
+          if (table === "outlines") {
+            return { data: { id: preflightOutline, user_id: preflightUser, local_project_id: preflightProject,
+              lineage_id: preflightLineage, story_arc_id: options.linkedArcID === undefined ? preflightArc : options.linkedArcID } };
+          }
+          if (table === "outline_suggestion_runs") return { data: options.savedRun ?? null };
+          if (table === "story_arcs") return {
+            data: options.cloudShape === undefined ? preflightCloudShape : options.cloudShape, error: options.shapeError,
+          };
+          // Model lookup is an explicit measurement of crossing the preflight
+          // boundary, not a real credential check or a provider invocation.
+          if (table === "generation_models") return { data: null };
+          return forbid(table + ":unexpected_read");
+        },
+      };
+      return query;
+    },
+  };
+  const userClient = { auth: { getUser: async () => ({ data: { user: { id: preflightUser } } }) },
+    from: () => forbid("rate_limit_read"), rpc: () => forbid("user_rpc") };
+  return {
+    reads,
+    writes,
+    post(body: Record<string, unknown>) {
+      return handleOutlineSuggestionRequest(new Request("https://project.supabase.co/functions/v1/outline-from-recipe", {
+        method: "POST",
+        headers: { Authorization: "Bearer fixture", "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }), { createAdminClient: () => db as any, createUserClient: () => userClient as any, generationCredential: "not-a-key" });
+    },
+  };
+}
+
+Deno.test("fresh planning rejects stale or unrelated Story Shape before queueing or charging", async () => {
+  const cases = [
+    { name: "missing cloud shape", options: { cloudShape: null } },
+    { name: "missing cloud beat", options: { cloudShape: { ...preflightCloudShape, story_arc_beats: preflightCloudShape.story_arc_beats.slice(0, 1) } } },
+    { name: "unowned cloud shape", options: { cloudShape: { ...preflightCloudShape, user_id: preflightID("99") } } },
+    { name: "same lineage but different project", options: { cloudShape: { ...preflightCloudShape, local_project_id: preflightID("99") } } },
+    { name: "same project but different lineage", options: { cloudShape: { ...preflightCloudShape, lineage_id: preflightID("99") } } },
+    { name: "different linked shape", options: { linkedArcID: preflightID("99") } },
+    { name: "different synced template", options: { cloudShape: { ...preflightCloudShape, template_id: preflightID("99") } } },
+    { name: "cloud positions are ambiguous", options: { cloudShape: { ...preflightCloudShape,
+      story_arc_beats: preflightCloudShape.story_arc_beats.map((beat) => ({ ...beat, position: 2 })) } } },
+    { name: "request uses foreign beat", body: { ...preflightBody, arcTemplate: { ...preflightBody.arcTemplate,
+      beats: [preflightBody.arcTemplate.beats[0], { ...preflightBody.arcTemplate.beats[1], id: preflightID("99") }] } } },
+    { name: "stale beat order", body: { ...preflightBody, arcTemplate: { ...preflightBody.arcTemplate, beats: [...preflightBody.arcTemplate.beats].reverse() } } },
+    { name: "duplicate beat IDs", body: { ...preflightBody, arcTemplate: { ...preflightBody.arcTemplate,
+      beats: [preflightBody.arcTemplate.beats[0], preflightBody.arcTemplate.beats[0]] } } },
+    { name: "malformed Story Shape ID", body: { ...preflightBody, story_arc_id: "not-a-uuid" } },
+  ];
+  for (const { name, options, body } of cases) {
+    const fixture = preflightHttpFixture(options);
+    const result = await fixture.post(body ?? preflightBody);
+    assertEquals(result.status, 409, name);
+    const payload = await result.json();
+    assertEquals(payload.errorCode, "story_shape_not_synced", name);
+    assertStringIncludes(payload.message, "no credits were charged");
+    assertEquals(fixture.reads.map(({ table }) => table).some((table) => table === "generation_models"), false, name);
+    assertEquals(fixture.writes, [], name);
+  }
+});
+
+Deno.test("fresh planning accepts the exact linked or safely unlinked Story Shape without modifying it", async () => {
+  for (const linkedArcID of [preflightArc, null]) {
+    const fixture = preflightHttpFixture({ linkedArcID });
+    const result = await fixture.post(preflightBody);
+    assertEquals(result.status, 422);
+    assertEquals((await result.json()).errorCode, "model_unavailable");
+    assertEquals(fixture.reads, [
+      { table: "outlines", filters: { id: preflightOutline } },
+      { table: "outline_suggestion_runs", filters: { user_id: preflightUser, idempotency_key: ["new-shape-run"] } },
+      { table: "story_arcs", filters: { id: preflightArc, user_id: preflightUser, lineage_id: preflightLineage } },
+      { table: "generation_models", filters: { id: "gpt-6-luna", enabled: true } },
+    ]);
+    assertEquals(fixture.writes, []);
+  }
+});
+
+Deno.test("fresh Story Shape lookup errors return retryable 503 before any billing", async () => {
+  const fixture = preflightHttpFixture({ shapeError: { code: "57014" } });
+  const result = await fixture.post(preflightBody);
+  assertEquals(result.status, 503);
+  assertEquals((await result.json()).errorCode, "story_shape_lookup_unavailable");
+  assertEquals(fixture.reads.map(({ table }) => table), ["outlines", "outline_suggestion_runs", "story_arcs"]);
+  assertEquals(fixture.writes, []);
+});
+
+Deno.test("older requests, estimates, and saved reconnects are not gated by Story Shape readiness", async () => {
+  const { story_arc_id: _ignored, ...oldBody } = preflightBody;
+  const legacy = preflightHttpFixture({ cloudShape: null });
+  assertEquals((await legacy.post(oldBody)).status, 422);
+  assertEquals(legacy.reads.map(({ table }) => table), ["outlines", "outline_suggestion_runs", "generation_models"]);
+  const estimate = preflightHttpFixture({ cloudShape: null });
+  assertEquals((await estimate.post({ ...preflightBody, estimate_only: true })).status, 422);
+  assertEquals(estimate.reads.map(({ table }) => table), ["outlines", "generation_models"]);
+  const identity = await logicalSuggestionIdentity(oldBody as any);
+  assertEquals(await logicalSuggestionIdentity(preflightBody as any), identity);
+  const reconnect = preflightHttpFixture({ cloudShape: null, savedRun: {
+    id: "saved-run", status: "completed", request_json: oldBody, request_fingerprint: identity.fingerprint,
+  } });
+  const result = await reconnect.post(preflightBody);
+  assertEquals(result.status, 200);
+  assertEquals((await result.json()).run_id, "saved-run");
+  assertEquals(reconnect.reads.map(({ table }) => table), ["outlines", "outline_suggestion_runs"]);
+  assertEquals(reconnect.writes, []);
+});
+
 Deno.test("provider-facing prompts preserve the complete canonical recipe exactly", () => {
   const recipe: any = {
     ...sparseRequest.recipe,
@@ -453,7 +624,7 @@ Deno.test("POST production path validates local_project_id and lineage before bi
   const source = await Deno.readTextFile("./supabase/functions/outline-from-recipe/index.ts");
   assertEquals(source.includes("local_project_id"), true);
   assertEquals(source.includes("outlineRow.lineage_id"), true);
-  assertEquals(source.includes('select("id, user_id, local_project_id, lineage_id, source_recipe_hash")'), true);
+  assertEquals(source.includes('select("id, user_id, local_project_id, lineage_id, source_recipe_hash, story_arc_id")'), true);
   assertEquals(source.includes('.select("id, user_id, project_id, lineage_id")'), false);
   const ownership = source.indexOf("const { data: outlineRow");
   const insert = source.indexOf("const insert = await db");
