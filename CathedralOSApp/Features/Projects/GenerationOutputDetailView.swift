@@ -1561,6 +1561,10 @@ struct GenerationOutputDetailView: View {
             }
             newGen.updatedAt = Date()
 
+            if !DataDurabilityCoordinator.shared.checkpointGeneratedOutput(newGen, in: modelContext) {
+                actionError = "Couldn’t verify a local copy of this draft. Keep the app open and export the text before leaving."
+            }
+
             // On success: decrement local credits.
             // MVP policy: failed generation does not consume credits.
             usageLimitService.recordSuccessfulGeneration(

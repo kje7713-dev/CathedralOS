@@ -387,16 +387,20 @@ struct QuickStoryView: View {
             output.status = output.wasTruncated ? GenerationStatus.draft.rawValue : GenerationStatus.complete.rawValue
             output.notes = output.wasTruncated ? "This output hit the model length limit and may be incomplete." : nil
             output.updatedAt = Date()
-            if let cloudID = response.cloudGenerationOutputID, !cloudID.isEmpty {
+            let serverOutputID = response.cloudGenerationOutputID?.nilIfEmpty
+            if let cloudID = serverOutputID {
                 output.cloudGenerationOutputID = cloudID
                 output.cloudOwnerUserID = authService.authState.currentUser?.id ?? ""
                 output.syncStatus = SyncStatus.synced.rawValue
                 output.lastSyncedAt = Date()
-            } else {
-                try? await outputSyncService.pushOutput(output)
             }
-            try? modelContext.save()
-            _ = LocalGenerationOutputBackupService.shared.backup(output: output)
+            let protected = DataDurabilityCoordinator.shared.checkpointGeneratedOutput(output, in: modelContext)
+            if !protected {
+                generationError = "Couldn’t verify a local copy of this draft. Keep the app open and export the text before leaving."
+            } else if serverOutputID == nil {
+                try? await outputSyncService.pushOutput(output)
+                try? modelContext.save()
+            }
             usageLimitService.recordSuccessfulGeneration(
                 creditCost: response.creditCostCharged ?? 0,
                 lengthMode: selectedLengthMode

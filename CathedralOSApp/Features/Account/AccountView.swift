@@ -79,6 +79,7 @@ struct AccountView: View {
                 blockedCreatorsSection
                 subscriptionSection
                 syncSection
+                localBackupsSection
                 diagnosticsSection
             }
             .navigationTitle("Account")
@@ -394,6 +395,24 @@ struct AccountView: View {
         let version = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
         return "\(version) (\(build))"
+    }
+
+    // MARK: - Local recovery
+
+    private var localBackupsSection: some View {
+        Section("Local Recovery") {
+            if durabilityCoordinator.hasLocalRecoveryReview {
+                Text("Review Local Backups for work that hadn’t synced before the database was recovered.")
+                Button("Dismiss Recovery Note") {
+                    durabilityCoordinator.acknowledgeLocalRecoveryReview()
+                }
+            }
+            NavigationLink {
+                LocalBackupsView()
+            } label: {
+                Label("Local Backups", systemImage: "clock.arrow.circlepath")
+            }
+        }
     }
 
     // MARK: - Diagnostics section

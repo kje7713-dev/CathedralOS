@@ -2,14 +2,17 @@ import Foundation
 
 enum ProjectImportMapper {
 
-    static func map(_ payload: ProjectImportExportPayload) -> StoryProject {
-        let project = StoryProject(name: payload.project.name)
-        if let projectID = payload.project.id.flatMap(UUID.init(uuidString:)) {
-            project.id = projectID
+    static func map(_ payload: ProjectImportExportPayload, asIndependentRecoveryCopy: Bool = false) -> StoryProject {
+        let displayName = asIndependentRecoveryCopy ? "\(payload.project.name) (Recovered Copy)" : payload.project.name
+        let project = StoryProject(name: displayName)
+        if !asIndependentRecoveryCopy {
+            if let projectID = payload.project.id.flatMap(UUID.init(uuidString:)) {
+                project.id = projectID
+            }
+            project.lineageID = payload.project.lineageID.flatMap(UUID.init(uuidString:))
+                ?? payload.project.id.flatMap(UUID.init(uuidString:))
+                ?? project.id
         }
-        project.lineageID = payload.project.lineageID.flatMap(UUID.init(uuidString:))
-            ?? payload.project.id.flatMap(UUID.init(uuidString:))
-            ?? project.id
         project.summary = payload.project.summary
         project.notes = payload.project.notes
         project.readingLevel = payload.project.readingLevel
@@ -19,7 +22,7 @@ enum ProjectImportMapper {
 
         if let sp = payload.setting {
             let setting = ProjectSetting()
-            if let settingID = sp.id.flatMap(UUID.init(uuidString:)) {
+            if !asIndependentRecoveryCopy, let settingID = sp.id.flatMap(UUID.init(uuidString:)) {
                 setting.id = settingID
             }
             setting.summary = sp.summary
@@ -52,7 +55,7 @@ enum ProjectImportMapper {
         var characters: [StoryCharacter] = []
         for cp in payload.characters {
             let char = StoryCharacter(name: cp.name)
-            if let characterID = UUID(uuidString: cp.id) {
+            if !asIndependentRecoveryCopy, let characterID = UUID(uuidString: cp.id) {
                 char.id = characterID
             }
             charIDMap[cp.id] = char.id
@@ -91,11 +94,13 @@ enum ProjectImportMapper {
         }
         project.characters = characters
 
+        var sparkIDMap: [String: UUID] = [:]
         let sparks: [StorySpark] = payload.storySparks.map { sp in
             let spark = StorySpark(title: sp.title, situation: sp.situation, stakes: sp.stakes)
-            if let sparkID = UUID(uuidString: sp.id) {
+            if !asIndependentRecoveryCopy, let sparkID = UUID(uuidString: sp.id) {
                 spark.id = sparkID
             }
+            sparkIDMap[sp.id] = spark.id
             spark.twist = sp.twist.nilIfEmpty
             spark.urgency = sp.urgency.nilIfEmpty
             spark.threat = sp.threat.nilIfEmpty
@@ -112,11 +117,13 @@ enum ProjectImportMapper {
         }
         project.storySparks = sparks
 
+        var aftertasteIDMap: [String: UUID] = [:]
         let aftertastes: [Aftertaste] = payload.aftertastes.map { ap in
             let at = Aftertaste(label: ap.label)
-            if let aftertasteID = UUID(uuidString: ap.id) {
+            if !asIndependentRecoveryCopy, let aftertasteID = UUID(uuidString: ap.id) {
                 at.id = aftertasteID
             }
+            aftertasteIDMap[ap.id] = at.id
             at.note = ap.note.nilIfEmpty
             at.emotionalResidue = ap.emotionalResidue.nilIfEmpty
             at.endingTexture = ap.endingTexture.nilIfEmpty
@@ -129,6 +136,7 @@ enum ProjectImportMapper {
         }
         project.aftertastes = aftertastes
 
+        var relationshipIDMap: [String: UUID] = [:]
         let relationships: [StoryRelationship] = payload.relationships.map { rp in
             let resolvedSourceID = charIDMap[rp.sourceCharacterID] ?? UUID()
             let resolvedTargetID = charIDMap[rp.targetCharacterID] ?? UUID()
@@ -138,9 +146,10 @@ enum ProjectImportMapper {
                 targetCharacterID: resolvedTargetID,
                 relationshipType: rp.relationshipType
             )
-            if let relationshipID = UUID(uuidString: rp.id) {
+            if !asIndependentRecoveryCopy, let relationshipID = UUID(uuidString: rp.id) {
                 rel.id = relationshipID
             }
+            relationshipIDMap[rp.id] = rel.id
             rel.tension = rp.tension.nilIfEmpty
             rel.loyalty = rp.loyalty.nilIfEmpty
             rel.fear = rp.fear.nilIfEmpty
@@ -161,11 +170,13 @@ enum ProjectImportMapper {
         }
         project.relationships = relationships
 
+        var themeQuestionIDMap: [String: UUID] = [:]
         let themeQuestions: [ThemeQuestion] = payload.themeQuestions.map { tp in
             let tq = ThemeQuestion(question: tp.question)
-            if let themeQuestionID = UUID(uuidString: tp.id) {
+            if !asIndependentRecoveryCopy, let themeQuestionID = UUID(uuidString: tp.id) {
                 tq.id = themeQuestionID
             }
+            themeQuestionIDMap[tp.id] = tq.id
             tq.coreTension = tp.coreTension.nilIfEmpty
             tq.valueConflict = tp.valueConflict.nilIfEmpty
             tq.moralFaultLine = tp.moralFaultLine.nilIfEmpty
@@ -177,11 +188,13 @@ enum ProjectImportMapper {
         }
         project.themeQuestions = themeQuestions
 
+        var motifIDMap: [String: UUID] = [:]
         let motifs: [Motif] = payload.motifs.map { mp in
             let motif = Motif(label: mp.label, category: mp.category)
-            if let motifID = UUID(uuidString: mp.id) {
+            if !asIndependentRecoveryCopy, let motifID = UUID(uuidString: mp.id) {
                 motif.id = motifID
             }
+            motifIDMap[mp.id] = motif.id
             motif.meaning = mp.meaning.nilIfEmpty
             motif.examples = mp.examples
             motif.notes = mp.notes.nilIfEmpty
@@ -193,11 +206,14 @@ enum ProjectImportMapper {
 
         // MARK: - Story Arc + Outline (novel-building, PR #2e)
 
+        var arcIDMap: [String: UUID] = [:]
+        var beatIDMap: [String: UUID] = [:]
         let storyArcs: [StoryArc] = payload.storyArcs.map { ap in
             let arc = StoryArc()
-            if let arcID = ap.id.flatMap(UUID.init(uuidString:)) {
+            if !asIndependentRecoveryCopy, let arcID = ap.id.flatMap(UUID.init(uuidString:)) {
                 arc.id = arcID
             }
+            if let oldID = ap.id { arcIDMap[oldID] = arc.id }
             if let templateID = ap.templateID.flatMap(UUID.init(uuidString:)) {
                 arc.templateID = templateID
             }
@@ -214,9 +230,10 @@ enum ProjectImportMapper {
                     label: bp.label,
                     details: bp.details
                 )
-                if let beatID = bp.id.flatMap(UUID.init(uuidString:)) {
+                if !asIndependentRecoveryCopy, let beatID = bp.id.flatMap(UUID.init(uuidString:)) {
                     beat.id = beatID
                 }
+                if let oldID = bp.id { beatIDMap[oldID] = beat.id }
                 beat.storyArc = arc
                 return beat
             }
@@ -227,50 +244,60 @@ enum ProjectImportMapper {
 
         let outlines: [Outline] = payload.outlines.map { op in
             let outline = Outline(name: op.name)
-            outline.acceptanceRevision = op.acceptanceRevision
-            if let outlineID = op.id.flatMap(UUID.init(uuidString:)) {
+            // A recovery copy is not the previously accepted server outline.
+            outline.acceptanceRevision = asIndependentRecoveryCopy ? nil : op.acceptanceRevision
+            if !asIndependentRecoveryCopy, let outlineID = op.id.flatMap(UUID.init(uuidString:)) {
                 outline.id = outlineID
             }
-            if let storyArcID = op.storyArcID.flatMap(UUID.init(uuidString:)) {
-                outline.storyArcID = storyArcID
+            outline.storyArcID = op.storyArcID.flatMap {
+                asIndependentRecoveryCopy ? arcIDMap[$0] : UUID(uuidString: $0)
             }
             outline.project = project
 
-            // Top-level sections only (parent_id == nil). Grouped sections
-            // (parent_id != nil) defer to a follow-up — same scope as #274's
-            // push slice.
-            let topLevelSections: [OutlineSection] = op.sections
-                .filter { $0.parentID == nil }
-                .map { sp in
-                    let section = OutlineSection(
-                        position: sp.position,
-                        title: sp.title,
-                        summary: sp.summary
-                    )
-                    if let sectionID = sp.id.flatMap(UUID.init(uuidString:)) {
-                        section.id = sectionID
-                    }
-                    section.coreSummary = sp.coreSummary
-                    section.expandedSummary = sp.expandedSummary
-                    section.container = sp.container
-                    section.pov = sp.pov
-                    section.terminalBeat = sp.terminalBeat
-                    section.entryState = sp.entryState
-                    section.dramaticEvent = sp.dramaticEvent
-                    section.resultingChange = sp.resultingChange
-                    section.terminalState = sp.terminalState
-                    section.targetWords = sp.targetWords
-                    section.targetWordsMin = sp.targetWordsMin
-                    section.targetWordsMax = sp.targetWordsMax
-                    section.status = sp.status
-                    if let storyArcBeatID = sp.storyArcBeatID.flatMap(UUID.init(uuidString:)) {
-                        section.storyArcBeatID = storyArcBeatID
-                    }
-                    section.recipeRequirementIDs = sp.recipeRequirementIDs
-                    section.outline = outline
-                    return section
+            // Leave the existing import contract unchanged. A recovery copy
+            // must retain nested sections from the backup, however.
+            let sectionPayloads = asIndependentRecoveryCopy
+                ? op.sections
+                : op.sections.filter { $0.parentID == nil }
+            var sectionIDMap: [String: OutlineSection] = [:]
+            let sections = sectionPayloads.map { sp in
+                let section = OutlineSection(
+                    position: sp.position,
+                    title: sp.title,
+                    summary: sp.summary
+                )
+                if !asIndependentRecoveryCopy, let sectionID = sp.id.flatMap(UUID.init(uuidString:)) {
+                    section.id = sectionID
                 }
-            outline.sections = topLevelSections
+                if let oldID = sp.id { sectionIDMap[oldID] = section }
+                section.coreSummary = sp.coreSummary
+                section.expandedSummary = sp.expandedSummary
+                section.container = sp.container
+                section.pov = sp.pov
+                section.terminalBeat = sp.terminalBeat
+                section.entryState = sp.entryState
+                section.dramaticEvent = sp.dramaticEvent
+                section.resultingChange = sp.resultingChange
+                section.terminalState = sp.terminalState
+                section.targetWords = sp.targetWords
+                section.targetWordsMin = sp.targetWordsMin
+                section.targetWordsMax = sp.targetWordsMax
+                section.status = sp.status
+                section.storyArcBeatID = sp.storyArcBeatID.flatMap {
+                    asIndependentRecoveryCopy ? beatIDMap[$0] : UUID(uuidString: $0)
+                }
+                section.recipeRequirementIDs = sp.recipeRequirementIDs
+                section.outline = outline
+                return section
+            }
+            if asIndependentRecoveryCopy {
+                for (section, payload) in zip(sections, sectionPayloads) {
+                    guard let parent = payload.parentID.flatMap({ sectionIDMap[$0] }),
+                          parent !== section else { continue }
+                    section.parent = parent
+                }
+            }
+            outline.sections = sections
             return outline
         }
         project.outlines = outlines
@@ -279,19 +306,31 @@ enum ProjectImportMapper {
 
         let promptPacks: [PromptPack] = payload.promptPacks.map { pp in
             let pack = PromptPack(name: pp.name)
-            if let packID = pp.id.flatMap(UUID.init(uuidString:)) {
+            if !asIndependentRecoveryCopy, let packID = pp.id.flatMap(UUID.init(uuidString:)) {
                 pack.id = packID
             }
-            pack.selectedCharacterIDs = pp.selectedCharacterIDs.compactMap(UUID.init(uuidString:))
-            pack.selectedStorySparkID = pp.selectedStorySparkID.flatMap(UUID.init(uuidString:))
-            pack.selectedAftertasteID = pp.selectedAftertasteID.flatMap(UUID.init(uuidString:))
+            pack.selectedCharacterIDs = pp.selectedCharacterIDs.compactMap {
+                asIndependentRecoveryCopy ? charIDMap[$0] : UUID(uuidString: $0)
+            }
+            pack.selectedStorySparkID = pp.selectedStorySparkID.flatMap {
+                asIndependentRecoveryCopy ? sparkIDMap[$0] : UUID(uuidString: $0)
+            }
+            pack.selectedAftertasteID = pp.selectedAftertasteID.flatMap {
+                asIndependentRecoveryCopy ? aftertasteIDMap[$0] : UUID(uuidString: $0)
+            }
             pack.notes = pp.notes
             pack.instructionBias = pp.instructionBias
             pack.storyNonNegotiables = pp.storyNonNegotiables ?? []
             pack.includeProjectSetting = pp.includeProjectSetting
-            pack.selectedRelationshipIDs = pp.selectedRelationshipIDs.compactMap(UUID.init(uuidString:))
-            pack.selectedThemeQuestionIDs = pp.selectedThemeQuestionIDs.compactMap(UUID.init(uuidString:))
-            pack.selectedMotifIDs = pp.selectedMotifIDs.compactMap(UUID.init(uuidString:))
+            pack.selectedRelationshipIDs = pp.selectedRelationshipIDs.compactMap {
+                asIndependentRecoveryCopy ? relationshipIDMap[$0] : UUID(uuidString: $0)
+            }
+            pack.selectedThemeQuestionIDs = pp.selectedThemeQuestionIDs.compactMap {
+                asIndependentRecoveryCopy ? themeQuestionIDMap[$0] : UUID(uuidString: $0)
+            }
+            pack.selectedMotifIDs = pp.selectedMotifIDs.compactMap {
+                asIndependentRecoveryCopy ? motifIDMap[$0] : UUID(uuidString: $0)
+            }
             pack.project = project
             return pack
         }

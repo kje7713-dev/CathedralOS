@@ -86,7 +86,7 @@ struct StoryArcRegionView: View {
         CathedralObjectSurface {
             VStack(alignment: .leading, spacing: CathedralTheme.Spacing.md) {
                 header
-                templatePicker
+                shapeSelection
                 if currentTemplate != nil {
                     shapeSummary
                 } else {
@@ -151,18 +151,17 @@ struct StoryArcRegionView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("2  STORY SHAPE")
-                    .font(CathedralTheme.Typography.label(11, weight: .bold))
-                    .tracking(1.6)
-                    .foregroundStyle(CathedralTheme.Colors.secondaryText)
-                Spacer()
-            }
-            Text("Pick the shape of your story")
-                .font(CathedralTheme.Typography.headline(20, weight: .semibold))
-            Text("This guides the chapter plan. You do not need to build the beats yourself.")
-                .font(CathedralTheme.Typography.body(13))
+            Text("2  STORY SHAPE")
+                .font(.caption2.weight(.bold))
+                .tracking(1.6)
                 .foregroundStyle(CathedralTheme.Colors.secondaryText)
+            Text("Pick the shape of your story")
+                .font(.title3.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+            Text("This guides the chapter plan. You do not need to build the beats yourself.")
+                .font(.footnote)
+                .foregroundStyle(CathedralTheme.Colors.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -186,51 +185,58 @@ struct StoryArcRegionView: View {
         )
     }
 
-    private var templatePicker: some View {
+    private var shapeSelection: some View {
         VStack(alignment: .leading, spacing: CathedralTheme.Spacing.sm) {
-            Text("CHOOSE ONE")
-                .font(CathedralTheme.Typography.label(11, weight: .bold))
-                .tracking(1.2)
-                .foregroundStyle(CathedralTheme.Colors.secondaryText)
-            HStack(alignment: .center, spacing: CathedralTheme.Spacing.sm) {
-                Picker(selection: templateSelection, label: Text("CHANGE")) {
+            if let template = currentTemplate {
+                Text("CURRENT SHAPE")
+                    .font(.caption2.weight(.bold))
+                    .tracking(1.2)
+                    .foregroundStyle(CathedralTheme.Colors.secondaryText)
+                Text(template.name)
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(template.description)
+                    .font(.footnote)
+                    .foregroundStyle(CathedralTheme.Colors.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            // The menu label is an action, not a second rendering of the
+            // selected value. Each part has its own row so long names and
+            // descriptions can wrap at narrow widths and large text sizes.
+            Menu {
+                Picker("Story shape", selection: templateSelection) {
                     Text("None").tag(UUID?.none)
                     ForEach(StoryArcTemplate.allTemplates) { template in
                         Text(template.name).tag(UUID?.some(template.id))
                     }
                 }
-                .pickerStyle(.menu)
-                .font(CathedralTheme.Typography.label(10, weight: .bold))
-                .tracking(1.1)
-                .tint(CathedralTheme.Colors.accent)
-                Spacer(minLength: 0)
-                Text(currentTemplate?.name ?? "Choose a shape")
-                    .font(CathedralTheme.Typography.body(15, weight: .semibold))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.trailing)
-            }
-            .frame(minHeight: 44)
-            if let description = currentTemplate?.description {
-                Text(description)
-                    .font(CathedralTheme.Typography.caption(12))
-                    .foregroundStyle(CathedralTheme.Colors.secondaryText)
-                    .lineLimit(3)
+                .pickerStyle(.inline)
+            } label: {
+                Label(currentTemplate == nil ? "Choose a shape" : "Change shape", systemImage: "chevron.up.chevron.down")
+                    .font(.subheadline.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 44, alignment: .leading)
             }
+            .tint(CathedralTheme.Colors.primaryText)
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("story-shape-template-menu")
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var shapeSummary: some View {
         Label("StoryDonkey will use this shape to organize the chapters for you.", systemImage: "checkmark.circle.fill")
-            .font(CathedralTheme.Typography.caption(12))
+            .font(.footnote)
             .foregroundStyle(CathedralTheme.Colors.secondaryText)
             .fixedSize(horizontal: false, vertical: true)
     }
 
     private var emptyState: some View {
-        Text("Choose a story shape above. StoryDonkey will use it to plan the chapters.")
-            .font(CathedralTheme.Typography.body(13))
+        Text("No shape selected.")
+            .font(.footnote)
             .foregroundStyle(CathedralTheme.Colors.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 

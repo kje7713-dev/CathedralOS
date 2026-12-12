@@ -995,43 +995,58 @@ final class LocalProjectBackupService: ProjectBackupDeletionServiceProtocol {
     // while still keeping enough history for practical recovery.
     private let maxBackupsPerProject = 10
     private let backupDirectoryName = "ProjectBackups"
-    private let fileManager = FileManager.default
+    private let fileManager: FileManager
+    private let baseDirectory: URL?
     private let logger = Logger(subsystem: "CathedralOS", category: "ProjectBackup")
 
-    private init() {}
+    init(baseDirectory: URL? = nil, fileManager: FileManager = .default) {
+        self.baseDirectory = baseDirectory
+        self.fileManager = fileManager
+    }
 
+    /// A backup is an on-device operation only. Uploads must go through the
+    /// coordinator's recovery, acceptance, and tombstone gates.
     @discardableResult
-    func backup(project: StoryProject, context: ModelContext) -> URL? {
-        // Root-fetch beats via modelContext — arc.beats can retain deleted
-        // SwiftData objects and resurrect them in the local backup.
+    func backup(
+        project: StoryProject,
+        context: ModelContext,
+        retainAllVersions: Bool = false
+    ) -> URL? {
         let payload = ProjectSchemaTemplateBuilder.build(project: project, modelContext: context)
-        let json = ProjectSchemaTemplateBuilder.encodePayload(payload)
-        guard let data = json.data(using: .utf8) else {
-            logger.error("Backup skipped: JSON encoding failed for project \(project.id.uuidString, privacy: .public)")
-            return nil
-        }
         guard let directory = ensureBackupDirectory() else {
-            logger.error("Backup skipped: could not create/open backup directory for project \(project.id.uuidString, privacy: .public)")
+            logger.error("Could not open the project backup directory")
             return nil
         }
 
         let timestamp = Self.timestampFormatter.string(from: Date())
-        let filename = "project-\(project.id.uuidString)-\(timestamp).json"
-        let url = directory.appendingPathComponent(filename)
-
+        let marker = retainAllVersions ? "-recovery" : ""
+        let prefix = "project-\(project.id.uuidString)-\(timestamp)\(marker)"
+        let primaryURL = directory.appendingPathComponent("\(prefix).json")
+        let url = fileManager.fileExists(atPath: primaryURL.path)
+            ? directory.appendingPathComponent("\(prefix)-\(UUID().uuidString).json")
+            : primaryURL
         do {
-            try data.write(to: url, options: [.atomic])
-            pruneBackups(forProjectID: project.id.uuidString)
-            let localProjectID = project.id.uuidString
-            Task {
-                try? await ProjectCloudSyncService.shared.syncProjectSnapshot(
-                    localProjectID: localProjectID,
-                    payload: payload
-                )
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(payload)
+            // Incidental background saves must not prune the last distinct
+            // versions by repeatedly appending an identical payload.
+            if !retainAllVersions,
+               let recent = sortedBackupURLs().first(where: {
+                   $0.url.lastPathComponent.hasPrefix("project-\(project.id.uuidString)-")
+               }),
+               (try? Data(contentsOf: recent.url)) == data {
+                return recent.url
             }
+            try data.write(to: url, options: [.atomic])
+            guard try Data(contentsOf: url) == data else {
+                logger.error("Project backup failed readback verification")
+                return nil
+            }
+            if !retainAllVersions { pruneBackups(forProjectID: project.id.uuidString) }
             return url
         } catch {
-            logger.error("Backup write failed for project \(project.id.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            logger.error("Project backup could not be written and verified")
             return nil
         }
     }
@@ -1131,6 +1146,7 @@ final class LocalProjectBackupService: ProjectBackupDeletionServiceProtocol {
     private func pruneBackups(forProjectID projectID: String) {
         let matching = sortedBackupURLs().filter {
             $0.url.lastPathComponent.hasPrefix("project-\(projectID)-")
+                && !$0.url.lastPathComponent.contains("-recovery")
         }
         guard matching.count > maxBackupsPerProject else { return }
         for backup in matching.dropFirst(maxBackupsPerProject) {
@@ -1140,7 +1156,7 @@ final class LocalProjectBackupService: ProjectBackupDeletionServiceProtocol {
 
     private func ensureBackupDirectory() -> URL? {
         do {
-            let appSupport = try fileManager.url(
+            let appSupport = try baseDirectory ?? fileManager.url(
                 for: .applicationSupportDirectory,
                 in: .userDomainMask,
                 appropriateFor: nil,
@@ -1331,7 +1347,7 @@ final class LocalGenerationOutputBackupService {
     }
 
     @discardableResult
-    func backup(output: GenerationOutput) -> URL? {
+    func backup(output: GenerationOutput, retainAllVersions: Bool = false) -> URL? {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
@@ -1344,10 +1360,23 @@ final class LocalGenerationOutputBackupService {
         do {
             let payload = LocalGenerationOutputBackupPayload(output: output)
             let data = try encoder.encode(payload)
-            let filename = backupFileName(projectID: payload.projectID, outputID: payload.localOutputID)
-            let url = directory.appendingPathComponent(filename)
+            let filename = backupFileName(
+                projectID: payload.projectID, outputID: payload.localOutputID,
+                retainAllVersions: retainAllVersions
+            )
+            let primaryURL = directory.appendingPathComponent(filename)
+            let url = fileManager.fileExists(atPath: primaryURL.path)
+                ? primaryURL.deletingPathExtension()
+                    .appendingPathExtension(UUID().uuidString).appendingPathExtension("json")
+                : primaryURL
             try data.write(to: url, options: [.atomic])
-            pruneBackups(projectID: payload.projectID, outputID: payload.localOutputID)
+            guard try Data(contentsOf: url) == data else {
+                logger.error("Output backup failed readback verification")
+                return nil
+            }
+            if !retainAllVersions {
+                pruneBackups(projectID: payload.projectID, outputID: payload.localOutputID)
+            }
             return url
         } catch {
             logger.error("Output backup write failed for output \(output.id.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)")
@@ -1483,7 +1512,7 @@ final class LocalGenerationOutputBackupService {
     private func outputBackupKey(from url: URL) -> String {
         let fileName = url.lastPathComponent
         guard let range = fileName.range(
-            of: "-\\d{8}-\\d{9}\\.json$",
+            of: "-\\d{8}-\\d{9}(?:-recovery)?(?:\\.[A-Fa-f0-9-]{36})?\\.json$",
             options: .regularExpression
         ) else {
             return fileName
@@ -1513,6 +1542,7 @@ final class LocalGenerationOutputBackupService {
     private func pruneBackups(projectID: String?, outputID: String) {
         let matching = sortedBackupURLs().filter {
             $0.url.lastPathComponent.hasPrefix("generation-output-\(projectID ?? "unassigned")-\(outputID)-")
+                && !$0.url.lastPathComponent.contains("-recovery")
         }
         guard matching.count > maxBackupsPerOutput else { return }
         for backup in matching.dropFirst(maxBackupsPerOutput) {
@@ -1543,9 +1573,10 @@ final class LocalGenerationOutputBackupService {
         }
     }
 
-    private func backupFileName(projectID: String?, outputID: String) -> String {
+    private func backupFileName(projectID: String?, outputID: String, retainAllVersions: Bool) -> String {
         let timestamp = Self.timestampFormatter.string(from: Date())
-        return "generation-output-\(projectID ?? "unassigned")-\(outputID)-\(timestamp).json"
+        let marker = retainAllVersions ? "-recovery" : ""
+        return "generation-output-\(projectID ?? "unassigned")-\(outputID)-\(timestamp)\(marker).json"
     }
 
     private static let timestampFormatter: DateFormatter = {

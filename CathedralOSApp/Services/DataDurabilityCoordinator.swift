@@ -19,7 +19,7 @@ extension Notification.Name {
 
 // MARK: - ProjectSaveResult
 
-/// The outcome of an explicit user-initiated project save through the cloud-first helper.
+/// The outcome of an explicit user-initiated local save and optional sync.
 enum ProjectSaveResult {
     /// The project was saved to SwiftData and successfully synced to the cloud.
     case cloudSaved
@@ -28,6 +28,10 @@ enum ProjectSaveResult {
     /// SwiftData was saved; cloud sync was not attempted (user signed out or not configured)
     /// — a local backup was written.
     case localOnly(reason: String)
+    /// SwiftData saved, but the independent recovery copy could not be verified.
+    case localUnprotected(errorMessage: String)
+    /// The local SwiftData save itself did not succeed.
+    case notSaved(errorMessage: String)
 }
 
 // MARK: - Accept All status
@@ -191,6 +195,9 @@ final class DataDurabilityCoordinator: ObservableObject {
     @Published private(set) var storeMode: StoreMode = .normal
     @Published private(set) var storePath: String?
     @Published private(set) var recoveryState: RecoveryState = .none
+    /// Cloud restore does not prove that unsynced work was recovered.
+    @Published private(set) var hasLocalRecoveryReview = false
+    private static let localRecoveryReviewKey = "cathedralos.localRecoveryReview.pending"
 
     // MARK: - Types
 
@@ -225,6 +232,10 @@ final class DataDurabilityCoordinator: ObservableObject {
     private let authService: any AuthService
     private let projectSyncService: any ProjectCloudSyncServiceProtocol
     private let outputSyncService: any GenerationOutputSyncServiceProtocol
+    private let localProjectBackups: LocalProjectBackupService
+    private let localOutputBackups: LocalGenerationOutputBackupService
+    private let cloudSyncConfigured: @MainActor () -> Bool
+
     private let logger = Logger(subsystem: "CathedralOS", category: "DataDurability")
     private var activeOperation: Task<SyncOperationResult, Never>?
     private var authoritativeRecoveryTask: Task<SyncOperationResult, Never>?
@@ -271,11 +282,18 @@ final class DataDurabilityCoordinator: ObservableObject {
         authService: any AuthService = BackendAuthService.shared,
         projectSyncService: any ProjectCloudSyncServiceProtocol = ProjectCloudSyncService.shared,
         outputSyncService: any GenerationOutputSyncServiceProtocol = SupabaseGenerationOutputSyncService.shared,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        localProjectBackups: LocalProjectBackupService = .shared,
+        localOutputBackups: LocalGenerationOutputBackupService = .shared,
+        cloudSyncConfigured: @escaping @MainActor () -> Bool = { SupabaseConfiguration.isConfigured }
     ) {
         self.authService = authService
         self.projectSyncService = projectSyncService
         self.outputSyncService = outputSyncService
+        self.localProjectBackups = localProjectBackups
+        self.localOutputBackups = localOutputBackups
+        self.cloudSyncConfigured = cloudSyncConfigured
+        self.hasLocalRecoveryReview = defaults.bool(forKey: Self.localRecoveryReviewKey)
         self.runStatusDefaults = defaults
         self.acceptRunDefaults = defaults
         self.suggestionRunDefaults = defaults
@@ -304,7 +322,20 @@ final class DataDurabilityCoordinator: ObservableObject {
     ) async -> SyncOperationResult {
 
         storeMode = recoveryContext != nil ? .recovery : .normal
-        storePath = context.container.configurations.first?.url.path
+        let storeURL = context.container.configurations.first?.url
+        storePath = storeURL?.path
+        // A prior build may already have promoted a recovered store. Surface
+        // the review once for those devices too; don't reopen a dismissed note
+        // on each ordinary launch.
+        let isPromotedRecoveryStore = storeURL.map {
+            $0.lastPathComponent == "CathedralOS-Recovery.sqlite" ||
+                $0.lastPathComponent.hasPrefix("CathedralOS-Recovered-")
+        } ?? false
+        if recoveryContext != nil ||
+            (isPromotedRecoveryStore && runStatusDefaults.object(forKey: Self.localRecoveryReviewKey) == nil) {
+            hasLocalRecoveryReview = true
+            runStatusDefaults.set(true, forKey: Self.localRecoveryReviewKey)
+        }
         if recoveryContext != nil {
             recoveryState = .pending
         } else {
@@ -314,10 +345,10 @@ final class DataDurabilityCoordinator: ObservableObject {
             await authService.checkSession()
         }
 
-        if isFirstLaunchAfterUpdate {
+        if isFirstLaunchAfterUpdate && recoveryContext == nil {
             logger.log("App-update launch: creating local backups before sync.")
-            LocalProjectBackupService.shared.backupAllProjects(in: context)
-            LocalGenerationOutputBackupService.shared.backupAllOutputs(in: context)
+            localProjectBackups.backupAllProjects(in: context)
+            localOutputBackups.backupAllOutputs(in: context)
         }
 
         guard authService.authState.isSignedIn else {
@@ -344,7 +375,7 @@ final class DataDurabilityCoordinator: ObservableObject {
         if recoveryContext != nil {
             return SyncOperationResult(
                 kind: .appLaunch,
-                message: "Recovery cloud restore complete.",
+                message: "Cloud copy restored. Review Local Backups for work that hadn’t synced.",
                 errorMessage: nil,
                 joinedExistingOperation: false
             )
@@ -378,7 +409,7 @@ final class DataDurabilityCoordinator: ObservableObject {
 
         recoveryState = .restoring
         let task = Task { @MainActor in
-            await self.runOperation(kind: .restoreAll) {
+            let result = await self.runOperation(kind: .restoreAll) {
                 let removedCount = try self.clearRecoveryStoreBeforeCloudRestore(context: context)
                 let report = try await self.projectSyncService.restoreAllProjects(
                     into: context,
@@ -388,8 +419,17 @@ final class DataDurabilityCoordinator: ObservableObject {
                 self.logger.log(
                     "Recovery cloud restore complete: removed_local=\(removedCount, privacy: .public) cloud_rows=\(report.cloudProjectCountBefore, privacy: .public) inserted=\(report.insertedCount, privacy: .public) skipped_tombstoned=\(report.skippedTombstonedCount, privacy: .public)"
                 )
-                return "Recovery cloud restore complete."
+                return "Cloud copy restored. Review Local Backups for work that hadn’t synced."
             }
+            // Joining an unrelated sync is not evidence that this recovery ran.
+            guard !result.joinedExistingOperation else {
+                return SyncOperationResult(
+                    kind: .restoreAll, message: nil,
+                    errorMessage: "Recovery is waiting for another sync. Your local work was not replaced.",
+                    joinedExistingOperation: false
+                )
+            }
+            return result
         }
         authoritativeRecoveryTask = task
         let result = await task.value
@@ -402,6 +442,18 @@ final class DataDurabilityCoordinator: ObservableObject {
 
     var isRecoveryReadyForUploads: Bool { recoveryState.allowsCloudUploads }
 
+    func acknowledgeLocalRecoveryReview() {
+        hasLocalRecoveryReview = false
+        runStatusDefaults.set(false, forKey: Self.localRecoveryReviewKey)
+    }
+
+    private enum LocalRecoveryCheckpointError: LocalizedError {
+        case notVerified
+        var errorDescription: String? {
+            "The app couldn’t verify a recovery copy. Nothing was removed; free device space before retrying."
+        }
+    }
+
     /// Recovery stores are untrusted remnants of the failed primary store.
     /// Never upload their rows before cloud restore: a stale row with drifted
     /// local/lineage IDs can recreate a project that was already deleted.
@@ -412,6 +464,20 @@ final class DataDurabilityCoordinator: ObservableObject {
         let projects = try context.fetch(FetchDescriptor<StoryProject>())
         let outputs = try context.fetch(FetchDescriptor<GenerationOutput>())
         guard !projects.isEmpty || !outputs.isEmpty else { return 0 }
+
+        // Keep every readable project and draft before replacing the working
+        // store. Never upload these copies automatically, even if cloud has
+        // no matching identity, because the project may have been deleted.
+        for project in projects {
+            guard localProjectBackups.backup(project: project, context: context, retainAllVersions: true) != nil else {
+                throw LocalRecoveryCheckpointError.notVerified
+            }
+        }
+        for output in outputs {
+            guard localOutputBackups.backup(output: output, retainAllVersions: true) != nil else {
+                throw LocalRecoveryCheckpointError.notVerified
+            }
+        }
 
         for project in projects {
             context.delete(project)
@@ -2220,50 +2286,39 @@ final class DataDurabilityCoordinator: ObservableObject {
 
     // MARK: - Explicit save helper
 
-    /// Cloud-first save for a single project triggered by an explicit user action.
-    ///
-    /// Call this from every user-facing Save / Create / Rename path instead of calling
-    /// `LocalProjectBackupService.shared.backup(project:)` directly.
-    ///
-    /// Behavior:
-    /// 1. Flush the SwiftData context (best-effort).
-    /// 2. If the user is signed in and Supabase is configured, attempt cloud sync.
-    ///    - On success → return `.cloudSaved` (no local backup written).
-    ///    - On failure → write a local backup and return `.localFallback`.
-    /// 3. If the user is not signed in or Supabase is not configured, write a local backup
-    ///    and return `.localOnly`.
-    ///
-    /// The helper never inserts or duplicates the project.
+    /// Save the database and a verified, independent local copy before
+    /// checking auth or attempting any network operation.
     @discardableResult
     func saveProject(_ project: StoryProject, context: ModelContext) async -> ProjectSaveResult {
-        // 1. Flush SwiftData — ignore save errors (SwiftData autosaves anyway).
-        try? context.save()
+        do {
+            try context.save()
+        } catch {
+            return .notSaved(errorMessage: "Could not save this project on the device.")
+        }
 
-        // 2. Check auth state.
+        guard localProjectBackups.backup(project: project, context: context) != nil else {
+            return .localUnprotected(errorMessage: "Saved on this device, but a separate local backup could not be verified. Cloud sync was not attempted.")
+        }
+
+        // Never clear/replace the active context from the middle of a save.
+        // The launch or explicit recovery flow reconciles before any upload.
+        guard isRecoveryReadyForUploads else {
+            return .localFallback(errorMessage: "Cloud sync is paused while the app recovers. The local backup is saved.")
+        }
         if case .unknown = authService.authState {
             await authService.checkSession()
         }
         guard authService.authState.isSignedIn else {
-            LocalProjectBackupService.shared.backup(project: project, context: context)
-            logger.log("saveProject: not signed in — wrote local backup for \(project.id.uuidString, privacy: .public)")
             return .localOnly(reason: "User is not signed in.")
         }
-
-        // 3. Check Supabase configuration.
-        guard SupabaseConfiguration.isConfigured else {
-            LocalProjectBackupService.shared.backup(project: project, context: context)
-            logger.log("saveProject: Supabase not configured — wrote local backup for \(project.id.uuidString, privacy: .public)")
+        guard cloudSyncConfigured() else {
             return .localOnly(reason: "Cloud sync is not configured.")
         }
-
-        // 4. Recovery must complete before this project can upload. If recovery
-        // is pending/failed, preserve the local backup and never fall through to
-        // a cloud push.
-        if let recoveryResult = await performAuthoritativeRecoveryRestoreIfNeeded(context: context),
-           !recoveryResult.succeeded {
-            let message = recoveryResult.errorMessage ?? "Authoritative recovery is not complete."
-            LocalProjectBackupService.shared.backup(project: project, context: context)
-            return .localFallback(errorMessage: message)
+        guard isRecoveryReadyForUploads else {
+            return .localFallback(errorMessage: "Cloud sync is paused while the app recovers. The local backup is saved.")
+        }
+        guard project.modelContext === context, !project.isDeleted else {
+            return .localFallback(errorMessage: "This project changed while sync was getting ready. The local backup is saved.")
         }
 
         // An accepted cloud snapshot wins over a stale local outline until
@@ -2271,21 +2326,29 @@ final class DataDurabilityCoordinator: ObservableObject {
         let targetIsAccepting = activeAcceptRun?.projectLineageID == project.stableLineageID
         let targetNeedsAcceptRefresh = acceptRefreshRecovery?.lineageID == project.stableLineageID
         if targetIsAccepting || targetNeedsAcceptRefresh || isAcceptRunInitiating {
-            LocalProjectBackupService.shared.backup(project: project, context: context)
             return .localFallback(errorMessage: AcceptSyncError.uploadWaitingForAcceptedOutline.localizedDescription)
         }
 
-        // 5. Attempt cloud sync.
         do {
-            // Root-fetch beats via modelContext — arc.beats can retain deleted SwiftData objects and resurrect them.
             try await projectSyncService.syncProject(project, modelContext: context)
-            logger.log("saveProject: cloud sync succeeded for \(project.id.uuidString, privacy: .public)")
+            logger.log("saveProject: cloud sync succeeded")
             return .cloudSaved
         } catch {
-            let msg = error.localizedDescription
-            logger.error("saveProject: cloud sync failed for \(project.id.uuidString, privacy: .public): \(msg, privacy: .public)")
-            LocalProjectBackupService.shared.backup(project: project, context: context)
-            return .localFallback(errorMessage: msg)
+            let message = error.localizedDescription
+            logger.error("saveProject: cloud sync failed after verified local backup")
+            return .localFallback(errorMessage: message)
+        }
+    }
+
+    /// Preserve the returned prose locally before any follow-up upload. If
+    /// either write fails, keep the in-memory draft and leave sync to a retry.
+    func checkpointGeneratedOutput(_ output: GenerationOutput, in context: ModelContext) -> Bool {
+        let backup = localOutputBackups.backup(output: output)
+        do {
+            try context.save()
+            return backup != nil
+        } catch {
+            return false
         }
     }
 

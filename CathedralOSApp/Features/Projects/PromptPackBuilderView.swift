@@ -20,6 +20,9 @@ struct PromptPackBuilderView: View {
     @State private var selectedThemeQuestionIDs: Set<UUID> = []
     @State private var selectedMotifIDs: Set<UUID> = []
     @State private var saveErrorMessage: String?
+    @State private var saveAlertTitle = "Recipe Save"
+    @State private var pendingCreatedPack: PromptPack?
+    @State private var isSaving = false
 
     private var isEditing: Bool { pack != nil }
 
@@ -272,14 +275,14 @@ struct PromptPackBuilderView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { Task { await save() } }
-                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .disabled(isSaving || name.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
             .onAppear { loadExisting() }
         }
         .tint(CathedralTheme.Colors.accent)
         .interactiveDismissDisabled(isEditing || !name.trimmingCharacters(in: .whitespaces).isEmpty)
-        .alert("Recipe Saved Locally", isPresented: Binding(
+        .alert(saveAlertTitle, isPresented: Binding(
             get: { saveErrorMessage != nil },
             set: { if !$0 { saveErrorMessage = nil } }
         )) {
@@ -326,40 +329,35 @@ struct PromptPackBuilderView: View {
 
     private func save() async {
         let trimmedName = name.trimmingCharacters(in: .whitespaces)
-        guard !trimmedName.isEmpty else { return }
+        guard !trimmedName.isEmpty, !isSaving else { return }
+        isSaving = true
+        defer { isSaving = false }
 
         let targetPack: PromptPack
-        if let p = pack {
-            apply(to: p, name: trimmedName)
-            targetPack = p
+        if let existing = pack ?? pendingCreatedPack {
+            targetPack = existing
         } else {
-            let p = PromptPack(name: trimmedName)
-            modelContext.insert(p)
-            project.promptPacks.append(p)
-            apply(to: p, name: trimmedName)
-            targetPack = p
+            let newPack = PromptPack(name: trimmedName)
+            modelContext.insert(newPack)
+            newPack.project = project
+            // A retry after a local-only save must update this same recipe.
+            pendingCreatedPack = newPack
+            targetPack = newPack
         }
+        apply(to: targetPack, name: trimmedName)
 
-        targetPack.project = project
-        do {
-            try modelContext.save()
-            // Await the cloud sync so it isn't abandoned when the view dismisses.
-            // Without this, the local save succeeds but the cloud sync is a
-            // fire-and-forget Task that runs after `dismiss()`, and the captured
-            // `modelContext` is invalidated mid-flight, so the sync silently drops.
-            let result = await DataDurabilityCoordinator.shared.saveProject(project, context: modelContext)
-            switch result {
-            case .cloudSaved, .localOnly:
-                // Signed-out/offline saves remain legitimate local authoring.
-                dismiss()
-            case .localFallback(let errorMessage):
-                // Keep the editor open and make it explicit that the Recipe
-                // was not durably persisted to the cloud.
-                saveErrorMessage = "Recipe saved locally, but cloud save failed: \(errorMessage)"
-            }
-        } catch {
-            modelContext.rollback()
-            saveErrorMessage = error.localizedDescription
+        switch await DataDurabilityCoordinator.shared.saveProject(project, context: modelContext) {
+        case .cloudSaved, .localOnly:
+            dismiss()
+        case .localFallback(let error):
+            saveAlertTitle = "Recipe Backed Up on This Device"
+            saveErrorMessage = "Cloud sync didn’t finish. \(error)"
+        case .localUnprotected(let error):
+            saveAlertTitle = "Recipe Backup Incomplete"
+            saveErrorMessage = error
+        case .notSaved(let error):
+            saveAlertTitle = "Recipe Not Saved"
+            saveErrorMessage = error
         }
     }
 
