@@ -10,6 +10,7 @@ on:
       - 'supabase/functions/outline-from-recipe/**'
       - 'supabase/functions/accept-outline-sections/**'
       - 'supabase/migrations/*_protect_accepted_outline_revision.sql'
+      - 'supabase/migrations/*_restore_authenticated_outline_snapshot_save.sql'
       - 'supabase/tests/database/accepted_outline_revision.test.sql'
       - 'supabase/functions/generate-story/_integrated_blueprint_handoff_test.ts'
       - 'supabase/functions/sync-story-arc/**'
