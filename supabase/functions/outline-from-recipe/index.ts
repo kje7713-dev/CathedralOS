@@ -1799,7 +1799,7 @@ export function buildHolisticOutlinePrompt(
       : "Develop the complete requested format with appropriately sized sections; do not apply novel-only length or section-count requirements.",
     "Respect the supplied ordered Story Shape. Each section belongs to one zero-based beat ordinal. Multiple distinct sections may belong to a beat. Cover all outstanding beat work. Continue existing accepted sections without repeating their events or changing their established facts.",
     "Return only newline-delimited JSON objects, one complete section per line in story order. No markdown fences, wrapper, introduction, or conclusion. Each object uses keys beat, title, summary, event, change, container, pov. Optional function is a dramatic classification only when appropriate; optional requirements lists exact supplied requirement IDs actually realized. Use plain narrative in summary/event/change, not IDs or formatting instructions. Never return database identifiers, section numbers, budgets or a second outline. Escape any internal newlines in the JSON string.",
-    "Use the available output for the whole story, including the ending. Balance detailed summaries with coverage; do not exhaust the response on the opening. Give complex sections more detail than simple ones. No arbitrary per-field character limits beyond the application's existing supported summary length; use complete sentences.",
+    "Use the available output for the whole story, including the ending. Balance detailed summaries with coverage; do not exhaust the response on the opening. Give complex sections more detail than simple ones. The summary should normally contain a few substantial paragraphs for a chapter or sequence, fewer for a focused scene. Keep each summary within the app's 6,000-character expanded-summary editing limit, using complete sentences.",
   ].join("\n\n");
   const user = JSON.stringify({
     recipe: req.recipe,
@@ -1828,7 +1828,7 @@ export interface HolisticPackagingResult {
   suggestions: Suggestion[];
   diagnostics: { invalidRecords: number; duplicateRecords: number; omittedRecords: number;
     unresolvedLabels: number; missingBeatIndexes: number[]; outputExhausted: boolean; rawRecordCount: number;
-    resizedContainers: number; projectedWords: number };
+    resizedContainers: number; renamedTitles: number; projectedWords: number };
 }
 
 /** Parse complete JSONL records. Also tolerate an array/wrapper from a provider
@@ -1853,7 +1853,7 @@ export function packageHolisticOutline(
     }
   }
   const suggestions: Suggestion[] = [];
-  let duplicateRecords = 0, omittedRecords = 0, unresolvedLabels = 0, resizedContainers = 0;
+  let duplicateRecords = 0, omittedRecords = 0, unresolvedLabels = 0, resizedContainers = 0, renamedTitles = 0;
   const seen = new Set<string>();
   const requirements = new Set(deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>).map(({ id }) => id));
   const text = (value: unknown): string => typeof value === "string" ? value.trim() : "";
@@ -1868,7 +1868,7 @@ export function packageHolisticOutline(
     const title = text(row.title), summary = text(row.summary), event = text(row.event), change = text(row.change);
     if (!title || !summary || !event || !change) { invalidRecords++; continue; }
     // Exact replay only: do not claim lexical similarity can judge literary quality.
-    const fingerprint = JSON.stringify([summary, event, change].map((v) => v.replace(/\s+/g, " ").toLowerCase()));
+    const fingerprint = JSON.stringify([event, change].map((v) => v.replace(/\s+/g, " ").toLowerCase()));
     if (seen.has(fingerprint)) { duplicateRecords++; continue; }
     if (suggestions.length >= MAX_PLANNED_SECTIONS) { omittedRecords++; continue; }
     seen.add(fingerprint);
@@ -1891,7 +1891,17 @@ export function packageHolisticOutline(
   // author's returned order. Server-derived metadata never rewrites text.
   const order = new Map(req.arcTemplate.beats.map(({ id }, index) => [id, index]));
   suggestions.sort((a, b) => order.get(a.storyArcBeatID)! - order.get(b.storyArcBeatID)!);
+  const usedTitles = new Set<string>();
+  const titleKey = (title: string) => title.trim().replace(/\s+/g, " ").toLowerCase();
   suggestions.forEach((section, position) => {
+    const original = section.title;
+    let suffix = 2;
+    while (usedTitles.has(titleKey(section.title))) {
+      const ending = ` (${suffix++})`;
+      section.title = original.slice(0, 200 - ending.length) + ending;
+    }
+    if (section.title !== original) renamedTitles++;
+    usedTitles.add(titleKey(section.title));
     section.position = position;
     section.sectionID = allocationSectionID(position);
   });
@@ -1916,7 +1926,7 @@ export function packageHolisticOutline(
   return { suggestions, diagnostics: { invalidRecords, duplicateRecords, omittedRecords, unresolvedLabels,
     missingBeatIndexes: req.arcTemplate.beats.flatMap((beat, index) => covered.has(beat.id) ? [] : [index]),
     outputExhausted: finishReason === "length" || finishReason === "max_tokens",
-    rawRecordCount: records.length, resizedContainers,
+    rawRecordCount: records.length, resizedContainers, renamedTitles,
     projectedWords: projectedExpectedWords(suggestions) + projectedExpectedWords(req.existingSections ?? []) } };
 }
 
@@ -8005,13 +8015,19 @@ export async function runSuggestionJob(
             diagnostics = { ...diagnostics, stage: "holistic_response_received" };
             await updateRun({ planning_state: planningState, diagnostics });
           });
-        if (!artifact || !result.content?.trim()) throw new Error("Holistic outline returned no durable narrative artifact.");
+        if (!result.content?.trim()) throw new Error("Holistic outline returned no durable narrative artifact.");
+        // Read the durable checkpoint, not a transformed or uncheckpointed
+        // response returned by a provider adapter or billing replay.
+        artifact = planningState.holisticArtifact as HolisticArtifact | undefined;
       }
+      if (!artifact) throw new Error("Holistic outline response was not checkpointed.");
       const packaged = packageHolisticOutline(artifact.content, body, artifact.finishReason);
       latestProviderCandidate = packaged.suggestions;
       latestValidSuggestions = packaged.suggestions;
       diagnostics = markCompletedStage({ ...diagnostics, stage: "holistic_packaged",
         holisticPackaging: packaged.diagnostics, sectionContractValidated: packaged.suggestions.length > 0,
+        dramaticDistinctnessIssues: findDramaticDistinctnessIssues(packaged.suggestions),
+        storyArcFunctionIssues: validateRequiredStoryArcFunctions(packaged.suggestions, body.arcTemplate),
         semanticAssessment: "not_run", automaticExpansion: "disabled" }, "outline");
       planningState = { ...planningState, phase: "holistic_packaged", nextAction: "outline-suggestions" };
       await updateRun({ suggestions: packaged.suggestions, planning_state: planningState, diagnostics });
@@ -8019,8 +8035,13 @@ export async function runSuggestionJob(
         if (packaged.diagnostics.outputExhausted) throw new OutlineOutputExhaustedError();
         throw new Error("Holistic outline contained no complete section records; raw artifact retained.");
       }
-      // Shortfalls, incomplete records and literary quality remain explicit
-      // internal QA; never pad, invent, or buy a replacement automatically.
+      // Never present an unfinished provider response as a finished book.
+      // Existing paid-draft review keeps every valid section available without
+      // an automatic second purchase. Literary/length shortfalls retain the
+      // existing internal-QA policy and never trigger padding or repair.
+      if (packaged.diagnostics.outputExhausted && packaged.diagnostics.missingBeatIndexes.length > 0) {
+        throw new OutlineOutputExhaustedError();
+      }
       await completeValidatedOutline(packaged.suggestions, []);
       return;
     }
