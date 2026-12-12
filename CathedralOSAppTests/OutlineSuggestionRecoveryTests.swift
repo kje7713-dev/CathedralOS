@@ -22,6 +22,21 @@ import SwiftData
 
 final class OutlineSuggestionRecoveryTests: XCTestCase {
 
+    func testStoryShapePreflightErrorsDoNotReconnectToANonexistentJob() {
+        for (status, code, message) in [
+            (409, "story_shape_not_synced", "Story Shape is not synced."),
+            (503, "story_shape_lookup_unavailable", "Could not verify Story Shape.")
+        ] {
+            let data = Data("{\"errorCode\":\"\(code)\"}".utf8)
+            let error = OutlineSuggestionService.errorFromResponse(statusCode: status, data: data)
+            XCTAssertFalse(OutlineSuggestionService.isReconnectable(error), code)
+            XCTAssertTrue(error.localizedDescription.hasPrefix(message), code)
+            XCTAssertTrue(error.localizedDescription.contains("No credits were charged."), code)
+        }
+        XCTAssertTrue(OutlineSuggestionService.isReconnectable(.serverError(statusCode: 503)),
+                      "A generic 503 can hide an existing job and must remain reconnectable.")
+    }
+
     // MARK: - Fixtures
 
     private func makeRequest(
