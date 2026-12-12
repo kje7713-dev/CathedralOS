@@ -47,6 +47,17 @@ class TestVerifyIOSResults(unittest.TestCase):
         _, problems = GATE.verify(report(case("StoreKit/testPurchases", "Skipped")), set())
         self.assertEqual(problems, ["No XCTest cases passed"])
 
+    def test_storekit_requires_the_actual_transaction_cases(self):
+        names = sorted(GATE.REQUIRED_STOREKIT_CASES)
+        _, problems = GATE.verify(report(case("UnrelatedSuite/testNothing")), set(names))
+        self.assertEqual(len(problems), len(names))
+        self.assertTrue(all(problem.endswith(": not run") for problem in problems))
+        cases = [case(name, "Skipped" if name == names[0] else "Passed") for name in names]
+        _, problems = GATE.verify(report(*cases), set(names))
+        self.assertEqual(problems, [f"Required case {names[0]}: Skipped"])
+        _, problems = GATE.verify(report(*(case(name) for name in names)), set(names))
+        self.assertEqual(problems, [])
+
     def test_unrelated_actual_failure_still_blocks_upload(self):
         result = report(case("StoreKit/testA"), case("StoreKit/testB", "Failed"))
         _, problems = GATE.verify(result, set())

@@ -93,7 +93,7 @@ jobs:
         run: |
           set -euo pipefail
           evidence="$RUNNER_TEMP/ios-validation"
-          xcrun xcresulttool get test-results tests --format json --path "$evidence/app-tests.xcresult" > "$evidence/app-tests.json"
+          xcrun xcresulttool get test-results tests --path "$evidence/app-tests.xcresult" > "$evidence/app-tests.json"
           python3 scripts/verify-ios-test-results.py app "$evidence/app-tests.json"
 
       - name: StoreKit regression XCTest suites
@@ -108,7 +108,7 @@ jobs:
             SUPABASE_PROJECT_URL="" SUPABASE_ANON_KEY="" PUBLIC_SHARING_BASE_URL="" \
             SKIP_RUNTIME_CONFIG_INJECTION=YES CODE_SIGNING_ALLOWED=NO \
             2>&1 | tee "$evidence/storekit-tests.log"
-          xcrun xcresulttool get test-results tests --format json --path "$evidence/storekit-tests.xcresult" > "$evidence/storekit-tests.json"
+          xcrun xcresulttool get test-results tests --path "$evidence/storekit-tests.xcresult" > "$evidence/storekit-tests.json"
           python3 scripts/verify-ios-test-results.py storekit "$evidence/storekit-tests.json"
 
       - name: Save simulator logs and result bundles

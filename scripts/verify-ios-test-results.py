@@ -19,6 +19,13 @@ REQUIRED_APP_CASES = {
     "AcceptAllLifecycleTests/testAcceptedReceiptSurvivesEmptyRestoreAndRelaunchWithoutReaccepting",
 }
 
+REQUIRED_STOREKIT_CASES = {
+    "StubEntitlementServiceBehaviorTests/testPurchaseGrantsProWhenFlagIsTrue",
+    "StoreKitRestoreSelectionTests/testRestoreIncludesUnfinishedAndActiveSubscriptionsOnce",
+    "StoreKitTransactionProcessorTests/testRetryableFailureLeavesConsumableTransactionRecoverable",
+    "StoreKitTransactionProcessorTests/testConcurrentRecoverySharesOneValidationAndFinish",
+}
+
 VALID_RESULTS = {"Passed", "Failed", "Skipped", "Expected Failure"}
 
 
@@ -56,7 +63,7 @@ def main():
     parser.add_argument("suite", choices=("app", "storekit"))
     parser.add_argument("report", type=Path)
     args = parser.parse_args()
-    required = REQUIRED_APP_CASES if args.suite == "app" else set()
+    required = REQUIRED_APP_CASES if args.suite == "app" else REQUIRED_STOREKIT_CASES
     try:
         counts, problems = verify(json.loads(args.report.read_text()), required)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
@@ -66,7 +73,7 @@ def main():
     if problems:
         parser.exit(1, "\n".join(problems) + "\n")
     if required:
-        print(f"All {len(required)} required outline and recovery cases passed.")
+        print(f"All {len(required)} required {args.suite} cases passed.")
 
 
 if __name__ == "__main__":
