@@ -123,6 +123,20 @@ export const LEGACY_PLANNING_PATH = "legacy_v1";
 // Durable server-selected version within the existing legacy app wire contract.
 // Unmarked historical runs resume their original stages.
 export const HOLISTIC_OUTLINE_MODE = "holistic_v1";
+export const DELEGATED_OUTLINE_MODE = "delegated_v1";
+export const DELEGATED_CREATIVE_MODEL = "grok-4.7";
+export const DELEGATED_DEVELOPMENT_MODEL = "gpt-6-luna";
+export const DELEGATED_METADATA_MODEL = "gpt-5.4-mini";
+export const DELEGATED_CREATIVE_TIMEOUT_MS = 350_000;
+type DelegatedModels = { creative: GenerationModel; development: GenerationModel; metadata: GenerationModel };
+async function resolveDelegatedModels(db: any): Promise<DelegatedModels> {
+  const store = new SupabaseGenerationModelStore(db);
+  const creative = await store.getEnabledModelById(DELEGATED_CREATIVE_MODEL);
+  const development = await store.getEnabledModelById(DELEGATED_DEVELOPMENT_MODEL);
+  const metadata = await store.getEnabledModelById(DELEGATED_METADATA_MODEL);
+  if (!creative || !development || !metadata) throw new Error("Required delegated outline model is unavailable");
+  return { creative, development, metadata };
+}
 export const INTEGRATED_PLANNING_ENABLE_ENV = "STORYDONKEY_ENABLE_INTEGRATED_BLUEPRINT";
 
 export function integratedPlanningEnabled(
@@ -1241,6 +1255,7 @@ export function estimateOutlinePlanningCost(
   entitlement: UserEntitlement,
   extractionModel?: GenerationModel,
   holistic = false,
+  delegated?: DelegatedModels,
 ): OutlinePlanningEstimate {
   const inputTokens = Math.max(1_500, estimateTokensFromMessages([
     { content: JSON.stringify(request.recipe) },
@@ -1254,6 +1269,22 @@ export function estimateOutlinePlanningCost(
     outputTokens: output,
     toolCostUsd: 0,
   }, snapshotPricing(stageModel));
+  if (delegated && request.planningPath !== INTEGRATED_BLUEPRINT_PATH) {
+    const prompt = buildHolisticOutlinePrompt(request, delegated.creative);
+    const input = estimateTokensFromMessages([{ content: prompt.system }, { content: prompt.user }]);
+    const creativeOutput = outlineOutputTokenBudget(delegated.creative);
+    const developmentOutput = outlineOutputTokenBudget(delegated.development);
+    const metadataOutput = delegatedMetadataOutputBudget(delegated.metadata);
+    const models = [delegated.creative, delegated.development, delegated.metadata];
+    const inputs = [input, input + creativeOutput, input + creativeOutput + developmentOutput];
+    const outputs = [creativeOutput, developmentOutput, metadataOutput];
+    const costs = (withOutput: boolean) => models.reduce((sum, m, i) =>
+      sum + stage(integratedStageExecutionConfig(m).billingModel, inputs[i], withOutput ? outputs[i] : 0), 0);
+    const lowerBoundCredits = costs(false), upperBoundCredits = costs(true), available = availableCredits(entitlement);
+    return { estimatedCredits: upperBoundCredits, lowerBoundCredits, upperBoundCredits,
+      availableCredits: available, projectedBalance: available - upperBoundCredits, allowed: available >= upperBoundCredits,
+      model: models.map((m) => m.id).join("+"), expectedStages: 3 };
+  }
   if (holistic && request.planningPath !== INTEGRATED_BLUEPRINT_PATH) {
     const prompt = buildHolisticOutlinePrompt(request, model);
     const execution = integratedStageExecutionConfig(model);
@@ -1774,7 +1805,8 @@ interface Suggestion {
 
 export function freshOutlinePlanningState(request: Pick<OutlineFromRecipeRequest, "planningPath">): Record<string, unknown> {
   return { version: 2, phase: "start",
-    ...(request.planningPath !== INTEGRATED_BLUEPRINT_PATH ? { generationMode: HOLISTIC_OUTLINE_MODE } : {}) };
+    ...(request.planningPath !== INTEGRATED_BLUEPRINT_PATH ? { generationMode: DELEGATED_OUTLINE_MODE,
+      stageModels: { creative: DELEGATED_CREATIVE_MODEL, development: DELEGATED_DEVELOPMENT_MODEL, metadata: DELEGATED_METADATA_MODEL } } : {}) };
 }
 
 /** The model receives the entire canonical authored brief, not a series of
@@ -1930,12 +1962,77 @@ export function packageHolisticOutline(
     projectedWords: projectedExpectedWords(suggestions) + projectedExpectedWords(req.existingSections ?? []) } };
 }
 
-export async function holisticCheckpointSettled(db: any, userID: string, runID: string, attemptKey: string): Promise<boolean> {
+export async function holisticCheckpointSettled(db: any, userID: string, runID: string, attemptKey: string,
+  action = "outline-suggestions-holistic"): Promise<boolean> {
   const result = await db.from("generation_provider_attempts").select("status,usage_event_id,settled_charge_credits")
     .eq("attempt_key", attemptKey).eq("feature_run_id", runID).eq("user_id", userID)
-    .eq("purpose", "outline-suggestion").eq("action", "outline-suggestions-holistic").maybeSingle();
+    .eq("purpose", "outline-suggestion").eq("action", action).maybeSingle();
   return !result.error && !!result.data && result.data.status === "settled" &&
     (typeof result.data.usage_event_id === "string" || Number(result.data.settled_charge_credits ?? 0) > 0);
+}
+
+// Development owns supporting narrative, never primary event identity.
+// Metadata owns classification, never creative text, order or container.
+export function delegatedMetadataOutputBudget(model: GenerationModel): number {
+  return Math.min(outlineOutputTokenBudget(model), 8_000);
+}
+export function buildDelegatedDevelopmentPrompt(req: OutlineFromRecipeRequest, sections: Suggestion[]) {
+  return {
+    system: "Develop the supplied complete novel outline into rich prose-writing briefs. Preserve the primary events, consequences, sequence, character choices, tone, ending and all authored non-negotiables. Do not sanitize, moralize, repeat or replace the story. Add substantial supporting events, interactions, reversals and causal detail within each section, proportional to its narrative workload. Return newline-delimited JSON only, one object per section with sectionID and expandedSummary; IDs identify existing sections only. No new sections, technical commentary, wrapper or markdown. Complete the whole outline within the output budget; keep each summary within 6000 characters.",
+    user: JSON.stringify({ recipe: req.recipe, authorInstructions: req.hint, storyShape: req.arcTemplate,
+      existingSections: req.existingSections ?? [], sections: sections.map(({ sectionID, title, summary, dramaticEvent, resultingChange, container, allocatedWordBudget }) =>
+        ({ sectionID, title, summary, dramaticEvent, resultingChange, container, allocatedWordBudget })) }),
+  };
+}
+export function buildDelegatedMetadataPrompt(req: OutlineFromRecipeRequest, sections: Suggestion[]) {
+  return {
+    system: "Classify the already-authored outline only. Do not rewrite, summarize, add, remove, move or critique narrative. Return newline-delimited JSON only: each object contains sectionID, function (one of the supplied allowed functions if accurately supported, otherwise null), and requirements (exact authored requirement IDs demonstrably realized in this section). No other fields. Do not claim semantic coverage merely because a requirement is mentioned.",
+    user: JSON.stringify({
+      requirements: deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>),
+      sections: sections.map((section) => {
+        const beat = req.arcTemplate.beats.find((item) => item.id === section.storyArcBeatID)!;
+        return { sectionID: section.sectionID, title: section.title, event: section.dramaticEvent,
+          change: section.resultingChange, summary: section.expandedSummary ?? section.summary,
+          allowedFunctions: arcRoleContract(beat, req.arcTemplate.name).allowedFunctions };
+      }),
+    }),
+  };
+}
+function delegatedRows(content: string): Map<string, Record<string, unknown>> {
+  const rows = new Map<string, Record<string, unknown>>();
+  const duplicates = new Set<string>();
+  for (const line of content.trim().split(/\r?\n/)) {
+    try {
+      const row = JSON.parse(line.trim());
+      if (!row || typeof row.sectionID !== "string") continue;
+      if (rows.has(row.sectionID)) { duplicates.add(row.sectionID); continue; }
+      rows.set(row.sectionID, row);
+    } catch { /* retain complete independent records */ }
+  }
+  for (const id of duplicates) rows.delete(id);
+  return rows;
+}
+export function applyDelegatedDevelopment(sections: Suggestion[], content: string): Suggestion[] {
+  const rows = delegatedRows(content);
+  return sections.map((section) => {
+    const value = rows.get(section.sectionID ?? "")?.expandedSummary;
+    if (typeof value !== "string" || !value.trim() || value.length > 6000) return section;
+    return { ...section, summary: value, expandedSummary: value };
+  });
+}
+export function applyDelegatedMetadata(req: OutlineFromRecipeRequest, sections: Suggestion[], content: string): Suggestion[] {
+  const rows = delegatedRows(content);
+  const ids = new Set(deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>).map(({ id }) => id));
+  return sections.map((section) => {
+    const row = rows.get(section.sectionID ?? "");
+    if (!row) return section;
+    const beat = req.arcTemplate.beats.find((item) => item.id === section.storyArcBeatID)!;
+    const label = allocationFunctionForBeat(row.function, beat, req.arcTemplate.name);
+    const requirements = Array.isArray(row.requirements) ? row.requirements.filter((id): id is string => typeof id === "string" && ids.has(id)) : [];
+    return { ...section,
+      dramaticFunction: label.dramaticFunction ? label.dramaticFunction as DramaticFunction : section.dramaticFunction,
+      recipeRequirementIDs: [...new Set([...(section.recipeRequirementIDs ?? []), ...requirements])] };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -6640,7 +6737,8 @@ export function isRetryablePlanningCheckpointFailure(run: {
     phase === "allocation_response_received" ||
     phase === "allocation_retry_pending" ||
     Boolean(state.causalArchitectureProviderCheckpoint || state.causalArchitecture || state.allocationProviderCheckpoint ||
-      (state.generationMode === HOLISTIC_OUTLINE_MODE && state.holisticArtifact));
+      (state.generationMode === HOLISTIC_OUTLINE_MODE && state.holisticArtifact) ||
+      (state.generationMode === DELEGATED_OUTLINE_MODE && state.delegatedArtifact_creative));
   if (!hasSettledPlanningCheckpoint || !["outline-plan", "outline-plan-retry", "outline-suggestions"].includes(nextAction)) return false;
   return Number(run.diagnostics?.planningRecoveryAttempts ?? 0) < 1;
 }
@@ -7401,6 +7499,7 @@ export interface SuggestionWorkerDependencies {
   db?: any;
   model?: any;
   extractionModel?: any;
+  delegatedModels?: DelegatedModels;
   provider?: any;
   creditStore?: any;
   billableLLM?: typeof runBillableLLM;
@@ -7577,7 +7676,8 @@ export async function runSuggestionJob(
       const cacheKey = `${stageModel.provider}:${stageModel.provider_model}`;
       const cached = providerCache.get(cacheKey);
       if (cached) return cached;
-      const created = buildProviderForModel(stageModel, { openaiKey: Deno.env.get("OPENAI_API_KEY") ?? undefined, xaiKey: Deno.env.get("XAI_API_KEY") ?? undefined, timeoutMs: OUTLINE_PROVIDER_TIMEOUT_MS });
+      const created = buildProviderForModel(stageModel, { openaiKey: Deno.env.get("OPENAI_API_KEY") ?? undefined, xaiKey: Deno.env.get("XAI_API_KEY") ?? undefined, timeoutMs: planningState.generationMode === DELEGATED_OUTLINE_MODE && stageModel.id === DELEGATED_CREATIVE_MODEL
+        ? DELEGATED_CREATIVE_TIMEOUT_MS : OUTLINE_PROVIDER_TIMEOUT_MS });
       providerCache.set(cacheKey, created);
       return created;
     };
@@ -7693,8 +7793,10 @@ export async function runSuggestionJob(
         providerOptions: {
           responseFormat,
           ...(supportsCustomTemperature(stageModel) ? { temperature: 0.7 } : {}),
-          reasoningEffort: isIntegratedExtraction
-            ? INTEGRATED_EXTRACTION_REASONING_EFFORT
+          reasoningEffort: action === "outline-suggestions-delegated-creative" ? "high"
+            : action === "outline-suggestions-delegated-development" ? "medium"
+            : action === "outline-suggestions-delegated-metadata" ? "low"
+            : isIntegratedExtraction ? INTEGRATED_EXTRACTION_REASONING_EFFORT
             : (stageModel.provider === "xai" ? body.reasoningEffort ?? "low" : body.reasoningEffort),
           serviceTier: stageServiceTier,
           cacheMode: stageModel.cacheMode,
@@ -7723,6 +7825,7 @@ export async function runSuggestionJob(
             sendsCompletionLimit: stageServiceTier !== "fast",
             outputLimit: executionMaxOutputTokens,
             billingOutputBudget: executionMaxOutputTokens,
+            ...(action === "outline-suggestions-delegated-creative" ? { reasoningEffort: "high", timeoutMs: DELEGATED_CREATIVE_TIMEOUT_MS } : {}),
           },
         },
         onProviderSuccess: async (providerResult) => {
@@ -7981,6 +8084,76 @@ export async function runSuggestionJob(
     // New normal app requests use a single creative artifact. The marker is
     // written at admission, not inferred on resume, so old paid runs retain
     // their original execution contract and the app retains its existing wire path.
+    if (planningState.generationMode === DELEGATED_OUTLINE_MODE) {
+      const models = dependencies.delegatedModels ?? await resolveDelegatedModels(db);
+      const expected = planningState.stageModels as Record<string, string> | undefined;
+      if (!expected || expected.creative !== models.creative.id || expected.development !== models.development.id ||
+        expected.metadata !== models.metadata.id) throw new Error("Persisted delegated model identity mismatch");
+      type Artifact = { content: string; hash: string; attemptKey: string; finishReason?: string; modelID: string };
+      const material = repairStoryMaterialFromRecipe(body.recipe, provenance, requestedStoryMaterialFormat(body));
+      diagnostics = { ...diagnostics, generationMode: DELEGATED_OUTLINE_MODE, sourceRecipeHash: provenance.sourceRecipeHash,
+        sourceRecipeVersion: provenance.sourceRecipeVersion, recipeObligations, automaticExpansion: "disabled",
+        delegatedModels: expected };
+      await updateRun({ story_material: material, diagnostics });
+      await persistPlanningProvenance(db, body, runId, material, provenance);
+      const getStage = async (stage: keyof DelegatedModels, prompt: { system: string; user: string }, output: number): Promise<Artifact> => {
+        const action = "outline-suggestions-delegated-" + stage;
+        const field = "delegatedArtifact_" + stage;
+        const stageModel = models[stage];
+        const stored = planningState[field] as Artifact | undefined;
+        if (stored) {
+          if (stored.modelID !== stageModel.id || typeof stored.content !== "string" ||
+              stored.hash !== await sha256Hex(stored.content) ||
+              !await holisticCheckpointSettled(db, userId, runId, stored.attemptKey, action)) {
+            throw Object.assign(new Error("Delegated stage checkpoint settlement or identity unresolved; no duplicate dispatch."), { code: "provider_error" });
+          }
+          return stored;
+        }
+        // The billable runner fences dispatch using this stable stage identity.
+        // Never retry a paid response on a different model.
+        planningState = { ...planningState, phase: "delegated_" + stage, nextAction: "outline-suggestions" };
+        diagnostics = { ...diagnostics, stage: "delegated_" + stage };
+        await updateRun({ planning_state: planningState, diagnostics });
+        await billableCall(prompt.system, prompt.user, output, undefined, action, undefined, stageModel, action,
+          async (content, providerResult, context) => {
+            const artifact: Artifact = { content, hash: await sha256Hex(content), attemptKey: context.attemptKey,
+              finishReason: providerResult.finishReason, modelID: stageModel.id };
+            planningState = { ...planningState, [field]: artifact, phase: "delegated_" + stage + "_received" };
+            await updateRun({ planning_state: planningState, diagnostics });
+          });
+        const received = planningState[field] as Artifact | undefined;
+        if (!received) throw new Error("Delegated response was not checkpointed");
+        diagnostics = markCompletedStage(diagnostics, stage);
+        await updateRun({ diagnostics });
+        return received;
+      };
+      const creative = await getStage("creative", buildHolisticOutlinePrompt(body, models.creative), outlineOutputTokenBudget(models.creative));
+      const packaged = packageHolisticOutline(creative.content, body, creative.finishReason);
+      latestProviderCandidate = latestValidSuggestions = packaged.suggestions;
+      diagnostics = { ...diagnostics, holisticPackaging: packaged.diagnostics };
+      await updateRun({ suggestions: packaged.suggestions, diagnostics });
+      // Do not spend on development or metadata if the creative artifact is
+      // structurally incomplete. Preserve all usable draft sections.
+      if (!packaged.suggestions.length || packaged.diagnostics.missingBeatIndexes.length ||
+        (requestedStoryMaterialFormat(body) === "novel" && packaged.diagnostics.projectedWords < NOVEL_EXPANSION_MIN_WORDS)) {
+        throw Object.assign(new Error("Creative outline is incomplete; paid draft retained without further model calls."), { code: "allocation_budget_constraint" });
+      }
+      const development = await getStage("development", buildDelegatedDevelopmentPrompt(body, packaged.suggestions), outlineOutputTokenBudget(models.development));
+      const developed = applyDelegatedDevelopment(packaged.suggestions, development.content);
+      latestProviderCandidate = latestValidSuggestions = developed;
+      await updateRun({ suggestions: developed, diagnostics: { ...diagnostics,
+        delegatedDevelopmentCount: developed.filter((section, i) => section.expandedSummary !== packaged.suggestions[i].expandedSummary).length } });
+      const metadata = await getStage("metadata", buildDelegatedMetadataPrompt(body, developed), delegatedMetadataOutputBudget(models.metadata));
+      const suggestions = applyDelegatedMetadata(body, developed, metadata.content);
+      latestProviderCandidate = latestValidSuggestions = suggestions;
+      diagnostics = { ...diagnostics, stage: "delegated_packaged", sectionContractValidated: true,
+        dramaticDistinctnessIssues: findDramaticDistinctnessIssues(suggestions),
+        storyArcFunctionIssues: validateRequiredStoryArcFunctions(suggestions, body.arcTemplate),
+        semanticAssessment: "not_run" };
+      await updateRun({ suggestions, diagnostics, planning_state: planningState });
+      await completeValidatedOutline(suggestions, []);
+      return;
+    }
     if (planningState.generationMode === HOLISTIC_OUTLINE_MODE) {
       const material = repairStoryMaterialFromRecipe(body.recipe, provenance, requestedStoryMaterialFormat(body));
       diagnostics = { ...diagnostics, generationMode: HOLISTIC_OUTLINE_MODE, sourceRecipeHash: provenance.sourceRecipeHash,
@@ -9784,7 +9957,8 @@ export async function handleOutlineSuggestionRequest(
       if (body.planningPath === INTEGRATED_BLUEPRINT_PATH && !extractionModel) {
         return errorResponse("model_unavailable", `Integrated extraction model is unavailable: ${INTEGRATED_EXTRACTION_PROVIDER_MODEL}`, 422);
       }
-      const estimate = estimateOutlinePlanningCost(body, selectedModel, entitlement, extractionModel ?? undefined, true);
+      const delegated = body.planningPath !== INTEGRATED_BLUEPRINT_PATH ? await resolveDelegatedModels(db) : undefined;
+      const estimate = estimateOutlinePlanningCost(body, selectedModel, entitlement, extractionModel ?? undefined, true, delegated);
       return corsResponse(JSON.stringify({
         estimated_credits: estimate.estimatedCredits,
         lower_bound_credits: estimate.lowerBoundCredits,
@@ -10087,6 +10261,10 @@ export async function handleOutlineSuggestionRequest(
   const selectedModel = await new SupabaseGenerationModelStore(db).getEnabledModelById(body.modelID!);
   if (!selectedModel) {
     return errorResponse("model_unavailable", `Selected outline model is unavailable: ${body.modelID}`, 422);
+  }
+  if (body.planningPath !== INTEGRATED_BLUEPRINT_PATH) {
+    try { await resolveDelegatedModels(db); }
+    catch { return errorResponse("model_unavailable", "Required delegated outline model is unavailable", 422); }
   }
   const rateResult = await checkRateLimit(userClient, user.id);
   if (!rateResult.allowed) {
