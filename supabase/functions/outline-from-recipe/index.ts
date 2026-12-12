@@ -1977,12 +1977,17 @@ export async function holisticCheckpointSettled(db: any, userID: string, runID: 
 export function delegatedMetadataOutputBudget(model: GenerationModel): number {
   return Math.min(outlineOutputTokenBudget(model), 8_000);
 }
-export function buildDelegatedDevelopmentPrompt(req: OutlineFromRecipeRequest, sections: Suggestion[]) {
+export function buildDelegatedDevelopmentPrompt(
+  req: OutlineFromRecipeRequest,
+  sections: Suggestion[],
+  missingBeatIndexes: number[] = [],
+) {
   return {
-    system: "Develop the supplied complete novel outline into rich prose-writing briefs. Preserve the primary events, consequences, sequence, character choices, tone, ending and all authored non-negotiables. Do not sanitize, moralize, repeat or replace the story. Add substantial supporting events, interactions, reversals and causal detail within each section, proportional to its narrative workload. Return newline-delimited JSON only, one object per section with sectionID and supportingDetail; IDs identify existing sections only. The server retains the original narrative verbatim, so provide NEW complementary developments, not a restatement or replacement of the original. Identify where supporting events occur within the existing sequence. No new sections, technical commentary, wrapper or markdown. Complete the whole outline within the output budget; the original summary plus supportingDetail must fit within 6000 characters.",
+    system: "Develop the supplied novel outline into rich prose-writing briefs. Preserve the primary events, consequences, sequence, character choices, tone, ending and all authored non-negotiables. Do not sanitize, moralize, repeat or replace the story. For existing sectionID records, add substantial supporting events, interactions, reversals and causal detail proportional to the section's workload; the server retains the original narrative verbatim, so provide new complementary developments rather than a restatement. If missing beat indexes are listed, return one additional complete recovery record for each missing beat using beat, title, summary, event, change, container and pov; these records must supply genuine narrative development, not placeholders. Return newline-delimited JSON only, with no wrapper, markdown or technical commentary. Existing records use sectionID and supportingDetail; recovery records use beat and the complete fields. Complete every requested record within the output budget; summaries must fit within 6000 characters.",
     user: JSON.stringify({ recipe: req.recipe, authorInstructions: req.hint, storyShape: req.arcTemplate,
       existingSections: req.existingSections ?? [], sections: sections.map(({ sectionID, title, summary, dramaticEvent, resultingChange, container, allocatedWordBudget }) =>
-        ({ sectionID, title, summary, dramaticEvent, resultingChange, container, allocatedWordBudget })) }),
+        ({ sectionID, title, summary, dramaticEvent, resultingChange, container, allocatedWordBudget })),
+      missingBeatIndexes }),
   };
 }
 export function buildDelegatedMetadataPrompt(req: OutlineFromRecipeRequest, sections: Suggestion[]) {
@@ -2023,6 +2028,56 @@ export function applyDelegatedDevelopment(sections: Suggestion[], content: strin
     if (combined.length > 6000) return section;
     return { ...section, summary: combined, expandedSummary: combined };
   });
+}
+
+/** Recover missing beat work inside the already-paid development stage. The
+ * creative artifact remains authoritative for existing sections; only
+ * complete, explicitly indexed recovery records can add new sections. */
+export function recoverDelegatedDevelopmentSections(
+  req: OutlineFromRecipeRequest,
+  sections: Suggestion[],
+  content: string,
+  missingBeatIndexes: number[],
+): Suggestion[] {
+  const missing = new Set(missingBeatIndexes);
+  if (!missing.size) return applyDelegatedDevelopment(sections, content);
+  const existing = applyDelegatedDevelopment(sections, content);
+  const known = new Set(existing.map((section) => section.storyArcBeatID));
+  const requirements = new Set(deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>).map(({ id }) => id));
+  const text = (value: unknown): string => typeof value === "string" ? value.trim() : "";
+  const recovered: Suggestion[] = [];
+  for (const line of content.trim().split(/\r?\n/)) {
+    try {
+      const row = JSON.parse(line.trim()) as Record<string, unknown>;
+      const beatIndex = row.beat;
+      if (typeof beatIndex !== "number" || !Number.isInteger(beatIndex) || !missing.has(beatIndex)) continue;
+      const beat = req.arcTemplate.beats[beatIndex];
+      if (!beat || known.has(beat.id)) continue;
+      const title = text(row.title), summary = text(row.summary), event = text(row.event), change = text(row.change);
+      if (!title || !summary || !event || !change) continue;
+      const selected = text(row.container);
+      const container = (NOVEL_LEAF_CONTAINERS as readonly string[]).includes(selected) ? selected : "scene";
+      const functionLabel = allocationFunctionForBeat(row.function, beat, req.arcTemplate.name);
+      const recipeRequirementIDs = Array.isArray(row.requirements)
+        ? Array.from(new Set(row.requirements.filter((id): id is string => typeof id === "string" && requirements.has(id)))) : [];
+      recovered.push({ title: title.slice(0, 200), summary: summary.slice(0, 6000), coreSummary: event + " " + change,
+        expandedSummary: summary.slice(0, 6000), container, pov: ALLOWED_POVS.has(text(row.pov)) ? text(row.pov) : "thirdPersonLimited",
+        terminalBeat: change, dramaticEvent: event, resultingChange: change, terminalState: change,
+        ...(functionLabel.dramaticFunction ? { dramaticFunction: functionLabel.dramaticFunction as DramaticFunction } : {}),
+        storyArcBeatID: beat.id, recipeRequirementIDs,
+        allocatedWordBudget: allocatedWordBudgetForContainer(container as PlannedAllocationSection["container"]) } );
+      known.add(beat.id);
+    } catch { /* preserve the original partial artifact; do not invent a section */ }
+  }
+  const order = new Map(req.arcTemplate.beats.map(({ id }, index) => [id, index]));
+  const combined = [...existing, ...recovered].sort((a, b) => (order.get(a.storyArcBeatID) ?? 0) - (order.get(b.storyArcBeatID) ?? 0));
+  combined.forEach((section, position) => {
+    section.position = position;
+    section.sectionID = allocationSectionID(position);
+    section.plannedWordRange = { minWords: section.allocatedWordBudget ?? 0, maxWords: section.allocatedWordBudget ?? 0,
+      targetWords: section.allocatedWordBudget ?? 0 };
+  });
+  return combined;
 }
 export function applyDelegatedMetadata(req: OutlineFromRecipeRequest, sections: Suggestion[], content: string): Suggestion[] {
   const rows = delegatedRows(content);
@@ -8141,25 +8196,44 @@ export async function runSuggestionJob(
       latestProviderCandidate = latestValidSuggestions = packaged.suggestions;
       diagnostics = { ...diagnostics, holisticPackaging: packaged.diagnostics };
       await updateRun({ suggestions: packaged.suggestions, diagnostics });
-      // Do not spend on development or metadata if the creative artifact is
-      // structurally incomplete. Preserve all usable draft sections.
-      if (!packaged.suggestions.length || packaged.diagnostics.missingBeatIndexes.length ||
-        (requestedStoryMaterialFormat(body) === "novel" && packaged.diagnostics.projectedWords < NOVEL_EXPANSION_MIN_WORDS)) {
-        throw Object.assign(new Error("Creative outline is incomplete; paid draft retained without further model calls."), { code: "allocation_budget_constraint" });
+      // A partial creative artifact is still useful paid work. Let the
+      // already-planned development stage complete missing beats instead of
+      // surfacing a terminal provider failure to the user.
+      if (!packaged.suggestions.length) {
+        throw Object.assign(new Error("Creative outline produced no usable sections; paid artifact retained for recovery."), { code: "provider_error" });
       }
-      const development = await getStage("development", buildDelegatedDevelopmentPrompt(body, packaged.suggestions), outlineOutputTokenBudget(models.development));
-      const developed = applyDelegatedDevelopment(packaged.suggestions, development.content);
+      const development = await getStage("development", buildDelegatedDevelopmentPrompt(
+        body, packaged.suggestions, packaged.diagnostics.missingBeatIndexes
+      ), outlineOutputTokenBudget(models.development));
+      const developed = recoverDelegatedDevelopmentSections(
+        body, packaged.suggestions, development.content, packaged.diagnostics.missingBeatIndexes
+      );
       latestProviderCandidate = latestValidSuggestions = developed;
       diagnostics = { ...diagnostics, delegatedDevelopmentCount: developed.filter((section, i) => section.expandedSummary !== packaged.suggestions[i].expandedSummary).length,
-        delegatedDevelopmentFinishReason: development.finishReason ?? null };
+        delegatedDevelopmentFinishReason: development.finishReason ?? null,
+        delegatedRecoveredBeatCount: Math.max(0, developed.length - packaged.suggestions.length),
+        delegatedCreativeShortfall: {
+          missingBeatIndexes: packaged.diagnostics.missingBeatIndexes,
+          projectedWords: packaged.diagnostics.projectedWords,
+          outputExhausted: packaged.diagnostics.outputExhausted,
+        } };
       await updateRun({ suggestions: developed, diagnostics });
-      const metadata = await getStage("metadata", buildDelegatedMetadataPrompt(body, developed), delegatedMetadataOutputBudget(models.metadata));
-      const suggestions = applyDelegatedMetadata(body, developed, metadata.content);
+      let suggestions = developed;
+      let metadataSkipped = false;
+      try {
+        const metadata = await getStage("metadata", buildDelegatedMetadataPrompt(body, developed), delegatedMetadataOutputBudget(models.metadata));
+        suggestions = applyDelegatedMetadata(body, developed, metadata.content);
+      } catch (error) {
+        // Classification is advisory. Deterministic defaults preserve the
+        // paid narrative when the classifier is unavailable or malformed.
+        if (error instanceof SuggestionWorkerYield) throw error;
+        metadataSkipped = true;
+      }
       latestProviderCandidate = latestValidSuggestions = suggestions;
       diagnostics = { ...diagnostics, stage: "delegated_packaged", sectionContractValidated: true,
         dramaticDistinctnessIssues: findDramaticDistinctnessIssues(suggestions),
         storyArcFunctionIssues: validateRequiredStoryArcFunctions(suggestions, body.arcTemplate),
-        semanticAssessment: "not_run" };
+        semanticAssessment: "not_run", metadataSkipped };
       await updateRun({ suggestions, diagnostics, planning_state: planningState });
       await completeValidatedOutline(suggestions, []);
       return;

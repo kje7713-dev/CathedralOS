@@ -127,6 +127,7 @@ import {
   DELEGATED_METADATA_MODEL,
   DELEGATED_CREATIVE_TIMEOUT_MS,
   applyDelegatedDevelopment,
+  recoverDelegatedDevelopmentSections,
   applyDelegatedMetadata,
   freshOutlinePlanningState,
   buildHolisticOutlinePrompt,
@@ -9736,6 +9737,22 @@ Deno.test("delegated development preserves every original creative sentence and 
   assertEquals(metadata[0].position, expanded[0].position);
   assertEquals(metadata[0].dramaticFunction, expanded[0].dramaticFunction);
   assertEquals(metadata[0].recipeRequirementIDs?.includes("invented-id"), false);
+});
+Deno.test("recoverable creative shortfalls are completed by development without losing the paid sections", () => {
+  const req = { ...sparseRequest, requestedFormat: "shortStory", existingSections: [] } as any;
+  const original = packageHolisticOutline(
+    JSON.stringify(holisticFixtureRecord(0, "Opening")), req
+  ).suggestions;
+  const content = [
+    JSON.stringify({ sectionID: original[0].sectionID, supportingDetail: "A complication deepens the opening." }),
+    JSON.stringify({ beat: 1, title: "Crossing", summary: "The survivors enter the unfamiliar world and choose a dangerous route.", event: "They cross the boundary together.", change: "Their return is no longer simple.", container: "scene", pov: "thirdPersonLimited" }),
+  ].join("\n");
+  const recovered = recoverDelegatedDevelopmentSections(req, original, content, [1]);
+  assertEquals(recovered.length, 2);
+  assertEquals(recovered.map((section) => section.storyArcBeatID), ["beat-1", "beat-2"]);
+  assertStringIncludes(recovered[0].summary, "A complication deepens the opening.");
+  assertEquals(recovered[1].dramaticEvent, "They cross the boundary together.");
+  assertEquals(recovered[1].sectionID, allocationSectionID(1));
 });
 Deno.test("delegated production worker dispatches three checkpointed stage models in order with Grok high reasoning", async () => {
   const full = await executableWorkerBody();
