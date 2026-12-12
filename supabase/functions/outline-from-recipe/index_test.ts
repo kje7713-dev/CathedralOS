@@ -121,6 +121,13 @@ import {
   assembleExpandedSections,
   buildSectionExpansionPrompt,
   HOLISTIC_OUTLINE_MODE,
+  DELEGATED_OUTLINE_MODE,
+  DELEGATED_CREATIVE_MODEL,
+  DELEGATED_DEVELOPMENT_MODEL,
+  DELEGATED_METADATA_MODEL,
+  DELEGATED_CREATIVE_TIMEOUT_MS,
+  applyDelegatedDevelopment,
+  applyDelegatedMetadata,
   freshOutlinePlanningState,
   buildHolisticOutlinePrompt,
   packageHolisticOutline,
@@ -9560,12 +9567,14 @@ const holisticFixtureRecord = (beat: number, title: string, container = "scene")
   function: beat === 0 ? "setup" : "resolution",
 });
 
-Deno.test("new normal app requests select holistic mode; old checkpoints keep their execution identity", () => {
-  assertEquals(freshOutlinePlanningState({ planningPath: "legacy_v1" }), {
-    version: 2, phase: "start", generationMode: HOLISTIC_OUTLINE_MODE,
+Deno.test("new normal app requests persist the delegated model identities; old runs retain their execution contract", () => {
+  assertEquals(freshOutlinePlanningState({ planningPath: "legacy_v1", modelID: "grok-4.7", reasoningEffort: "high" }), {
+    version: 2, phase: "start", generationMode: DELEGATED_OUTLINE_MODE,
+    stageModels: { creative: "grok-4.7", development: "gpt-6-luna", metadata: "gpt-5.4-mini" },
   });
-  assertEquals(freshOutlinePlanningState({}), { version: 2, phase: "start", generationMode: HOLISTIC_OUTLINE_MODE });
+  assertEquals((freshOutlinePlanningState({ modelID: "gpt-6-luna" }).stageModels as any).creative, "gpt-6-luna");
   assertEquals(freshOutlinePlanningState({ planningPath: "integrated_blueprint_v1" }), { version: 2, phase: "start" });
+  assertEquals(DELEGATED_CREATIVE_TIMEOUT_MS, 350000);
 });
 
 Deno.test("holistic prompt contains the actual authored package and the app length/shape contract", () => {
@@ -9587,7 +9596,7 @@ Deno.test("holistic packaging preserves complete narrative, canonical IDs, uniqu
   const req = { ...sparseRequest, requestedFormat: "novel", existingSections: [] } as any;
   const records = Array.from({ length: 30 }, (_, i) => holisticFixtureRecord(i < 15 ? 0 : 1, "Event " + i, "chapter"));
   records[1].title = records[0].title;
-  records[1].summary = "A different full narrative. " + "New consequence. ".repeat(260);
+  records[1].summary = ("A different full narrative. " + "New consequence. ".repeat(260)).trim();
   records[2].function = "climax"; // invalid for an opening; do not relabel the story
   const raw = [...records, records[0]].reverse().map((row) => JSON.stringify(row)).join("\n");
   const result = packageHolisticOutline(raw, req, "stop");
@@ -9636,7 +9645,7 @@ Deno.test("normal holistic worker executes exactly one paid call, checkpoints be
   const full = await executableWorkerBody();
   const body = { ...full, planningPath: "legacy_v1", storyMaterialEnrichment: undefined, outline_id: undefined, modelID: "gpt-6-luna" } as any;
   const db = new ExecutableRunDb({
-    ...checkpointedWorkerRow(body), story_material: null, planning_state: freshOutlinePlanningState(body),
+    ...checkpointedWorkerRow(body), story_material: null, planning_state: { version: 2, phase: "start", generationMode: HOLISTIC_OUTLINE_MODE },
   });
   const records = [holisticFixtureRecord(0, "Opening route"), holisticFixtureRecord(1, "Cost of the route")];
   const raw = records.map((r) => JSON.stringify(r)).join("\n");
@@ -9688,7 +9697,7 @@ Deno.test("holistic replay is bound to the paid run and owner, and never redispa
   }
   const db = new ReplayDb({
     ...checkpointedWorkerRow(body), credit_cost_charged: 1,
-    planning_state: { ...freshOutlinePlanningState(body), phase: "holistic_response_received", nextAction: "outline-suggestions",
+    planning_state: { version: 2, generationMode: HOLISTIC_OUTLINE_MODE, phase: "holistic_response_received", nextAction: "outline-suggestions",
       holisticArtifact: { content: raw, hash, attemptKey: "settled-attempt", finishReason: "stop" } },
   });
   assertEquals(await holisticCheckpointSettled(db, "user-worker", "run-worker-fixture", "settled-attempt"), true);
@@ -9704,4 +9713,75 @@ Deno.test("holistic replay is bound to the paid run and owner, and never redispa
   assertEquals(db.row.status, "completed", db.row.error ?? "no error");
   assertEquals(db.row.diagnostics.holisticArtifactReused, true);
   assertEquals(db.row.suggestions.length, 2);
+});
+
+Deno.test("delegated development preserves every original creative sentence and metadata cannot overwrite narrative or ordering", () => {
+  const req = { ...sparseRequest, requestedFormat: "shortStory", existingSections: [] } as any;
+  const original = packageHolisticOutline([holisticFixtureRecord(0, "Opening"), holisticFixtureRecord(1, "Ending")].map((r) => JSON.stringify(r)).join("\n"), req).suggestions;
+  const development = [
+    { sectionID: original[0].sectionID, supportingDetail: "A new complication occurs before the original ending.", dramaticEvent: "replace it" },
+    { sectionID: "unknown", supportingDetail: "invented section" },
+  ].map((r) => JSON.stringify(r)).join("\n");
+  const expanded = applyDelegatedDevelopment(original, development);
+  assertEquals(expanded.length, original.length);
+  assertEquals(expanded[0].expandedSummary, original[0].summary + "\n\nA new complication occurs before the original ending.");
+  assertEquals(expanded[0].coreSummary, original[0].coreSummary);
+  assertEquals(expanded[0].dramaticEvent, original[0].dramaticEvent);
+  assertEquals(expanded[1], original[1]);
+  const metadata = applyDelegatedMetadata(req, expanded, JSON.stringify({
+    sectionID: expanded[0].sectionID, function: "climax", requirements: ["invented-id"], summary: "replace the novel", position: 99,
+  }));
+  assertEquals(metadata[0].summary, expanded[0].summary);
+  assertEquals(metadata[0].dramaticEvent, expanded[0].dramaticEvent);
+  assertEquals(metadata[0].position, expanded[0].position);
+  assertEquals(metadata[0].dramaticFunction, expanded[0].dramaticFunction);
+  assertEquals(metadata[0].recipeRequirementIDs?.includes("invented-id"), false);
+});
+Deno.test("delegated production worker dispatches three checkpointed stage models in order with Grok high reasoning", async () => {
+  const full = await executableWorkerBody();
+  const body = { ...full, planningPath: "legacy_v1", modelID: DELEGATED_CREATIVE_MODEL, reasoningEffort: "high", outline_id: undefined } as any;
+  const row = { ...checkpointedWorkerRow(body), story_material: null, planning_state: freshOutlinePlanningState(body) };
+  const ledger = new Map<string, string>();
+  class DelegatedDb extends ExecutableRunDb {
+    override from(table: string): any {
+      if (table !== "generation_provider_attempts") return super.from(table);
+      const filters: Record<string, unknown> = {};
+      const q = { select() { return q; }, eq(key: string, value: unknown) { filters[key] = value; return q; },
+        async maybeSingle() { return { error: null, data: ledger.get(String(filters.attempt_key)) === filters.action &&
+          filters.user_id === "user-worker" && filters.feature_run_id === "run-worker-fixture"
+          ? { status: "settled", usage_event_id: "usage", settled_charge_credits: 1 } : null }; } };
+      return q;
+    }
+  }
+  const db = new DelegatedDb(row);
+  const model = (id: string, provider: string) => ({ id, provider, provider_model: id, billing_multiplier: 1, cacheMode: "none" });
+  const models = { creative: model(DELEGATED_CREATIVE_MODEL, "xai"), development: model(DELEGATED_DEVELOPMENT_MODEL, "openai"), metadata: model(DELEGATED_METADATA_MODEL, "openai") } as any;
+  const actions: string[] = [];
+  const creative = [holisticFixtureRecord(0, "Opening"), holisticFixtureRecord(1, "Ending")].map((r) => JSON.stringify(r)).join("\n");
+  const billable = async (req: any) => {
+    actions.push(req.action);
+    const stage = req.action.split("-").at(-1);
+    assertEquals(req.model.id, models[stage].id);
+    assertEquals(req.providerOptions.reasoningEffort, stage === "creative" ? "high" : stage === "development" ? "medium" : "low");
+    const raw = stage === "creative" ? creative : stage === "development"
+      ? JSON.stringify({ sectionID: allocationSectionID(0), supportingDetail: "A new material event complicates the opening." })
+      : JSON.stringify({ sectionID: allocationSectionID(0), function: "setup", requirements: [] });
+    const provider = { content: raw, finishReason: "stop" };
+    const result = await req.onProviderSuccess(provider);
+    await req.beforeSettlement(result, provider, { attemptKey: req.action, attemptID: req.action });
+    assertEquals(db.row.planning_state["delegatedArtifact_" + stage].content, raw);
+    ledger.set(req.action, req.action);
+    db.row.credit_cost_charged++;
+    return { featureResult: result, providerResult: provider, charged: true, actualCharge: 1, remainingCredits: 99 };
+  };
+  for (let i = 0; i < 4 && db.row.status === "pending"; i++) {
+    await runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", {
+      db, model: models.creative, delegatedModels: models, provider: {}, creditStore: {}, billableLLM: billable as any, scheduleContinuation: async () => {},
+    });
+  }
+  assertEquals(db.row.status, "completed", db.row.error ?? "no error");
+  assertEquals(actions, ["outline-suggestions-delegated-creative", "outline-suggestions-delegated-development", "outline-suggestions-delegated-metadata"]);
+  assertEquals(db.row.suggestions.length, 2);
+  assertStringIncludes(db.row.suggestions[0].summary, "A new material event");
+  assertStringIncludes(db.row.suggestions[0].summary, holisticFixtureRecord(0, "Opening").summary);
 });
