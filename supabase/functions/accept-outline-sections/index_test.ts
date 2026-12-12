@@ -4,7 +4,9 @@ import {
   acceptedSectionContentReceipt,
   acceptedSectionReceipt,
   buildLengthContract,
+  bindUnlinkedReviewedArc,
   hydrateReviewedSections,
+  singleArcForReviewedBeats,
   canonicalUUID,
   computeRequestFingerprint,
   fetchLeafSectionTotals,
@@ -850,8 +852,9 @@ Deno.test("a committed snapshot repair replaces same-ID stale bodies and order",
   const row = { id, position: 0, status: "accepted", title: "Committed title",
     summary: "Current deliberate edit", core_summary: "Original locked core",
     expanded_summary: "Current deliberate edit" };
+  const storyArcID = "00000000-0000-4000-8000-000000009184";
   let snapshot: any = { outlines: [{
-    id: outlineID, acceptanceRevision: runID,
+    id: outlineID, acceptanceRevision: runID, storyArcID: null,
     sections: [{ id, position: 7, summary: "Stale", expandedSummary: "Stale", coreSummary: "Wrong",
       status: "accepted", snapshotOnly: "keep" }],
   }] };
@@ -864,6 +867,7 @@ Deno.test("a committed snapshot repair replaces same-ID stale bodies and order",
       neq() { return { data: [row] }; },
       maybeSingle() {
         if (table === "outline_accept_runs") return { data: { id: runID } };
+        if (table === "outlines") return { data: { id: outlineID, story_arc_id: storyArcID } };
         if (next) { snapshot = next.snapshot_json; return { data: { id } }; }
         return { data: { id, snapshot_json: snapshot, updated_at: "2026-12-11T22:40:00Z" } };
       },
@@ -875,7 +879,74 @@ Deno.test("a committed snapshot repair replaces same-ID stale bodies and order",
   await mergeSectionsIntoSnapshot(db as any, { outline_id: outlineID, project_id: "fixture",
     sections: [{ id }] } as any, "owner", runID);
   assertEquals(await snapshotIncludesReceipt(snapshot, outlineID, receipt), true);
+  assertEquals(snapshot.outlines[0].storyArcID, storyArcID);
   const corrected = snapshot.outlines[0].sections[0];
   assertEquals(corrected.summary, row.summary);
   assertEquals(corrected.snapshotOnly, "keep");
+});
+
+Deno.test("a saved plan can recover exactly one arc from all its referenced beats", () => {
+  const beats = [{ id: "BEAT1", story_arc_id: "ARC1" }, { id: "beat2", story_arc_id: "arc1" }];
+  assertEquals(singleArcForReviewedBeats(["beat1", "BEAT2", "BEAT1"], beats), "arc1");
+  assertEquals(singleArcForReviewedBeats(["beat1", "missing"], beats), null);
+  assertEquals(singleArcForReviewedBeats(["beat1", "beat2"], [
+    beats[0], { ...beats[1], story_arc_id: "arc2" },
+  ]), null);
+  assertEquals(singleArcForReviewedBeats([], beats), null);
+});
+
+function makeUnlinkedArcDB(options: {
+  arcProject?: string; arcUser?: string; arcLineage?: string; existingArc?: string;
+} = {}) {
+  let arc = options.existingArc ?? null;
+  let writes = 0;
+  const filters: Array<[string, unknown]> = [];
+  return {
+    get writes() { return writes; },
+    get arc() { return arc; },
+    filters,
+    from(table: string) {
+      let patch: { story_arc_id: string } | undefined;
+      const query = {
+        select() { return query; },
+        eq(key: string, value: unknown) { filters.push([key, value]); return query; },
+        is(key: string, value: unknown) { filters.push([key, value]); return query; },
+        update(value: { story_arc_id: string }) { patch = value; return query; },
+        maybeSingle() {
+          if (table === "story_arcs") {
+            return { data: { id: "arc", user_id: options.arcUser ?? "owner",
+              local_project_id: options.arcProject ?? "project", lineage_id: options.arcLineage ?? "lineage" } };
+          }
+          if (patch) {
+            if (arc !== null) return { data: null };
+            arc = patch.story_arc_id;
+            writes++;
+          }
+          return { data: { story_arc_id: arc } };
+        },
+      };
+      return query;
+    },
+  };
+}
+const arcFixture = { outlineID: "outline", userID: "owner", localProjectID: "project", lineageID: "lineage", arcID: "arc" };
+
+Deno.test("acceptance repairs a missing owned Story Shape link exactly once", async () => {
+  const db = makeUnlinkedArcDB();
+  assertEquals(await bindUnlinkedReviewedArc(db as any, arcFixture), { linked: true });
+  assertEquals(db.arc, "arc");
+  assertEquals(db.filters.some(([key, value]) => key === "story_arc_id" && value === null), true);
+  assertEquals(await bindUnlinkedReviewedArc(db as any, arcFixture), { linked: true });
+  assertEquals(db.writes, 1);
+});
+
+Deno.test("acceptance cannot rebind a foreign arc, a different project or lineage, or a concurrent winner", async () => {
+  for (const options of [
+    { arcProject: "another-project" }, { arcUser: "another-owner" },
+    { arcLineage: "another-lineage" }, { existingArc: "another-arc" },
+  ]) {
+    const db = makeUnlinkedArcDB(options);
+    assertEquals(await bindUnlinkedReviewedArc(db as any, arcFixture), { linked: false });
+    assertEquals(db.writes, 0);
+  }
 });
