@@ -425,6 +425,11 @@ struct OutlineSuggestionService {
             return true
         case .serverError(let statusCode, _):
             return statusCode == 408 || statusCode == 425 || statusCode == 429 || (500...599).contains(statusCode)
+        // Both Story Shape preflight responses arrive before the server has
+        // created a paid job. Surface the safe retry instead of looking for
+        // a job that cannot exist.
+        case .storyShapeNotSynced, .storyShapeLookupUnavailable:
+            return false
         // PR 9: recipe_provenance_conflict is not auto-retryable — the
         // outline has persisted sections from a previous recipe hash, so the
         // user must edit the recipe or start a fresh outline.
