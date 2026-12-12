@@ -120,6 +120,11 @@ import {
   buildSuggestionResponseSchema,
   assembleExpandedSections,
   buildSectionExpansionPrompt,
+  HOLISTIC_OUTLINE_MODE,
+  freshOutlinePlanningState,
+  buildHolisticOutlinePrompt,
+  packageHolisticOutline,
+  holisticCheckpointSettled,
   allocationSectionID,
   normalizeAllocationSectionIdentity,
   plannedNovelContainerSlots,
@@ -9542,4 +9547,161 @@ Deno.test("37-section allocation retains every event when ten labels do not fit 
     reloaded, template, [],
   ), null);
   assertEquals(calls, 1);
+});
+
+
+// The new normal app path uses the same durable suggestion and acceptance
+// shape, not an isolated experiment or technical extraction model.
+const holisticFixtureRecord = (beat: number, title: string, container = "scene") => ({
+  beat, title, container, pov: "thirdPersonLimited",
+  summary: `${title}: Mara makes a consequential decision. Her brother acts on it, and their escape changes direction.`,
+  event: `${title}: Mara changes the route.`,
+  change: `${title}: The old option is lost.`,
+  function: beat === 0 ? "setup" : "resolution",
+});
+
+Deno.test("new normal app requests select holistic mode; old checkpoints keep their execution identity", () => {
+  assertEquals(freshOutlinePlanningState({ planningPath: "legacy_v1" }), {
+    version: 2, phase: "start", generationMode: HOLISTIC_OUTLINE_MODE,
+  });
+  assertEquals(freshOutlinePlanningState({}), { version: 2, phase: "start", generationMode: HOLISTIC_OUTLINE_MODE });
+  assertEquals(freshOutlinePlanningState({ planningPath: "integrated_blueprint_v1" }), { version: 2, phase: "start" });
+});
+
+Deno.test("holistic prompt contains the actual authored package and the app length/shape contract", () => {
+  const req = { ...sparseRequest, requestedFormat: "novel", hint: "Prefer irreversible absurd consequences.", existingSections: [] } as any;
+  const prompt = buildHolisticOutlinePrompt(req, { provider: "xai", max_output_tokens: 32000 } as any);
+  const payload = JSON.parse(prompt.user);
+  assertEquals(payload.recipe, req.recipe);
+  assertEquals(payload.storyShape.beats.map((b: any) => b.beat), [0, 1]);
+  assertEquals(payload.minimumNewWords, 115000);
+  assertEquals(payload.maximumNewWords, 125000);
+  assertEquals(payload.availableOutputTokens, 32000);
+  assertEquals(payload.authorInstructions, req.hint);
+  assertStringIncludes(prompt.system, "newline-delimited JSON");
+  assertStringIncludes(prompt.system, "complete prose-writing brief");
+  assertStringIncludes(prompt.system, "Never return database identifiers");
+});
+
+Deno.test("holistic packaging preserves complete narrative, canonical IDs, unique titles and exact word contracts", () => {
+  const req = { ...sparseRequest, requestedFormat: "novel", existingSections: [] } as any;
+  const records = Array.from({ length: 30 }, (_, i) => holisticFixtureRecord(i < 15 ? 0 : 1, "Event " + i, "chapter"));
+  records[1].title = records[0].title;
+  records[1].summary = "A different full narrative. " + "New consequence. ".repeat(260);
+  records[2].function = "climax"; // invalid for an opening; do not relabel the story
+  const raw = [...records, records[0]].reverse().map((row) => JSON.stringify(row)).join("\n");
+  const result = packageHolisticOutline(raw, req, "stop");
+  assertEquals(result.suggestions.length, 30);
+  assertEquals(result.diagnostics.duplicateRecords, 1);
+  assertEquals(result.diagnostics.renamedTitles, 1);
+  assertEquals(result.diagnostics.missingBeatIndexes, []);
+  assertEquals(result.diagnostics.projectedWords <= 125000 && result.diagnostics.projectedWords >= 115000, true);
+  assertEquals(result.suggestions.map((s) => s.sectionID), Array.from({ length: 30 }, (_, i) => allocationSectionID(i)));
+  assertEquals(result.suggestions.map((s) => s.position), Array.from({ length: 30 }, (_, i) => i));
+  const editedTitle = result.suggestions.find((s) => s.dramaticEvent === records[1].event)!;
+  assertEquals(editedTitle.expandedSummary, records[1].summary);
+  assertEquals(editedTitle.summary, records[1].summary);
+  assertEquals(editedTitle.coreSummary, records[1].event + " " + records[1].change);
+  assertEquals(result.suggestions.find((s) => s.dramaticEvent === records[2].event)?.dramaticFunction, undefined);
+  assertEquals(result.suggestions.every((s) => s.plannedWordRange?.targetWords === s.allocatedWordBudget), true);
+});
+
+Deno.test("holistic partial output preserves closed records without guessing beat identity or inventing missing story", () => {
+  const req = { ...sparseRequest, requestedFormat: "novel", existingSections: [] } as any;
+  const first = holisticFixtureRecord(0, "Opening");
+  const bad = holisticFixtureRecord(99, "Unknown beat");
+  const result = packageHolisticOutline([JSON.stringify(first), JSON.stringify(bad), '{"beat":1,"title":"Unfinished'].join("\n"), req, "length");
+  assertEquals(result.suggestions.length, 1);
+  assertEquals(result.suggestions[0].expandedSummary, first.summary);
+  assertEquals(result.diagnostics.invalidRecords, 2);
+  assertEquals(result.diagnostics.outputExhausted, true);
+  assertEquals(result.diagnostics.missingBeatIndexes, [1]);
+  assertEquals(result.diagnostics.projectedWords, 1000);
+});
+
+Deno.test("holistic estimate prices one actual selected-model dispatch using the production budget", () => {
+  const req = { ...sparseRequest, planningPath: "legacy_v1", requestedFormat: "novel" } as any;
+  const entitlement = { user_id: "u", plan_name: "pro", is_pro: true, monthly_credit_allowance: 100, purchased_credit_balance: 0, current_period_start: null, current_period_end: null, entitlement_source: "test", updated_at: new Date().toISOString() } as any;
+  const model = { id: "grok", provider_model: "grok-4.3", provider: "xai", billing_multiplier: 1, max_output_tokens: 32000,
+    provider_input_usd_per_1m: 1, provider_cached_input_usd_per_1m: 0.5, provider_cache_write_input_usd_per_1m: 1, provider_output_usd_per_1m: 2,
+    pricing_state: "verified", pricing_verified_at: new Date().toISOString(), cache_write_pricing_required: false, minimum_charge_credits: 0 };
+  const estimate = estimateOutlinePlanningCost(req, model as any, entitlement, undefined, true);
+  assertEquals(estimate.expectedStages, 1);
+  assertEquals(estimate.model, model.id);
+  assertEquals(estimate.upperBoundCredits >= estimate.lowerBoundCredits, true);
+  assertEquals(estimate.allowed, estimate.availableCredits >= estimate.upperBoundCredits);
+});
+
+Deno.test("normal holistic worker executes exactly one paid call, checkpoints before settlement and publishes app suggestions", async () => {
+  const full = await executableWorkerBody();
+  const body = { ...full, planningPath: "legacy_v1", storyMaterialEnrichment: undefined, outline_id: undefined, modelID: "gpt-6-luna" } as any;
+  const db = new ExecutableRunDb({
+    ...checkpointedWorkerRow(body), story_material: null, planning_state: freshOutlinePlanningState(body),
+  });
+  const records = [holisticFixtureRecord(0, "Opening route"), holisticFixtureRecord(1, "Cost of the route")];
+  const raw = records.map((r) => JSON.stringify(r)).join("\n");
+  const actions: string[] = [];
+  const billable = async (request: any) => {
+    actions.push(request.action);
+    assertEquals(request.action, "outline-suggestions-holistic");
+    assertEquals(request.providerOptions.responseFormat, undefined);
+    assertEquals(request.maxOutputTokens, 16000);
+    const provider = { content: raw, finishReason: "stop" };
+    const feature = await request.onProviderSuccess(provider);
+    await request.beforeSettlement(feature, provider, { attemptKey: "holistic-paid", attemptID: "attempt-1" });
+    assertEquals(db.row.planning_state.holisticArtifact.content, raw);
+    assertEquals(db.row.planning_state.phase, "holistic_response_received");
+    db.row.credit_cost_charged = 1;
+    return { featureResult: feature, providerResult: provider, charged: true, actualCharge: 1, remainingCredits: 99 };
+  };
+  await runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", {
+    db, model: { provider_model: "gpt-6-luna", provider: "openai", billing_multiplier: 1 }, provider: {}, creditStore: {},
+    billableLLM: billable as any, scheduleContinuation: async () => {},
+  });
+  assertEquals(db.row.status, "completed", db.row.error ?? "no error");
+  assertEquals(actions, ["outline-suggestions-holistic"]);
+  assertEquals(db.row.planning_path, "legacy_v1");
+  assertEquals(db.row.suggestions.map((s: any) => s.expandedSummary), records.map((r) => r.summary));
+  assertEquals(db.row.suggestions.map((s: any) => s.storyArcBeatID), ["beat-1", "beat-2"]);
+  assertEquals(db.row.planning_state.phase, "completed");
+  assertEquals(db.row.story_material.sourceRecipeHash, (await recipeProvenance(body.recipe)).sourceRecipeHash);
+});
+
+Deno.test("holistic replay is bound to the paid run and owner, and never redispatches a settled artifact", async () => {
+  const full = await executableWorkerBody();
+  const body = { ...full, planningPath: "legacy_v1", storyMaterialEnrichment: undefined, outline_id: undefined } as any;
+  const raw = [holisticFixtureRecord(0, "Opening"), holisticFixtureRecord(1, "Ending")].map((r) => JSON.stringify(r)).join("\n");
+  const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw)))).map((n) => n.toString(16).padStart(2, "0")).join("");
+  const filters: Record<string, unknown> = {};
+  class ReplayDb extends ExecutableRunDb {
+    override from(table: string): any {
+      if (table !== "generation_provider_attempts") return super.from(table);
+      const q = {
+        select() { return q; },
+        eq(k: string, v: unknown) { filters[k] = v; return q; },
+        async maybeSingle() {
+          return { error: null, data: { status: "settled", usage_event_id: "usage", settled_charge_credits: 1 } };
+        },
+      };
+      return q;
+    }
+  }
+  const db = new ReplayDb({
+    ...checkpointedWorkerRow(body), credit_cost_charged: 1,
+    planning_state: { ...freshOutlinePlanningState(body), phase: "holistic_response_received", nextAction: "outline-suggestions",
+      holisticArtifact: { content: raw, hash, attemptKey: "settled-attempt", finishReason: "stop" } },
+  });
+  assertEquals(await holisticCheckpointSettled(db, "user-worker", "run-worker-fixture", "settled-attempt"), true);
+  assertEquals(filters.user_id, "user-worker");
+  assertEquals(filters.feature_run_id, "run-worker-fixture");
+  assertEquals(filters.action, "outline-suggestions-holistic");
+  let calls = 0;
+  await runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", {
+    db, model: { provider_model: "gpt-6-luna" }, provider: {}, creditStore: {},
+    billableLLM: (async () => { calls++; throw new Error("must not redispatch"); }) as any, scheduleContinuation: async () => {},
+  });
+  assertEquals(calls, 0);
+  assertEquals(db.row.status, "completed", db.row.error ?? "no error");
+  assertEquals(db.row.diagnostics.holisticArtifactReused, true);
+  assertEquals(db.row.suggestions.length, 2);
 });
