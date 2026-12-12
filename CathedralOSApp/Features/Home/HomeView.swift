@@ -50,6 +50,13 @@ struct HomeView: View {
                 .padding(.bottom, CathedralTheme.Spacing.xxl)
             }
             .background(CathedralTheme.Colors.background.ignoresSafeArea())
+            // Register value destinations on the NavigationStack itself. The
+            // Return To card is conditional and can disappear while SwiftUI
+            // resolves a saved project after relaunch; registering the
+            // destination there can otherwise push a blank screen.
+            .navigationDestination(for: StoryProject.self) { project in
+                ProjectDetailView(project: project)
+            }
         }
     }
 
@@ -135,9 +142,6 @@ struct HomeView: View {
                 .clipShape(RoundedRectangle(cornerRadius: CathedralTheme.Radius.md))
             }
             .buttonStyle(.plain)
-        }
-        .navigationDestination(for: StoryProject.self) { project in
-            ProjectDetailView(project: project)
         }
     }
 
