@@ -114,6 +114,44 @@ enum DiagnosticLog {
     }
 }
 
+/// The outline screen reads only the current outline and its visible chapters.
+@MainActor
+enum OutlineScreenLocalRecords {
+    static func sections(in context: ModelContext, outlineID: UUID) throws -> [OutlineSection] {
+        let descriptor = FetchDescriptor<OutlineSection>(
+            predicate: #Predicate<OutlineSection> { $0.outline?.id == outlineID },
+            sortBy: [SortDescriptor(\.position)]
+        )
+        return try context.fetch(descriptor).filter { $0.parent == nil && $0.status != "deleted" }
+    }
+
+    static func outputs(
+        in context: ModelContext,
+        visibleSectionIDs: [UUID]
+    ) throws -> [UUID: [GenerationOutput]] {
+        try groupOutputs(visibleSectionIDs: visibleSectionIDs) { sectionID in
+            // Same scoped predicate used by ChapterReaderView. A matching
+            // section ID also keeps old results with no project relationship.
+            try context.fetch(FetchDescriptor<GenerationOutput>(
+                predicate: #Predicate<GenerationOutput> { $0.outlineSectionID == sectionID },
+                sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
+            ))
+        }
+    }
+
+    static func groupOutputs(
+        visibleSectionIDs: [UUID],
+        fetch: (UUID) throws -> [GenerationOutput]
+    ) rethrows -> [UUID: [GenerationOutput]] {
+        var result: [UUID: [GenerationOutput]] = [:]
+        for id in Set(visibleSectionIDs) {
+            let revisions = try fetch(id)
+            if !revisions.isEmpty { result[id] = revisions }
+        }
+        return result
+    }
+}
+
 /// Outline Sections region (bottom of the Outline tab).
 ///
 /// PR #2c: manual CRUD with flat top-level sections (no grouping yet —
@@ -169,20 +207,15 @@ struct OutlineSectionsRegionView: View {
     @State private var generationTarget: OutlineGenerationTarget?
     @State private var isKickingOff = false
     @State private var runOutlineError: String?
-    // PR #341: bypass SwiftData's @Query auto-refresh path. The @Query has been
-    // failing silently to refresh for programmatic inserts (a known SwiftData
-    // issue in iOS 17.x). Replace with @State + manual fetch via
-    // refreshAllOutputs() called after every sync (manual OR polling) and on
-    // view appear. Assigning to @State triggers SwiftUI view body re-evaluation,
-    // so outputsBySection recomputes and the eye button appears. This addresses
-    // H1 (stale @Query) from the Codex investigation directly.
-    @State private var allOutputs: [GenerationOutput] = []
+    // Keep the manual sync-driven refresh used by the reader eye buttons,
+    // without querying unrelated rows or regrouping all outputs for every row.
+    @State private var outputsBySection: [UUID: [GenerationOutput]] = [:]
 
-    private func refreshAllOutputs() {
-        let descriptor = FetchDescriptor<GenerationOutput>(
-            sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
-        )
-        allOutputs = (try? modelContext.fetch(descriptor)) ?? []
+    private func refreshVisibleOutputs() {
+        outputsBySection = (try? OutlineScreenLocalRecords.outputs(
+            in: modelContext,
+            visibleSectionIDs: sectionsOrder.map(\.id)
+        )) ?? [:]
     }
 
     @MainActor
@@ -191,6 +224,7 @@ struct OutlineSectionsRegionView: View {
         guard !ids.isEmpty else { return }
         do {
             let statuses = try await BackendPublicSharingService().fetchSectionEligibility(sectionIDs: ids)
+            guard !Task.isCancelled else { return }
             for section in sectionsOrder {
                 guard let status = restoredPublicSharingEligibilityStatus(
                     for: section.id,
@@ -200,6 +234,7 @@ struct OutlineSectionsRegionView: View {
             }
         } catch {
             // A missing persisted check is a visible, non-blocking state.
+            guard !Task.isCancelled else { return }
             for section in sectionsOrder where publicSharingStatuses[section.id] == nil {
                 publicSharingStatuses[section.id] = .notYetChecked
             }
@@ -218,11 +253,11 @@ struct OutlineSectionsRegionView: View {
     /// can blow the budget).
     private func recordEyeDebug(context: ModelContext) {
         do {
-            let fetchedOutputs = try context.fetch(
-                FetchDescriptor<GenerationOutput>(
-                    sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
-                )
-            )
+            let visibleIDs = sectionsOrder.map(\.id)
+            let fetchedOutputs = try OutlineScreenLocalRecords.outputs(
+                in: context, visibleSectionIDs: visibleIDs
+            ).values.flatMap { $0 }
+            let allOutputs = outputsBySection.values.flatMap { $0 }
             DiagnosticLog.write("""
 eye-debug:
 queryCount=\(allOutputs.count)
@@ -247,18 +282,6 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
     }
     @State private var generationToView: GenerationOutput?
 
-    private var outputsBySection: [UUID: [GenerationOutput]] {
-        var dict: [UUID: [GenerationOutput]] = [:]
-        for output in allOutputs {
-            if let sectionID = output.outlineSectionID {
-                Self.logger.debug(
-                    "Output \(output.id, privacy: .public) decoded outlineSectionID=\(sectionID, privacy: .public); local section match=\(sectionsOrder.contains { $0.id == sectionID }, privacy: .public)"
-                )
-                dict[sectionID, default: []].append(output)
-            }
-        }
-        return dict
-    }
     private let runOutlineService = RunOutlineService()
     @State private var outlineSheet: OutlineSheet?
     @State private var suggestions: [OutlineSuggestion] = []
@@ -274,6 +297,8 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
     @State private var recoverableSuggestionIdempotencyKey: String?
     @State private var recipeSelectionService = RecipeSelectionService()
     @State private var recipeSelection: RecipeSelectionResult?
+    @State private var localOutlineReady = false
+    @State private var chapterRunStatusReady = false
     @State private var suggestionsError: String?
     @State private var suggestionsNotice: String?
     @State private var suggestionsFeedback: String?
@@ -384,35 +409,24 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             ChapterReaderView(chapter: section, project: project)
         }
         .task {
-            await durabilityCoordinator.reconcilePersistedRunStatusIfNeeded(
-                for: project.stableLineageID,
-                outlineID: currentOutline?.id,
-                currentSectionCount: currentOutline?.sections.count ?? 0,
-                runOutlineService: RunOutlineService()
-            )
-            // PR 1: resolve the explicit recipe selection before any other
-            // path that needs it (suggestionsReady, loadSuggestions,
-            // loadRecoverableSuggestions, the review-sheet source).
+            localOutlineReady = false
+            chapterRunStatusReady = false
+            // Render local content first. Recovering old chapter runs or
+            // looking up sharing status should not block the outline planner.
             recipeSelection = recipeSelectionService.resolve(for: project)
             ensureOutline()
             syncSectionsOrder()
-            refreshAllOutputs()
-            await restorePersistedPublicSharingEligibility()
-            consumeGenerationLaunch()
-            // PR 6 refactor: build the current request identity BEFORE
-            // resuming any persisted/active run. Stale runs (recipe/arc/
-            // section edits under the same project UUID) must not be
-            // reattached or surfaced. The coordinator's exact-match guard
-            // will discard any persisted/active entry whose idempotency key
-            // differs from the freshly built current key.
+
             let recoveryMetadata = suggestionRunMetadataForRecovery()
-            let currentKey = currentSuggestionIdempotencyKey(
-                modelID: recoveryMetadata?.request.modelID,
-                reasoningEffort: recoveryMetadata?.request.reasoningEffort,
-                usePreferredModel: recoveryMetadata == nil
-            )
-            // PR 6: pass canonical stableLineageID so resume-state survives
-            // local project UUID drift (delete + recreate, restore from backup).
+            // Avoid scanning the story material to reconstruct a request
+            // when there is no locally tracked run to compare with.
+            let currentKey = recoveryMetadata.flatMap { metadata in
+                currentSuggestionIdempotencyKey(
+                    modelID: metadata.request.modelID,
+                    reasoningEffort: metadata.request.reasoningEffort,
+                    usePreferredModel: false
+                )
+            }
             durabilityCoordinator.resumeSuggestionRunIfNeeded(
                 projectID: project.id,
                 lineageID: project.stableLineageID,
@@ -420,13 +434,26 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             )
             suggestionsLoading = durabilityCoordinator.activeSuggestionRun(for: project.id)?.isActive == true
             consumeSuggestionCoordinatorEvent()
+            localOutlineReady = true
+
+            await durabilityCoordinator.reconcilePersistedRunStatusIfNeeded(
+                for: project.stableLineageID,
+                outlineID: currentOutline?.id,
+                currentSectionCount: currentOutline?.sections.count ?? 0,
+                runOutlineService: runOutlineService
+            )
+            guard !Task.isCancelled else { return }
+            chapterRunStatusReady = true
+            consumeGenerationLaunch()
+            await restorePersistedPublicSharingEligibility()
+            guard !Task.isCancelled else { return }
             await loadRecoverableSuggestions()
         }
         .onChange(of: durabilityCoordinator.suggestionRunRevision) { _, _ in
             consumeSuggestionCoordinatorEvent()
         }
         .onChange(of: generationLaunch?.id) { _, _ in
-            consumeGenerationLaunch()
+            if chapterRunStatusReady { consumeGenerationLaunch() }
         }
         // PR 1: re-resolve recipe selection whenever the project's promptPacks
         // set changes (edit, import, sync, restore), or whenever the
@@ -456,13 +483,12 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         .onReceive(NotificationCenter.default.publisher(
             for: .cathedralOSGenerationOutputsChanged
         )) { _ in
-            refreshAllOutputs()
+            refreshVisibleOutputs()
         }
         // Notifications are transient. Keep a durable coordinator revision as
         // the authoritative refresh signal so a view that briefly loses its
         // subscription still observes the latest completed sync.
         .onChange(of: durabilityCoordinator.outputRefreshRevision) { _, _ in
-            refreshAllOutputs()
             syncSectionsOrder()
         }
         .onChange(of: sectionsKey) { _, _ in
@@ -705,6 +731,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         (currentOutline?.sections ?? [])
             .filter { $0.parent == nil }
             .map { $0.id }
+            .sorted { $0.uuidString < $1.uuidString }
     }
 
     /// Stable key covering both the project's prompt-pack IDs AND the current
@@ -762,19 +789,15 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
     /// restore updates child rows in-place. Fetch the section entities directly
     /// so Accept All completion cannot leave the UI showing the pre-acceptance
     /// section count until navigation or relaunch.
-    private func fetchTopLevelSections(for outlineID: UUID) -> [OutlineSection] {
-        let sections = (try? modelContext.fetch(FetchDescriptor<OutlineSection>())) ?? []
-        return sections
-            .filter { $0.outline?.id == outlineID && $0.parent == nil }
-            .sorted(by: { $0.position < $1.position })
-    }
-
     private func syncSectionsOrder() {
-        guard let outline = currentOutline else {
+        if let outlineID = currentOutline?.id {
+            sectionsOrder = (try? OutlineScreenLocalRecords.sections(
+                in: modelContext, outlineID: outlineID
+            )) ?? []
+        } else {
             sectionsOrder = []
-            return
         }
-        sectionsOrder = fetchTopLevelSections(for: outline.id)
+        refreshVisibleOutputs()
     }
 
     private func consumeGenerationLaunch() {
@@ -835,7 +858,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
 
     private var suggestionsReady: Bool {
         // PR 1: explicit recipe selection. Never fall back to promptPacks.first.
-        guard recipeSelection?.isReadyForSuggestSections == true else { return false }
+        guard localOutlineReady, recipeSelection?.isReadyForSuggestSections == true else { return false }
         guard recipeSelection?.selectedRecipe != nil else { return false }
         guard let arc = project.storyArcs.first else { return false }
         guard arc.templateID != nil else { return false }
@@ -964,6 +987,9 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
     }
 
     private func loadRecoverableSuggestions() async {
+        guard !Task.isCancelled, !suggestionRunActive else { return }
+        let startingGenerationID = currentSuggestionGenerationID()
+        let startingSelectionKey = recipeSelectionKey
         // PR 6: recover by exact planning identity, NOT by latest completed
         // project run. The previous implementation surfaced stale suggestions
         // whenever the recipe content, arc beats, or existing section
@@ -1028,6 +1054,9 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                     projectLineageID: project.stableLineageID
                 )
             }
+            guard !Task.isCancelled, !suggestionRunActive,
+                  currentSuggestionGenerationID() == startingGenerationID,
+                  recipeSelectionKey == startingSelectionKey else { return }
             guard let job,
             !durabilityCoordinator.wasAcceptedSuggestionRun(job.runID),
             (job.status == "completed" ||
@@ -1037,7 +1066,11 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 recoverableSuggestions = nil
                 return
             }
-            if (try? await SectionEmbedService().hasAcceptedSuggestionRun(job.runID)) == true {
+            let alreadyAccepted = (try? await SectionEmbedService().hasAcceptedSuggestionRun(job.runID)) == true
+            guard !Task.isCancelled, !suggestionRunActive,
+                  currentSuggestionGenerationID() == startingGenerationID,
+                  recipeSelectionKey == startingSelectionKey else { return }
+            if alreadyAccepted {
                 recoverableSuggestions = nil
                 return
             }
@@ -1078,6 +1111,9 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             recoverableSuggestionFailureCode = job.errorCode
         } catch {
             // Recovery is best-effort and must not block the normal Suggest flow.
+            guard !Task.isCancelled, !suggestionRunActive,
+                  currentSuggestionGenerationID() == startingGenerationID,
+                  recipeSelectionKey == startingSelectionKey else { return }
             recoverableSuggestions = nil
         }
     }
@@ -1227,7 +1263,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(CathedralTheme.Colors.accent)
-                .disabled((projectRunStatus?.blocksNewGeneration ?? false) || isGenerationStarting)
+                .disabled(!chapterRunStatusReady || (projectRunStatus?.blocksNewGeneration ?? false) || isGenerationStarting)
             }
             if let run = durabilityCoordinator.activeSuggestionRun(for: project.id) {
                 switch run.status {
@@ -1622,7 +1658,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 onSyncCompleted: { [self] context in
                     // Cloud restore may rebind the canonical project object.
                     self.onProjectRefreshed?(self.project.id, self.project.stableLineageID)
-                    self.refreshAllOutputs()
+                    self.refreshVisibleOutputs()
                     self.recordEyeDebug(context: context)
                 }
             )
@@ -1686,7 +1722,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 DiagnosticLog.write("kickoff: run finished during kickoff (\(response.status)); triggering syncAll")
                 _ = await DataDurabilityCoordinator.shared.performManualSyncAll(context: modelContext)
                 DiagnosticLog.write("kickoff: syncAll complete")
-                refreshAllOutputs()
+                refreshVisibleOutputs()
                 recordEyeDebug(context: modelContext)
                 isGenerationStarting = false
                 if scope == "from_here" && response.status == "completed" {
@@ -1704,7 +1740,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                     context: modelContext,
                     onSyncCompleted: { [self] context in
                         self.onProjectRefreshed?(self.project.id, self.project.stableLineageID)
-                        self.refreshAllOutputs()
+                        self.refreshVisibleOutputs()
                         self.recordEyeDebug(context: context)
                         self.isGenerationStarting = false
                         if scope == "from_here",
@@ -1749,7 +1785,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                         context: modelContext,
                         onSyncCompleted: { [self] context in
                             self.onProjectRefreshed?(self.project.id, self.project.stableLineageID)
-                            self.refreshAllOutputs()
+                            self.refreshVisibleOutputs()
                             self.recordEyeDebug(context: context)
                             self.isGenerationStarting = false
                             if scope == "from_here",
