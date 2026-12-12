@@ -150,6 +150,8 @@ import {
   projectedTokenRange,
   parseAndValidateAllocation,
   allocationSchemaForFormat,
+  replayAllocationLabelCandidate,
+  bindCausalStoryDesignToAllocation,
   parseAndValidateCausalArchitecture,
   causalArchitectureSchemaForBeats,
   completeCausalArchitectureFromAllocation,
@@ -619,6 +621,142 @@ Deno.test("causal architecture provider response is checkpointed before partial 
   );
   assertEquals(checkpoint, true);
   assertEquals(contract.unresolvedBeatIndexes, [1]);
+});
+
+Deno.test("same arc carries different recipes' concrete story designs into allocation before expansion", async () => {
+  const beats = [
+    { id: "b1", role: "opening_image", label: "Opening", description: "Establish the change." },
+    { id: "b2", role: "final_image", label: "Ending", description: "Resolve what the recipe promised." },
+  ];
+  const fixtures = [
+    { tone: "absurd civic farce", premise: "The mayor trades the town bell for an orchard.",
+      opening: "Iris gives the town bell to the orchard keeper.",
+      openingChange: "The market now opens whenever fruit falls.",
+      ending: "Iris crowns a falling pear the mayor and resigns.",
+      endingChange: "Fruit sets the market hours without a ruler.",
+      thin: "A meeting is held to decide the schedule." },
+    { tone: "intimate grief", premise: "A violin maker finds a farewell in her father's instrument.",
+      opening: "Ada opens the violin and reads her father's unsent farewell.",
+      openingChange: "She learns he wanted their duet to remain unfinished.",
+      ending: "Ada leaves the duet unfinished at the memorial.",
+      endingChange: "Her father's final silence joins the family ritual.",
+      thin: "A meeting is held to discuss the concert." },
+  ];
+  for (const fixture of fixtures) {
+    const req = { ...sparseRequest, recipe: { ...sparseRequest.recipe,
+      project: { ...sparseRequest.recipe.project, summary: fixture.premise },
+      promptPack: { ...sparseRequest.recipe.promptPack, notes: fixture.tone },
+    }, arcTemplate: { ...sparseRequest.arcTemplate, beats } } as any;
+    const actions: string[] = [];
+    const buildTurn = (cause: string, event: string, resultingChange: string) => ({
+      cause, actorChoice: event, event, resultingChange, payoff: resultingChange,
+      recipeRequirementIDs: ["R1", "unknown"],
+    });
+    const inputArchitectures = [{
+      beatIndex: 0, development: fixture.premise, storyTurns: [buildTurn(fixture.premise, fixture.opening, fixture.openingChange)],
+    }, {
+      beatIndex: 1, development: fixture.ending, storyTurns: [buildTurn(fixture.openingChange, fixture.ending, fixture.endingChange)],
+    }];
+    const obligations = [{ id: "R1", required: true, classification: "hard", statement: fixture.premise }] as any;
+    const initial = await planCausalArchitecture(req, "not-used", async (system, user, _limit, format: any, action) => {
+      actions.push(action);
+      assertStringIncludes(system, "Design the actual story before sizing it");
+      assertStringIncludes(user, fixture.premise);
+      assertStringIncludes(user, fixture.tone);
+      assertEquals(JSON.parse(user).containerWordTargets, undefined);
+      assertEquals(format.json_schema.schema.properties.beatDevelopments.items.required.includes("storyTurns"), true);
+      return { content: JSON.stringify({
+        architecture: { arcExperience: fixture.tone, centralQuestion: fixture.premise, characterCausality: fixture.opening,
+          decisiveClimax: fixture.ending, endingConsequence: fixture.endingChange, deliberatelyOpenThreads: "None." },
+        beatDevelopments: inputArchitectures,
+      }), creditCostCharged: 0, remainingCredits: 0 };
+    }, obligations);
+    assertEquals(initial.beatDevelopments[1].storyTurns?.[0].recipeRequirementIDs, ["R1"]);
+    const plan = await planSectionAllocation(req, "not-used", async (system, user, _limit, format: any, action) => {
+      actions.push(action);
+      assertStringIncludes(system, "Map the designed turns before selecting containers");
+      const prompt = JSON.parse(user);
+      assertEquals(prompt.causalArchitecture.beatDevelopments[0].storyTurns[0].event, fixture.opening);
+      assertEquals(prompt.causalArchitecture.architecture.endingConsequence, fixture.endingChange);
+      const branch = format.json_schema.schema.properties.allocations.items;
+      const first = branch.anyOf ? branch.anyOf[0] : branch;
+      assertEquals(first.properties.sections.items.required.includes("designTurnIndexes"), true);
+      const allocations = beats.map((_beat, beatIndex) => ({ beatIndex, rationale: "A thin competing plan.",
+        sections: [{ coreSummary: "Keep the preselected choices.", event: fixture.thin, resultingChange: "A date is agreed.",
+          container: "developedScene", dramaticFunction: beatIndex === 0 ? "setup" : "resolution",
+          designTurnIndexes: beatIndex === 0 ? [] : [0] }],
+      }));
+      return { content: JSON.stringify({ allocations }), creditCostCharged: 0, remainingCredits: 0 };
+    }, obligations, { causalContract: initial });
+    const bound = normalizeAllocationSectionIdentity(plan, beats);
+    assertEquals(actions, ["outline-causal-architecture", "outline-plan"]);
+    assertEquals(bound.get("b1")?.plannedSections?.[0].event, fixture.opening);
+    assertEquals(bound.get("b2")?.plannedSections?.[0].resultingChange, fixture.endingChange);
+    const completed = completeCausalArchitectureFromAllocation(initial, beats, bound);
+    assertEquals(completed.beatDevelopments, initial.beatDevelopments);
+    const prompt = JSON.parse(buildSectionExpansionPrompt(req, bound, obligations, undefined, completed.architecture, completed).user);
+    assertEquals(prompt.allocation[1].designTurns[0].event, fixture.ending);
+    const suggestions = assembleExpandedSections({ beats: {} }, beats, bound).suggestions;
+    assertEquals(suggestions.map((section) => section.dramaticEvent), [fixture.opening, fixture.ending]);
+    assertEquals(suggestions.map((section) => section.resultingChange), [fixture.openingChange, fixture.endingChange]);
+  }
+});
+
+Deno.test("designed turns recover bad join ordinals without replaying already accepted beats", () => {
+  const req = { ...sparseRequest, existingSections: [{ storyArcBeatID: "beat-2", title: "Already accepted" }] } as any;
+  const turns = ["Open the box.", "The receipt proves who paid.", "The owner leaves the box behind."].map((event) => ({
+    cause: "A previous event.", actorChoice: "", event, resultingChange: "This happened: " + event, payoff: "", recipeRequirementIDs: [],
+  }));
+  const causalContract = { architecture: {} as any, beatDevelopments: [
+    { beatIndex: 0, development: "Fresh events.", storyTurns: turns },
+    { beatIndex: 1, development: "Do not repeat.", storyTurns: turns },
+  ] };
+  const plan = parseAndValidateAllocation(JSON.stringify({ allocations: [
+    { beatIndex: 0, rationale: "Earlier story.", sections: [2, 0, 2].map((index) => ({
+      event: "Draft event.", resultingChange: "Draft change.", dramaticFunction: "setup",
+      container: "scene", designTurnIndexes: [index, 99],
+    })) },
+    { beatIndex: 1, rationale: "Existing story.", sections: [] },
+  ] }), req.arcTemplate.beats);
+  const bound = bindCausalStoryDesignToAllocation(plan, req, causalContract);
+  const planned = bound.get("beat-1")?.plannedSections ?? [];
+  assertEquals(planned.flatMap((section) => section.designTurns?.map((turn) => turn.event) ?? []), turns.map((turn) => turn.event));
+  for (const section of planned.filter((slot) => slot.designTurns?.length)) {
+    assertEquals(section.coreSummary.includes("Draft event."), false);
+    assertEquals(section.coreSummary.includes(section.event), true);
+  }
+  assertEquals(bound.get("beat-2")?.plannedSections, []);
+  assertEquals(bindCausalStoryDesignToAllocation(bound, req, causalContract), bound);
+});
+
+Deno.test("a designed ending survives a full novel budget and a missing allocator slot", () => {
+  const req = { ...sparseRequest, requestedFormat: "novel",
+    existingSections: [{ storyArcBeatID: "beat-1", title: "Previously accepted", targetWords: 120_700 }],
+  } as any;
+  const turn = { cause: "The gate is held from inside.", actorChoice: "Ari throws away the key.",
+    event: "Ari seals the city gate.", resultingChange: "Nobody can return.", payoff: "Ari stays outside.", recipeRequirementIDs: [] };
+  const contract = { architecture: {} as any, beatDevelopments: [
+    { beatIndex: 1, development: "The gate is sealed.", storyTurns: [turn] },
+  ] };
+  const plan = parseAndValidateAllocation(JSON.stringify({ allocations: [
+    { beatIndex: 0, rationale: "A focused lead-in.", sections: [{
+      event: "Ari reaches the gate.", coreSummary: "Ari walks to the wall.", resultingChange: "She can reach the lever.",
+      dramaticFunction: "setup", container: "chapter",
+    }] },
+    { beatIndex: 1, rationale: "The provider omitted the reserved conclusion.", sections: [] },
+  ] }), req.arcTemplate.beats);
+  const fitted = normalizeAllocationSectionIdentity(
+    fitAllocationToNovelBudget(bindCausalStoryDesignToAllocation(plan, req, contract), req),
+    req.arcTemplate.beats, req.arcTemplate.name,
+  );
+  assertEquals(fitted.get("beat-2")?.plannedSections?.[0].event, turn.event);
+  assertEquals(fitted.get("beat-1")?.plannedSections?.[0].event, "Ari reaches the gate.");
+  const projectedWords = 120_700 + [...fitted.values()]
+    .flatMap((b) => b.plannedSections ?? []).reduce((n, s) => n + s.allocatedWordBudget, 0);
+  assertEquals(projectedWords <= 125_000, true);
+  const expansion = JSON.parse(buildSectionExpansionPrompt(req, fitted).user);
+  const ending = expansion.allocation.find((s: any) => s.storyArcBeatID === "beat-2");
+  assertEquals(ending.dramaticFunction, undefined);
 });
 
 Deno.test("allocation rationale completes missing causal beat material without replacing valid developments", () => {
@@ -1095,8 +1233,8 @@ Deno.test("section allocation derives counts and containers from ordered narrati
   assertEquals(first.plannedSections?.map((section) => section.event), sections.map((section) => section.event));
   assertEquals(first.containerCounts, { scene: 1, developedScene: 1, setPiece: 0, sceneSequence: 0, chapter: 0 });
   const schema: any = allocationSchemaForFormat(sparseRequest as any);
-  assertEquals(schema.properties.allocations.items.required, ["beatIndex", "sections", "rationale"]);
-  const sectionSchema = schema.properties.allocations.items.properties.sections.items;
+  assertEquals(schema.properties.allocations.items.anyOf[0].required, ["beatIndex", "sections", "rationale"]);
+  const sectionSchema = schema.properties.allocations.items.anyOf[0].properties.sections.items;
   const creativeFields = ["coreSummary", "event", "resultingChange", "dramaticFunction", "container"];
   assertEquals(sectionSchema.required, creativeFields);
   assertEquals(Object.keys(sectionSchema.properties), creativeFields);
@@ -1300,8 +1438,8 @@ Deno.test("non-novel allocation uses ordered planned section events", async () =
       { beatIndex: 1, sections: [{ event: "The cost is paid.", resultingChange: "The route cannot be restored.", dramaticFunction: "resolution", container: "scene" }], rationale: "ending" },
     ] }), creditCostCharged: 0, remainingCredits: 0 };
   });
-  assertEquals("containerCounts" in schema.properties.allocations.items.properties, false);
-  assertEquals(schema.properties.allocations.items.required, ["beatIndex", "sections", "rationale"]);
+  assertEquals("containerCounts" in schema.properties.allocations.items.anyOf[0].properties, false);
+  assertEquals(schema.properties.allocations.items.anyOf[0].required, ["beatIndex", "sections", "rationale"]);
   assertEquals(allocation.get("beat-1")?.minSections, 1);
   assertEquals(allocation.get("beat-2")?.minSections, 1);
 });
@@ -9135,4 +9273,102 @@ Deno.test("semantic verifier canonicalizes an exact quote mislabeled to another 
   }) as any);
   assertEquals(result.unsatisfied, []);
   assertEquals(result.beats[0].obligations[0].field, "resultingChange");
+});
+
+
+// Synthetic, non-production text; the count and ten bad labels reproduce the
+// Luna allocation failure without any live account, provider, or recipe data.
+Deno.test("37-section allocation retains every event when ten labels do not fit their beat", async () => {
+  const roles = [
+    "baseline_world", "impossible_problem", "first_hypothesis", "failed_solution",
+    "deeper_discovery", "resource_collapse", "breakthrough", "sacrifice_choice",
+    "final_solution", "changed_world",
+  ];
+  const counts = [3, 3, 4, 5, 4, 3, 4, 3, 4, 4];
+  const badLabels = new Map<number, string>([
+    [4, "escalation"], [5, "complication"], [8, "complication"], [16, "transformation"],
+    [20, "complication"], [23, "commitment"], [24, "escalation"], [25, "commitment"],
+    [26, "crisis"], [30, "escalation"],
+  ]);
+  const template = {
+    ...sparseRequest.arcTemplate,
+    name: "Science-Fiction Problem / Survival",
+    beats: roles.map((role, beatIndex) => ({
+      id: `fixture-beat-${beatIndex}`, role, label: role, description: "A distinct event occurs.",
+    })),
+  };
+  let ordinal = 0;
+  const payload = { allocations: template.beats.map((beat, beatIndex) => ({
+    beatIndex, rationale: `Development for ${beat.role}`,
+    sections: Array.from({ length: counts[beatIndex] }, () => {
+      const i = ordinal++;
+      return {
+        event: `Event ${i} happens once.`,
+        coreSummary: `Locked core ${i}.`,
+        resultingChange: `The world changes in way ${i}.`,
+        dramaticFunction: badLabels.get(i) ?? arcRoleContract(beat, template.name).allowedFunctions[0],
+        container: "sceneSequence",
+      };
+    }),
+  })) };
+  let calls = 0;
+  const req = { ...sparseRequest, arcTemplate: template, requestedFormat: "shortStory" } as any;
+  const first = await planSectionAllocation(req, "offline", async (_system, _user, _tokens, format, action, validate) => {
+    calls++;
+    assertEquals(action, "outline-plan");
+    const branches = (format as any).json_schema.schema.properties.allocations.items.anyOf;
+    for (let i = 0; i < branches.length; i++) {
+      assertEquals(branches[i].properties.beatIndex.enum, [i]);
+      assertEquals(branches[i].properties.sections.items.properties.dramaticFunction.enum,
+        arcRoleContract(template.beats[i], template.name).allowedFunctions);
+    }
+    const content = JSON.stringify(payload);
+    await validate?.(content);
+    return { content, creditCostCharged: 0, remainingCredits: 0 };
+  });
+  const reloaded = normalizeAllocationSectionIdentity(
+    new Map(JSON.parse(JSON.stringify(Array.from(first.entries())))), template.beats, template.name,
+  );
+  const slots = Array.from(reloaded.values()).flatMap((beat) => beat.plannedSections ?? []);
+  assertEquals(calls, 1);
+  assertEquals(slots.length, 37);
+  assertEquals(slots.filter((slot) => slot.unresolvedDramaticFunction).map((slot) => slot.position),
+    [...badLabels.keys()]);
+  const completed = assembleExpandedSections({ beats: Object.fromEntries(
+    template.beats.map((beat) => [beat.id, reloaded.get(beat.id)?.plannedSections?.map((section) => ({
+      sectionID: section.sectionID, title: `Novel event ${section.position}`,
+      expandedSummary: `Actual expanded narrative ${section.position}`,
+      // An expansion may not promote an unresolved label, even if it echoes one.
+      dramaticFunction: "climax",
+    }))]),
+  ) }, template.beats, reloaded);
+  const beatIDs = new Set(template.beats.map((beat) => beat.id));
+  const { suggestions } = validateSuggestions(completed, beatIDs, reloaded, [], template);
+  assertEquals(suggestions.length, 37);
+  for (const slot of slots) {
+    const actual = suggestions[slot.position];
+    assertEquals(actual.position, slot.position);
+    assertEquals(actual.sectionID, slot.sectionID);
+    assertEquals(actual.dramaticEvent, slot.event);
+    assertEquals(actual.resultingChange, slot.resultingChange);
+    assertEquals(actual.coreSummary, slot.coreSummary);
+    assertEquals(actual.dramaticFunction, slot.dramaticFunction || undefined);
+  }
+  assertThrows(() => validateSuggestions({ suggestions: [suggestions[4]] }, beatIDs, undefined, [], template),
+    Error, "missing or has an invalid dramatic function");
+
+  // Replay an already-generated draft, not a paid expansion. Run matching
+  // must preserve the exact story, order, and separated summaries.
+  const formerCandidate = completed.suggestions.map((section) => ({
+    ...section,
+    dramaticFunction: badLabels.get(section.position!) ?? section.dramaticFunction,
+  }));
+  const replayed = replayAllocationLabelCandidate(formerCandidate, reloaded, template, []);
+  assertEquals(replayed, suggestions);
+  assertEquals(replayAllocationLabelCandidate(formerCandidate.slice(1), reloaded, template, []), null);
+  assertEquals(replayAllocationLabelCandidate(
+    formerCandidate.map((section, i) => i === 4 ? { ...section, dramaticEvent: "Different story" } : section),
+    reloaded, template, [],
+  ), null);
+  assertEquals(calls, 1);
 });

@@ -1,7 +1,10 @@
-import { assertEquals, assertNotEquals } from "jsr:@std/assert@1";
+import { assertEquals, assertNotEquals, assertThrows } from "jsr:@std/assert@1";
 import { acceptRunTerminalOutcome } from "./_outcome.ts";
 import {
+  acceptedSectionContentReceipt,
+  acceptedSectionReceipt,
   buildLengthContract,
+  hydrateReviewedSections,
   canonicalUUID,
   computeRequestFingerprint,
   fetchLeafSectionTotals,
@@ -9,8 +12,10 @@ import {
   lineageMismatchResponse,
   missingRequiredRecipeObligationIDs,
   mergeSectionsByCanonicalID,
+  mergeSectionsIntoSnapshot,
   normalizeStoryArcBeatIDs,
   sectionRow,
+  snapshotIncludesReceipt,
   validate,
 } from "./index.ts";
 
@@ -57,8 +62,9 @@ Deno.test("Accept All keeps authoritative success retryable when snapshot repair
   const source = await Deno.readTextFile(
     new URL("./index.ts", import.meta.url),
   );
-  assertEquals(source.includes('status: "pending", sections_done: committedDone'), true);
-  assertEquals(source.includes("snapshot_repair_pending:"), true);
+  assertEquals(source.includes("completed receipt still needs snapshot publication"), true);
+  assertEquals(source.includes("snapshotIncludesReceipt(snapshot.snapshot_json"), true);
+  assertEquals(source.includes("latestRevision !== canonicalUUID(runID)"), true);
   assertEquals(source.includes('status: "failed"'), true, "authoritative failures still remain terminal");
 });
 
@@ -461,6 +467,18 @@ Deno.test("PR12 computeRequestFingerprint: excludes idempotency_key", async () =
   assertEquals(f1, f2, "fingerprint must NOT include idempotency_key");
 });
 
+Deno.test("Repeat Accept ignores client starting offset and still binds reviewed order", async () => {
+  const sections = [
+    { id: "s-1", position: 0, title: "One", summary: "First" },
+    { id: "s-2", position: 1, title: "Two", summary: "Second" },
+  ];
+  const original = makeFingerprintFixture({ sections });
+  const afterReopen = makeFingerprintFixture({ sections: sections.map((s) => ({ ...s, position: s.position + 37 })) });
+  const reordered = makeFingerprintFixture({ sections: [...sections].reverse() });
+  assertEquals(await computeRequestFingerprint(original as any), await computeRequestFingerprint(afterReopen as any));
+  assertNotEquals(await computeRequestFingerprint(original as any), await computeRequestFingerprint(reordered as any));
+});
+
 Deno.test("PR12 computeRequestFingerprint: canonical key order (reordered keys same fingerprint)", async () => {
   // Build equivalent bodies with different key insertion order. Canonical
   // serialization (sorted keys) must yield the same fingerprint.
@@ -750,4 +768,114 @@ Deno.test("PR14 fetchLeafSectionTotals: handles null target_words gracefully (su
   const db = makeSectionsDB(rows);
   const totals = await fetchLeafSectionTotals(db, "out-1");
   assertEquals(totals.projectedWordCount, 0);
+});
+
+Deno.test("37 reviewed plans retain locked and expanded summaries on old and new Accept All clients", () => {
+  const makeID = (index: number) => `00000000-0000-4000-8000-${(index + 1).toString().padStart(12, "0")}`;
+  const storyArcBeatID = makeID(100);
+  const reviewed = Array.from({ length: 37 }, (_, i) => ({
+    sectionID: `allocation_section_${i + 1}`,
+    title: `Unique section ${i}`,
+    summary: `Expanded, reviewed event details ${i}`,
+    coreSummary: `Locked event ${i}`,
+    expandedSummary: `Expanded, reviewed event details ${i}`,
+    container: "chapter",
+    dramaticEvent: `Event ${i}`,
+    resultingChange: `Consequence ${i}`,
+    storyArcBeatID,
+    plannedWordRange: { minWords: 3000, targetWords: 3200, maxWords: 3500 },
+  }));
+  const oldClient = reviewed.map((saved, position) => ({
+    id: makeID(position), position, title: saved.title, summary: saved.summary, storyArcBeatID,
+  }));
+  const newClient = oldClient.map((entry, i) => ({
+    ...entry,
+    sourceSuggestionID: reviewed[i].sectionID,
+    coreSummary: "untrusted client echo",
+    expandedSummary: reviewed[i].expandedSummary,
+  }));
+  const oldResult = hydrateReviewedSections(oldClient, reviewed);
+  const newResult = hydrateReviewedSections(newClient, reviewed);
+  assertEquals(newResult, oldResult, "client upgrade must not change canonical batches");
+  assertEquals(oldResult.map((s) => s.coreSummary), reviewed.map((s) => s.coreSummary));
+  assertEquals(oldResult.map((s) => s.expandedSummary), reviewed.map((s) => s.expandedSummary));
+  assertEquals(oldResult.map((s) => s.dramaticEvent), reviewed.map((s) => s.dramaticEvent));
+  assertEquals(oldResult.map((s) => s.resultingChange), reviewed.map((s) => s.resultingChange));
+  assertEquals(oldResult.map((s) => s.targetWords), reviewed.map(() => 3200));
+  assertEquals(acceptedSectionReceipt({ sections: oldResult }), oldClient.map((s) => s.id));
+
+  const stale = { ...newClient[0], title: "Stale title", summary: "Stale brief", expandedSummary: "Stale brief" };
+  assertEquals(hydrateReviewedSections([stale], reviewed)[0], oldResult[0]);
+  const edited = { ...newClient[0], expandedSummaryOverride: "Deliberate replacement brief" };
+  const [preservedEdit] = hydrateReviewedSections([edited], reviewed);
+  assertEquals(preservedEdit.title, reviewed[0].title);
+  assertEquals(preservedEdit.coreSummary, reviewed[0].coreSummary);
+  assertEquals(preservedEdit.expandedSummary, edited.expandedSummaryOverride);
+  assertThrows(() => hydrateReviewedSections([
+    { ...newClient[0], sourceSuggestionID: "not-in-owned-artifact" },
+  ], reviewed));
+  assertThrows(() => hydrateReviewedSections([
+    { ...newClient[0], storyArcBeatID: makeID(101) },
+  ], reviewed));
+  assertThrows(() => hydrateReviewedSections([newClient[0], newClient[0]], reviewed));
+});
+
+Deno.test("acceptance content receipt detects same-ID snapshots with stale or missing summaries", async () => {
+  const row = { id: "00000000-0000-4000-8000-000000000001", position: 10, core_summary: "hello", expanded_summary: "Expanded" };
+  const [good] = await acceptedSectionContentReceipt([row]);
+  const [stale] = await acceptedSectionContentReceipt([{ ...row, core_summary: null, expanded_summary: "Old" }]);
+  assertEquals(good.id, stale.id);
+  assertEquals(good.position, 10);
+  assertEquals(good.core_digest, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
+  assertNotEquals(good.core_digest, stale.core_digest);
+  assertNotEquals(good.expanded_digest, stale.expanded_digest);
+});
+
+Deno.test("a snapshot may be verified or repaired from an already committed receipt", async () => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const outlineID = "00000000-0000-4000-8000-000000000002";
+  const acceptanceRevision = "00000000-0000-4000-8000-000000000003";
+  const receipt = await acceptedSectionContentReceipt([{ id, position: 0, core_summary: "Core", expanded_summary: "Expanded" }]);
+  const saved = { id, position: 0, coreSummary: "Core", expandedSummary: "Expanded", status: "accepted" };
+  assertEquals(await snapshotIncludesReceipt({ outlines: [] }, outlineID, receipt), false);
+  assertEquals(await snapshotIncludesReceipt({ outlines: [{ id: outlineID, sections: [saved] }] }, outlineID, receipt), false);
+  assertEquals(await snapshotIncludesReceipt({ outlines: [{ id: outlineID, acceptanceRevision, sections: [{ ...saved, coreSummary: null }] }] }, outlineID, receipt), false);
+  assertEquals(await snapshotIncludesReceipt({ outlines: [{ id: outlineID, acceptanceRevision, sections: [saved] }] }, outlineID, receipt), true);
+});
+
+Deno.test("a committed snapshot repair replaces same-ID stale bodies and order", async () => {
+  const id = "00000000-0000-4000-8000-000000009181";
+  const outlineID = "00000000-0000-4000-8000-000000009182";
+  const runID = "00000000-0000-4000-8000-000000009183";
+  const row = { id, position: 0, status: "accepted", title: "Committed title",
+    summary: "Current deliberate edit", core_summary: "Original locked core",
+    expanded_summary: "Current deliberate edit" };
+  let snapshot: any = { outlines: [{
+    id: outlineID, acceptanceRevision: runID,
+    sections: [{ id, position: 7, summary: "Stale", expandedSummary: "Stale", coreSummary: "Wrong",
+      status: "accepted", snapshotOnly: "keep" }],
+  }] };
+  const db = { from(table: string) {
+    let next: any;
+    const query: any = {
+      select() { return query; }, eq() { return query; },
+      order() { return query; }, not() { return query; }, limit() { return query; },
+      update(patch: any) { next = patch; return query; },
+      neq() { return { data: [row] }; },
+      maybeSingle() {
+        if (table === "outline_accept_runs") return { data: { id: runID } };
+        if (next) { snapshot = next.snapshot_json; return { data: { id } }; }
+        return { data: { id, snapshot_json: snapshot, updated_at: "2026-12-11T22:40:00Z" } };
+      },
+    };
+    return query;
+  } };
+  const receipt = await acceptedSectionContentReceipt([row]);
+  assertEquals(await snapshotIncludesReceipt(snapshot, outlineID, receipt), false);
+  await mergeSectionsIntoSnapshot(db as any, { outline_id: outlineID, project_id: "fixture",
+    sections: [{ id }] } as any, "owner", runID);
+  assertEquals(await snapshotIncludesReceipt(snapshot, outlineID, receipt), true);
+  const corrected = snapshot.outlines[0].sections[0];
+  assertEquals(corrected.summary, row.summary);
+  assertEquals(corrected.snapshotOnly, "keep");
 });

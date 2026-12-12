@@ -8,6 +8,9 @@ on:
       - 'supabase/functions/embed-section/**'
       - 'supabase/functions/run-outline/**'
       - 'supabase/functions/outline-from-recipe/**'
+      - 'supabase/functions/accept-outline-sections/**'
+      - 'supabase/migrations/*_protect_accepted_outline_revision.sql'
+      - 'supabase/tests/database/accepted_outline_revision.test.sql'
       - 'supabase/functions/generate-story/_integrated_blueprint_handoff_test.ts'
       - 'supabase/functions/sync-story-arc/**'
       - 'supabase/functions/outline-suggestion-watchdog/**'
@@ -245,6 +248,9 @@ jobs:
           && deno test --no-check -A
           supabase/functions/epub-synopsis/_handler_test.ts
 
+      - name: Run authoritative outline acceptance tests
+        run: deno test --no-check -A supabase/functions/accept-outline-sections/index_test.ts
+
   pricing-database-regression:
     name: Pricing observation pgTAP regression
     runs-on: ubuntu-latest
@@ -347,3 +353,7 @@ jobs:
         run: >-
           supabase db test --local
           supabase/tests/database/integrated_story_blueprint_acceptance.test.sql
+      - name: Run accepted-outline revision pgTAP test
+        run: >-
+          supabase db test --local
+          supabase/tests/database/accepted_outline_revision.test.sql

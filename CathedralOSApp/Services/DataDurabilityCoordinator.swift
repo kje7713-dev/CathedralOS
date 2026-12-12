@@ -334,7 +334,7 @@ final class DataDurabilityCoordinator: ObservableObject {
         // A persisted Accept All job owns the project's snapshot until its
         // terminal reconciliation finishes. It is safe to sync only after any
         // pending recovery has completed successfully.
-        if hasPersistedAcceptRun {
+        if hasPersistedAcceptRun || acceptRefreshRecovery != nil {
             return await runOperation(kind: .appLaunch) {
                 try await self.outputSyncService.syncAll(in: context)
                 return "Cloud output sync complete; Accept All reconciliation is in progress."
@@ -509,6 +509,10 @@ final class DataDurabilityCoordinator: ObservableObject {
         var sectionsDone: Int
         var sectionsFailed: Int
         var error: String?
+        var acceptedSectionIDs: [UUID]? = nil
+        var acceptedSectionContent: [AcceptedOutlineSectionContent]? = nil
+        var acceptanceRevision: UUID? = nil
+        var suggestionRunID: String? = nil
 
         var typedStatus: AcceptRunStatus? { AcceptRunStatus(rawValue: status) }
         var isActive: Bool { typedStatus?.isActive == true }
@@ -537,9 +541,82 @@ final class DataDurabilityCoordinator: ObservableObject {
         let projectID: UUID
         let lineageID: UUID
         var message: String
+        var outlineID: UUID? = nil
+        var acceptedSectionIDs: [UUID]? = nil
+        var acceptedSectionContent: [AcceptedOutlineSectionContent]? = nil
+        var acceptanceRevision: UUID? = nil
+    }
+
+    private static let acceptedSuggestionRunsKey = "cathedralos.acceptOutline.consumedSuggestionRuns"
+
+    func wasAcceptedSuggestionRun(_ runID: String) -> Bool {
+        acceptRunDefaults.stringArray(forKey: Self.acceptedSuggestionRunsKey)?.contains(runID.lowercased()) == true
+    }
+
+    private func recordAcceptedSuggestionRun(_ runID: String?) {
+        guard let runID, !wasAcceptedSuggestionRun(runID) else { return }
+        var runs = acceptRunDefaults.stringArray(forKey: Self.acceptedSuggestionRunsKey) ?? []
+        runs.append(runID.lowercased())
+        acceptRunDefaults.set(Array(runs.suffix(200)), forKey: Self.acceptedSuggestionRunsKey)
+    }
+
+    private enum AcceptSyncError: LocalizedError {
+        case acceptedSectionsNotRestored
+        case uploadWaitingForAcceptedOutline
+
+        var errorDescription: String? {
+            switch self {
+            case .acceptedSectionsNotRestored: return "The current cloud snapshot does not yet include every accepted section."
+            case .uploadWaitingForAcceptedOutline: return "Outline saved. Retry Sync before uploading this device’s projects."
+            }
+        }
+    }
+
+    private func verifyAcceptedSections(
+        _ expectedIDs: [UUID]?,
+        expectedContent: [AcceptedOutlineSectionContent]?,
+        acceptedRevision: UUID?,
+        outlineID: UUID?,
+        in context: ModelContext
+    ) throws {
+        // Older backend versions did not include a write receipt.
+        guard let expectedIDs, let outlineID else { return }
+        let stored = try context.fetch(FetchDescriptor<OutlineSection>()).filter {
+            $0.outline?.id == outlineID && $0.status != "deleted"
+        }
+        let rendered = Dictionary(stored.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let acceptedIDs = Set(expectedIDs)
+        guard !acceptedIDs.isEmpty, acceptedIDs.isSubset(of: Set(rendered.keys)) else {
+            throw AcceptSyncError.acceptedSectionsNotRestored
+        }
+        if acceptedRevision != nil {
+            guard let observedRevision = stored.first?.outline?.acceptanceRevision,
+                  observedRevision == acceptedRevision || expectedContent != nil else {
+                throw AcceptSyncError.acceptedSectionsNotRestored
+            }
+            // A newer complete snapshot may include the entire earlier
+            // revision; its content receipt is checked below rather than
+            // keeping an already restored outline stuck on Retry Sync.
+        }
+        if let expectedContent {
+            guard Set(expectedContent.map(\.id)) == acceptedIDs,
+                  expectedContent.allSatisfy({ receipt in
+                      guard let section = rendered[receipt.id] else { return false }
+                      return section.position == receipt.position &&
+                          AcceptedOutlineSectionContent.summaryDigest(section.coreSummary) == receipt.coreDigest &&
+                          AcceptedOutlineSectionContent.summaryDigest(section.expandedSummary) == receipt.expandedDigest
+                  }) else {
+                throw AcceptSyncError.acceptedSectionsNotRestored
+            }
+        }
     }
 
     private var acceptRefreshRecovery: AcceptRefreshRecovery? = nil
+
+    /// Available while the restore callback is reconciling the SwiftUI view.
+    var restoringAcceptedOutlineID: UUID? {
+        activeAcceptRun?.outlineID ?? acceptRefreshRecovery?.outlineID
+    }
 
     var acceptRefreshRecoveryProjectIdentity: (projectID: UUID, lineageID: UUID)? {
         guard let recovery = acceptRefreshRecovery else { return nil }
@@ -685,7 +762,11 @@ final class DataDurabilityCoordinator: ObservableObject {
                     sectionsTotal: queued.sectionsTotal,
                     sectionsDone: queued.sectionsDone,
                     sectionsFailed: queued.sectionsFailed,
-                    error: queued.error
+                    error: queued.error,
+                    acceptedSectionIDs: queued.acceptedSectionIDs,
+                    acceptedSectionContent: queued.acceptedSectionContent,
+                    acceptanceRevision: queued.acceptanceRevision,
+                    suggestionRunID: suggestionRunID
                 )
                 self.activeAcceptRun = metadata
                 self.isAcceptRunInitiating = false
@@ -783,6 +864,9 @@ final class DataDurabilityCoordinator: ObservableObject {
                 metadata.sectionsDone = result.sectionsDone
                 metadata.sectionsFailed = result.sectionsFailed
                 metadata.error = result.error
+                metadata.acceptedSectionIDs = result.acceptedSectionIDs ?? metadata.acceptedSectionIDs
+                metadata.acceptedSectionContent = result.acceptedSectionContent ?? metadata.acceptedSectionContent
+                metadata.acceptanceRevision = result.acceptanceRevision ?? metadata.acceptanceRevision
                 activeAcceptRun = metadata
                 persistAcceptRun(metadata)
                 acceptRunError = nil
@@ -865,6 +949,9 @@ final class DataDurabilityCoordinator: ObservableObject {
             metadata.error == nil
         var refreshSucceeded = false
         if serverAccepted {
+            // Remember the paid draft as consumed even if this device is
+            // offline or relaunches before the accepted outline is visible.
+            recordAcceptedSuggestionRun(metadata.suggestionRunID)
             do {
                 // Pass both the local project id and the canonical lineage id so
                 // the targeted restore can resolve a drifted/historical
@@ -878,6 +965,13 @@ final class DataDurabilityCoordinator: ObservableObject {
                     into: context,
                     includeTombstoned: false
                 )
+                try verifyAcceptedSections(
+                    metadata.acceptedSectionIDs,
+                    expectedContent: metadata.acceptedSectionContent,
+                    acceptedRevision: metadata.acceptanceRevision,
+                    outlineID: metadata.outlineID,
+                    in: context
+                )
                 logger.log("Accept All targeted restore complete: \(report.summaryMessage, privacy: .public)")
                 // The targeted restore may insert a new canonical StoryProject
                 // when the local reference was stale. Let the active project
@@ -889,7 +983,15 @@ final class DataDurabilityCoordinator: ObservableObject {
             } catch {
                 let message = "Accept All completed, but refreshing this project failed: \(error.localizedDescription)"
                 acceptRunError = message
-                persistAcceptRefreshRecovery(.init(projectID: metadata.projectID, lineageID: metadata.projectLineageID, message: message))
+                persistAcceptRefreshRecovery(.init(
+                    projectID: metadata.projectID,
+                    lineageID: metadata.projectLineageID,
+                    message: message,
+                    outlineID: metadata.outlineID,
+                    acceptedSectionIDs: metadata.acceptedSectionIDs,
+                    acceptedSectionContent: metadata.acceptedSectionContent,
+                    acceptanceRevision: metadata.acceptanceRevision
+                ))
             }
         } else {
             acceptRunError = metadata.error ??
@@ -902,9 +1004,8 @@ final class DataDurabilityCoordinator: ObservableObject {
         acceptRunRevision &+= 1
         outputRefreshRevision &+= 1
         NotificationCenter.default.post(name: .cathedralOSGenerationOutputsChanged, object: nil)
-        // The server result is authoritative, but keep the paid suggestion
-        // draft until this device has refreshed successfully so the parent
-        // screen can offer a recovery path instead of losing the review state.
+        // The review draft is consumed on server commit; this callback
+        // specifically signals that the device has also restored the receipt.
         if serverAccepted && refreshSucceeded {
             onAcceptAllCompleted?()
         }
@@ -917,6 +1018,7 @@ final class DataDurabilityCoordinator: ObservableObject {
         context: ModelContext,
         projectID: UUID? = nil,
         lineageID: UUID? = nil,
+        service: any SectionEmbedServicing = SectionEmbedService(),
         onProjectRefreshed: ((UUID, UUID?) -> Void)? = nil,
         onAcceptAllCompleted: (() -> Void)? = nil
     ) {
@@ -932,11 +1034,27 @@ final class DataDurabilityCoordinator: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
+                // Pull the committed receipt first. If the worker stopped
+                // between relational commit and snapshot publication, this
+                // read can recover that derivative from the accepted rows.
+                let currentReceipt: AcceptOutlineSectionsResult?
+                if let acceptanceRevision = recovery.acceptanceRevision {
+                    currentReceipt = try? await service.acceptAllStatus(runID: acceptanceRevision.uuidString.lowercased())
+                } else {
+                    currentReceipt = nil // Older server without revisions.
+                }
                 let report = try await self.projectSyncService.restoreProject(
                     localProjectID: recovery.projectID,
                     projectLineageID: recovery.lineageID,
                     into: context,
                     includeTombstoned: false
+                )
+                try self.verifyAcceptedSections(
+                    currentReceipt?.acceptedSectionIDs ?? recovery.acceptedSectionIDs,
+                    expectedContent: currentReceipt?.acceptedSectionContent ?? recovery.acceptedSectionContent,
+                    acceptedRevision: currentReceipt?.acceptanceRevision ?? recovery.acceptanceRevision,
+                    outlineID: recovery.outlineID,
+                    in: context
                 )
                 self.logger.log("Accept All refresh retry complete: \(report.summaryMessage, privacy: .public)")
                 onProjectRefreshed?(recovery.projectID, recovery.lineageID)
@@ -948,7 +1066,9 @@ final class DataDurabilityCoordinator: ObservableObject {
             } catch {
                 let message = "Accept All completed, but refreshing this project failed: \(error.localizedDescription)"
                 self.acceptRunError = message
-                self.persistAcceptRefreshRecovery(.init(projectID: recovery.projectID, lineageID: recovery.lineageID, message: message))
+                var pending = recovery
+                pending.message = message
+                self.persistAcceptRefreshRecovery(pending)
                 self.acceptRunRevision &+= 1
             }
             self.isAcceptRefreshRetrying = false
@@ -2067,6 +2187,9 @@ final class DataDurabilityCoordinator: ObservableObject {
             logger.log("Pre-upload tombstone reconciliation removed \(reconciliationReport.deletedCount, privacy: .public) local project(s).")
         }
 
+        guard !hasPersistedAcceptRun, !isAcceptRunInitiating, acceptRefreshRecovery == nil else {
+            throw AcceptSyncError.uploadWaitingForAcceptedOutline
+        }
         var uploadError: Error?
         do {
             try await projectSyncService.syncAllProjects(in: context)
@@ -2141,6 +2264,15 @@ final class DataDurabilityCoordinator: ObservableObject {
             let message = recoveryResult.errorMessage ?? "Authoritative recovery is not complete."
             LocalProjectBackupService.shared.backup(project: project, context: context)
             return .localFallback(errorMessage: message)
+        }
+
+        // An accepted cloud snapshot wins over a stale local outline until
+        // the exact accepted section IDs have been pulled onto this device.
+        let targetIsAccepting = activeAcceptRun?.projectLineageID == project.stableLineageID
+        let targetNeedsAcceptRefresh = acceptRefreshRecovery?.lineageID == project.stableLineageID
+        if targetIsAccepting || targetNeedsAcceptRefresh || isAcceptRunInitiating {
+            LocalProjectBackupService.shared.backup(project: project, context: context)
+            return .localFallback(errorMessage: AcceptSyncError.uploadWaitingForAcceptedOutline.localizedDescription)
         }
 
         // 5. Attempt cloud sync.

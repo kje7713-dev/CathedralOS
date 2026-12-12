@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 // MARK: - SectionEmbedService
 // Client for the `embed-section` Supabase Edge Function (Phase 3 of
@@ -315,6 +316,9 @@ struct EmbedSectionResponse: Codable {
 
 struct AcceptOutlineSection: Codable {
     let id: String
+    let sourceSuggestionID: String?
+    let coreSummary: String?
+    let expandedSummary: String?
     let position: Int
     let title: String
     let summary: String
@@ -348,6 +352,23 @@ struct AcceptOutlineSectionsRequest: Codable {
     let sections: [AcceptOutlineSection]
 }
 
+struct AcceptedOutlineSectionContent: Codable, Equatable {
+    let id: UUID
+    let position: Int
+    let coreDigest: String?
+    let expandedDigest: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, position
+        case coreDigest = "core_digest"
+        case expandedDigest = "expanded_digest"
+    }
+
+    static func summaryDigest(_ text: String?) -> String? {
+        text.map { SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() }
+    }
+}
+
 struct AcceptOutlineSectionsResult: Equatable {
     let runID: String
     let status: String
@@ -355,6 +376,9 @@ struct AcceptOutlineSectionsResult: Equatable {
     let sectionsDone: Int
     let sectionsFailed: Int
     let error: String?
+    var acceptedSectionIDs: [UUID]? = nil
+    var acceptedSectionContent: [AcceptedOutlineSectionContent]? = nil
+    var acceptanceRevision: UUID? = nil
 
     /// A server job is successful only when its durable terminal status says
     /// completed and no section failure was reported. In particular, a failed
@@ -371,6 +395,9 @@ private struct AcceptOutlineJobResponse: Codable {
     let sections_done: Int?
     let sections_failed: Int?
     let error: String?
+    let accepted_section_ids: [UUID]?
+    let accepted_section_content: [AcceptedOutlineSectionContent]?
+    let acceptance_revision: UUID?
 }
 
 extension SectionEmbedService {
@@ -436,7 +463,10 @@ extension SectionEmbedService {
             sectionsTotal: queued.sections_total ?? 0,
             sectionsDone: queued.sections_done ?? 0,
             sectionsFailed: queued.sections_failed ?? 0,
-            error: queued.error
+            error: queued.error,
+            acceptedSectionIDs: queued.accepted_section_ids,
+            acceptedSectionContent: queued.accepted_section_content,
+            acceptanceRevision: queued.acceptance_revision
         )
     }
 
@@ -487,8 +517,29 @@ extension SectionEmbedService {
             sectionsTotal: job.sections_total ?? 0,
             sectionsDone: job.sections_done ?? 0,
             sectionsFailed: job.sections_failed ?? 0,
-            error: job.error
+            error: job.error,
+            acceptedSectionIDs: job.accepted_section_ids,
+            acceptedSectionContent: job.accepted_section_content,
+            acceptanceRevision: job.acceptance_revision
         )
+    }
+
+    /// Read-only lookup for a draft accepted on another device or older build.
+    /// This endpoint can never create a suggestion or acceptance job.
+    func hasAcceptedSuggestionRun(_ runID: String) async throws -> Bool {
+        guard UUID(uuidString: runID) != nil else { return false }
+        let client = try SupabaseBackendClient()
+        let token = try await validAccessToken()
+        var components = URLComponents(url: client.edgeFunctionURL(path: "accept-outline-sections"), resolvingAgainstBaseURL: false)
+        components?.queryItems = [URLQueryItem(name: "suggestion_run_id", value: runID.lowercased())]
+        guard let url = components?.url else {
+            throw SectionEmbedError.invalidResponse("Could not construct the outline acceptance lookup URL")
+        }
+        let request = client.authorizedRequest(for: url, userAccessToken: token)
+        let (data, response) = try await performRequest(request)
+        try checkAcceptStatus(response: response, data: data)
+        struct Outcome: Decodable { let accepted: Bool }
+        return try JSONDecoder().decode(Outcome.self, from: data).accepted
     }
 
     private func pollAcceptAll(runID: String) async throws -> AcceptOutlineSectionsResult {

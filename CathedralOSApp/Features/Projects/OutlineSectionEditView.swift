@@ -14,6 +14,14 @@ struct OutlineSectionEditView: View {
     let onSave: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @State private var summaryDraft: String
+
+    init(section: OutlineSection, availableBeats: [StoryArcBeat], onSave: @escaping () -> Void) {
+        self.section = section
+        self.availableBeats = availableBeats
+        self.onSave = onSave
+        _summaryDraft = State(initialValue: section.summary)
+    }
 
     var body: some View {
         NavigationStack {
@@ -25,7 +33,7 @@ struct OutlineSectionEditView: View {
                 Section("Summary") {
                     TextField(
                         "What this section covers",
-                        text: $section.summary,
+                        text: $summaryDraft,
                         axis: .vertical
                     )
                     .lineLimit(3...10)
@@ -89,6 +97,10 @@ struct OutlineSectionEditView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
+                        if summaryDraft != section.summary {
+                            section.summary = summaryDraft
+                            if section.expandedSummary != nil { section.expandedSummary = summaryDraft }
+                        }
                         onSave()
                         dismiss()
                     }

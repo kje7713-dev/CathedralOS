@@ -163,6 +163,7 @@ struct OutlineSectionsRegionView: View {
     @ObservedObject private var durabilityCoordinator: DataDurabilityCoordinator = .shared
 
     @State private var sectionsOrder: [OutlineSection] = []
+    @State private var refreshedAcceptedOutline: Outline?
     @State private var editingSection: OutlineSection?
     @State private var readerSection: OutlineSection?
     @State private var generationTarget: OutlineGenerationTarget?
@@ -287,7 +288,11 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
 
     /// At most one Outline per project in Phase 0/1.
     private var currentOutline: Outline? {
-        project.outlines.first
+        if let refreshedAcceptedOutline,
+           refreshedAcceptedOutline.project?.stableLineageID == project.stableLineageID {
+            return refreshedAcceptedOutline
+        }
+        return project.outlines.first
     }
 
     private var outlineHasSections: Bool {
@@ -342,7 +347,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 HStack(spacing: CathedralTheme.Spacing.sm) {
                     Image(systemName: "arrow.triangle.2.circlepath")
                         .foregroundStyle(CathedralTheme.Colors.accent)
-                    Text("Accept All succeeded, but this device still needs to sync the accepted sections.")
+                    Text("Outline saved. Sync the accepted sections to this device.")
                         .font(CathedralTheme.Typography.caption(12))
                         .foregroundStyle(CathedralTheme.Colors.secondaryText)
                     Spacer(minLength: 0)
@@ -564,7 +569,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         // Accept All runs outside this view, so its terminal error must also
         // be rendered here. The review sheet can disappear during reconciliation;
         // without this fallback the shared coordinator's error is silent.
-        .alert("Accept All Failed", isPresented: acceptAllFailurePresented) {
+        .alert(durabilityCoordinator.acceptRefreshRecoveryAvailable ? "Outline saved" : "Accept All Failed", isPresented: acceptAllFailurePresented) {
             if durabilityCoordinator.acceptRunError?.hasPrefix("Accept All completed, but refreshing") == true,
                durabilityCoordinator.acceptRefreshRecoveryProjectIdentity?.lineageID == project.stableLineageID {
                 Button("Retry Sync") { retryAcceptAllRefresh() }
@@ -653,10 +658,14 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
     /// targeted local refresh failed, still consume the paid draft so the old
     /// Resume Suggestions action cannot reappear on the next render.
     private func handleAcceptAllCompleted() {
+        // A different run may have surfaced while acceptance was in flight.
+        if let runID = recoverableSuggestions?.runID ?? suggestionRunID,
+           !durabilityCoordinator.wasAcceptedSuggestionRun(runID) { return }
         recoverableSuggestions = nil
         suggestions = []
         suggestionSourceRecipe = nil
         recoverableSuggestionFailureCode = nil
+        suggestionsFeedback = nil
     }
 
     private func retryAcceptAllRefresh() {
@@ -681,17 +690,13 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
     /// suggestion result so the UI does not offer Resume after acceptance.
     private func handleProjectRefreshed(_ localProjectID: UUID, _ lineageID: UUID?) {
         guard localProjectID == project.id || lineageID == project.stableLineageID else { return }
-        let outlineID = currentOutline?.id
-        onProjectRefreshed?(localProjectID, lineageID)
-        recoverableSuggestions = nil
-        suggestions = []
-        suggestionSourceRecipe = nil
-
-        if let outlineID {
-            sectionsOrder = fetchTopLevelSections(for: outlineID)
-        } else {
-            syncSectionsOrder()
+        if let restoredID = durabilityCoordinator.restoringAcceptedOutlineID {
+            let descriptor = FetchDescriptor<Outline>(predicate: #Predicate { $0.id == restoredID })
+            refreshedAcceptedOutline = (try? modelContext.fetch(descriptor))?.first
         }
+        onProjectRefreshed?(localProjectID, lineageID)
+        handleAcceptAllCompleted()
+        syncSectionsOrder()
     }
 
     /// Stable identity key for the top-level sections relationship — re-sync
@@ -851,8 +856,9 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
            ),
            currentKey == completed.idempotencyKey,
            let result = durabilityCoordinator.consumeCompletedSuggestion(for: project.id) {
-            let isRecoverableDraft = completed.isRecoverableDraft
             suggestionsLoading = false
+            if let runID = result.runID, durabilityCoordinator.wasAcceptedSuggestionRun(runID) { return }
+            let isRecoverableDraft = completed.isRecoverableDraft
             suggestions = result.suggestions
             suggestionSourceRecipe = result.sourceRecipe
             suggestionBlueprint = result.storyBlueprint
@@ -1023,10 +1029,15 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 )
             }
             guard let job,
+            !durabilityCoordinator.wasAcceptedSuggestionRun(job.runID),
             (job.status == "completed" ||
                 DataDurabilityCoordinator.hasPaidSavedSuggestionWork(job) ||
                 DataDurabilityCoordinator.hasRecoverableSuggestionCheckpoint(job)),
             let sourceRecipe = job.sourceRecipe else {
+                recoverableSuggestions = nil
+                return
+            }
+            if (try? await SectionEmbedService().hasAcceptedSuggestionRun(job.runID)) == true {
                 recoverableSuggestions = nil
                 return
             }

@@ -181,7 +181,7 @@ struct OutlineSuggestionsReviewView: View {
                 // The server accepted the sections, but this sheet must get
                 // out of the way so the parent project screen can present the
                 // retry-sync action without hiding it behind this alert.
-                dismiss()
+                acceptAllCompleted()
             }
         }
         .onChange(of: durabilityCoordinator.acceptRunInitiationRevision) { _, _ in

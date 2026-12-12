@@ -99,6 +99,26 @@ final class AcceptAllRequestBuilderTests: XCTestCase {
         }
     }
 
+    func testReviewedSectionKeepsBothSummariesAndStableSelectionIDAcrossWire() throws {
+        let data = Data(#"{"title":"S","summary":"expanded","coreSummary":"locked","expandedSummary":"expanded","sectionID":"allocation_section_001","container":"scene","pov":"thirdPersonLimited","terminalBeat":"End","storyArcBeatID":"beat"}"#.utf8)
+        let suggestion = try JSONDecoder().decode(OutlineSuggestion.self, from: data)
+        let builder = AcceptAllRequestBuilder(projectID: projectID, outlineID: outlineID, suggestions: [suggestion], sourceRecipe: makeRecipe())
+        let first = builder.buildSections(startingPosition: 0)[0]
+        let posted = try JSONDecoder().decode(AcceptOutlineSection.self, from: JSONEncoder().encode(first))
+        XCTAssertEqual(posted.id, first.id)
+        XCTAssertEqual(posted.sourceSuggestionID, "allocation_section_001")
+        XCTAssertEqual(posted.coreSummary, "locked")
+        XCTAssertEqual(posted.expandedSummary, "expanded")
+        let snapshotSection = ProjectImportExportPayload.OutlineSectionPayload(
+            id: first.id, position: 0, title: "S", summary: "expanded", container: "scene",
+            pov: nil, terminalBeat: "End", status: "accepted", parentID: nil, storyArcBeatID: nil,
+            coreSummary: posted.coreSummary, expandedSummary: posted.expandedSummary
+        )
+        let decoded = try JSONDecoder().decode(ProjectImportExportPayload.OutlineSectionPayload.self, from: JSONEncoder().encode(snapshotSection))
+        XCTAssertEqual(decoded.coreSummary, "locked")
+        XCTAssertEqual(decoded.expandedSummary, "expanded")
+    }
+
     func test_integratedWordRangeDecodesAndReachesAcceptSection() throws {
         let data = #"{"title":"S","summary":"summary","container":"scene","pov":"thirdPersonLimited","terminalBeat":"end","entryState":"in","dramaticEvent":"event","resultingChange":"change","terminalState":"out","blueprintSectionID":"blueprint_section_001","storyArcBeatID":"beat","recipeRequirementIDs":[],"plannedWordRange":{"minWords":700,"maxWords":1400,"targetWords":1000}}"#.data(using: .utf8)!
         let suggestion = try JSONDecoder().decode(OutlineSuggestion.self, from: data)

@@ -227,6 +227,7 @@ enum ProjectImportMapper {
 
         let outlines: [Outline] = payload.outlines.map { op in
             let outline = Outline(name: op.name)
+            outline.acceptanceRevision = op.acceptanceRevision
             if let outlineID = op.id.flatMap(UUID.init(uuidString:)) {
                 outline.id = outlineID
             }
@@ -249,6 +250,8 @@ enum ProjectImportMapper {
                     if let sectionID = sp.id.flatMap(UUID.init(uuidString:)) {
                         section.id = sectionID
                     }
+                    section.coreSummary = sp.coreSummary
+                    section.expandedSummary = sp.expandedSummary
                     section.container = sp.container
                     section.pov = sp.pov
                     section.terminalBeat = sp.terminalBeat

@@ -75,7 +75,7 @@ private final class StubProjectSyncServiceForLifecycle: ProjectCloudSyncServiceP
     ) async throws -> ProjectRestoreReport {
         if let restoreError { throw restoreError }
         if let restoredProject {
-            context.insert(restoredProject)
+            if restoredProject.modelContext == nil { context.insert(restoredProject) }
             try context.save()
             return ProjectRestoreReport(
                 projects: [restoredProject], localProjectCountBefore: 0,
@@ -531,6 +531,82 @@ final class AcceptAllLifecycleTests: XCTestCase {
         XCTAssertEqual(refreshedProject?.outlines.first?.sections.count, 56,
                        "The section view must see all 56 restored sections immediately.")
         XCTAssertNil(coordinator.activeAcceptRun)
+    }
+
+    func testAcceptedReceiptSurvivesEmptyRestoreAndRelaunchWithoutReaccepting() async throws {
+        let defaults = UserDefaults(suiteName: "AcceptAllReceiptTests.\(UUID().uuidString)")!
+        let cloud = StubProjectSyncServiceForLifecycle()
+        let first = DataDurabilityCoordinator(
+            authService: StubAuthSignedInForLifecycle(), projectSyncService: cloud,
+            outputSyncService: StubOutputSyncServiceForLifecycle(), defaults: defaults
+        )
+        let restored = StoryProject(name: "Restored")
+        restored.lineageID = UUID()
+        let outline = Outline(name: "Reviewed outline")
+        restored.outlines.append(outline)
+        outline.project = restored
+        for index in 0..<37 {
+            let section = OutlineSection(position: index, title: "Section \(index)", summary: "Stale brief")
+            section.expandedSummary = section.summary
+            section.status = "accepted"
+            section.outline = outline
+            outline.sections.append(section)
+        }
+        let sectionIDs = outline.sections.map(\.id)
+        let sectionContent = outline.sections.map { section in
+            AcceptedOutlineSectionContent(
+                id: section.id, position: section.position,
+                coreDigest: AcceptedOutlineSectionContent.summaryDigest("Locked \(section.position)"),
+                expandedDigest: AcceptedOutlineSectionContent.summaryDigest("Expanded \(section.position)")
+            )
+        }
+        cloud.restoredProject = restored
+        outline.acceptanceRevision = UUID()
+        let suggestionID = "99999999-9999-4999-8999-999999999999"
+        let acceptanceID = UUID(uuidString: "99999999-9999-4999-8999-999999999998")!
+        let service = FakeAcceptAllService()
+        service.statusResponse = .success(AcceptOutlineSectionsResult(
+            runID: "99999999-9999-4999-8999-999999999998", status: "completed",
+            sectionsTotal: 37, sectionsDone: 37, sectionsFailed: 0, error: nil,
+            acceptedSectionIDs: sectionIDs,
+            acceptedSectionContent: sectionContent,
+            acceptanceRevision: acceptanceID
+        ))
+        let context = try makeInMemoryContext()
+        first.beginAcceptAll(
+            edgeFunctionURL: URL(string: "https://example.test/accept")!, outlineID: outline.id,
+            projectID: restored.id, projectLineageID: restored.stableLineageID,
+            suggestions: [makeSuggestion()], startingPosition: 0, idempotencyKey: "receipt-37",
+            sourceRecipe: makeRecipe(), suggestionRunID: suggestionID, context: context, service: service
+        )
+        for _ in 0..<40 where !first.acceptRefreshRecoveryAvailable {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(first.acceptRefreshRecoveryAvailable, "The same IDs with stale summaries must not clear sync recovery")
+        XCTAssertTrue(first.wasAcceptedSuggestionRun(suggestionID))
+
+        outline.acceptanceRevision = acceptanceID
+        for section in outline.sections {
+            section.coreSummary = "Locked \(section.position)"
+            section.expandedSummary = "Expanded \(section.position)"
+            section.summary = section.expandedSummary ?? ""
+        }
+        let reopened = DataDurabilityCoordinator(
+            authService: StubAuthSignedInForLifecycle(), projectSyncService: cloud,
+            outputSyncService: StubOutputSyncServiceForLifecycle(), defaults: defaults
+        )
+        XCTAssertTrue(reopened.acceptRefreshRecoveryAvailable)
+        XCTAssertTrue(reopened.wasAcceptedSuggestionRun(suggestionID))
+        XCTAssertFalse(reopened.wasAcceptedSuggestionRun("another-draft"))
+        reopened.retryAcceptAllRefresh(context: context, service: service)
+        for _ in 0..<40 where reopened.acceptRefreshRecoveryAvailable {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertFalse(reopened.acceptRefreshRecoveryAvailable)
+        XCTAssertEqual(service.startCallCount, 1)
+        let sections = try context.fetch(FetchDescriptor<OutlineSection>()).sorted { $0.position < $1.position }
+        XCTAssertEqual(sections.map(\.coreSummary), (0..<37).map { Optional("Locked \($0)") })
+        XCTAssertEqual(sections.map(\.expandedSummary), (0..<37).map { Optional("Expanded \($0)") })
     }
 
     func testCompletedAccept_RefreshFailureKeepsRetryPathUntilSyncSucceeds() async throws {
