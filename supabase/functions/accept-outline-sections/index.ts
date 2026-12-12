@@ -288,6 +288,69 @@ async function hydrateFromOwnedSuggestionRun(
   }
 }
 
+type AcceptanceArcBeat = { id: string; story_arc_id: string };
+type AcceptanceArcOwner = {
+  id: string;
+  user_id: string;
+  local_project_id: string;
+  lineage_id: string | null;
+};
+
+export function singleArcForReviewedBeats(
+  requestedIDs: readonly string[], beats: readonly AcceptanceArcBeat[],
+): string | null {
+  const requested = new Set(requestedIDs.map(canonicalUUID));
+  if (requested.size === 0) return null;
+  const beatMap = new Map(beats.map((beat) => [canonicalUUID(beat.id), canonicalUUID(beat.story_arc_id)]));
+  const first = beatMap.get(requested.values().next().value ?? "");
+  if (!first || [...requested].some((id) => beatMap.get(id) !== first)) return null;
+  return first;
+}
+
+export function matchesReviewedArcOwner(
+  arc: AcceptanceArcOwner | null,
+  arcID: string,
+  userID: string,
+  projectID: string,
+  lineageID: string | null,
+): boolean {
+  return arc != null && lineageID != null && arc.lineage_id != null &&
+    canonicalUUID(arc.id) === canonicalUUID(arcID) &&
+    canonicalUUID(arc.user_id) === canonicalUUID(userID) &&
+    canonicalUUID(arc.local_project_id) === canonicalUUID(projectID) &&
+    canonicalUUID(arc.lineage_id) === canonicalUUID(lineageID);
+}
+
+/** Called only after selecting and hydrating an exact owned saved plan. */
+export async function bindUnlinkedReviewedArc(
+  db: ReturnType<typeof admin>,
+  target: { outlineID: string; userID: string; localProjectID: string; lineageID: string | null; arcID: string },
+): Promise<{ linked: boolean; error?: string }> {
+  const { outlineID, userID, localProjectID, lineageID, arcID } = target;
+  if (lineageID == null) return { linked: false };
+  const { data: arc, error: arcError } = await db.from("story_arcs")
+    .select("id,user_id,local_project_id,lineage_id")
+    .eq("id", arcID).eq("user_id", userID).maybeSingle();
+  if (arcError) return { linked: false, error: arcError.message };
+  if (!matchesReviewedArcOwner(arc, arcID, userID, localProjectID, lineageID)) {
+    return { linked: false };
+  }
+  const { data: linked, error: linkError } = await db.from("outlines")
+    .update({ story_arc_id: arcID })
+    .eq("id", outlineID).eq("user_id", userID)
+    .eq("local_project_id", localProjectID).eq("lineage_id", lineageID)
+    .is("story_arc_id", null).select("story_arc_id").maybeSingle();
+  if (linkError) return { linked: false, error: linkError.message };
+  if (linked?.story_arc_id === arcID) return { linked: true };
+  // Never overwrite a concurrent writer. Proceed only if it attached this
+  // exact same owned arc to this exact outline.
+  const { data: current, error: currentError } = await db.from("outlines")
+    .select("story_arc_id").eq("id", outlineID).eq("user_id", userID)
+    .eq("local_project_id", localProjectID).eq("lineage_id", lineageID).maybeSingle();
+  if (currentError) return { linked: false, error: currentError.message };
+  return { linked: current?.story_arc_id === arcID };
+}
+
 export function acceptedSectionReceipt(request: unknown): string[] | null {
   const sections = (request as Partial<RequestBody> | null)?.sections;
   if (!Array.isArray(sections) || sections.length === 0 || sections.some((s) => !isUUID(s?.id))) return null;
@@ -642,13 +705,14 @@ export async function mergeSectionsIntoSnapshot(
     let outline = outlines.find((candidate) =>
       canonicalUUID(String(candidate.id)) === canonicalUUID(request.outline_id)
     );
+    // The canonical link may have been repaired before accepting even when
+    // the snapshot already had an outline shell. Never republish a null/stale
+    // link from that shell over the authoritative relational outline.
+    const { data: committedOutline, error: outlineError } = await db.from("outlines")
+      .select("id,name,local_project_id,lineage_id,story_arc_id")
+      .eq("id", request.outline_id).eq("user_id", userID).maybeSingle();
+    if (outlineError || !committedOutline) throw new Error("Could not read the accepted outline");
     if (!outline) {
-      // The device may have accepted before the initial empty outline reached
-      // its snapshot. Rebuild that shell from the already committed owner row.
-      const { data: committedOutline, error: outlineError } = await db.from("outlines")
-        .select("id,name,local_project_id,lineage_id,story_arc_id")
-        .eq("id", request.outline_id).eq("user_id", userID).maybeSingle();
-      if (outlineError || !committedOutline) throw new Error("Could not read the accepted outline");
       outline = {
         id: committedOutline.id,
         name: committedOutline.name,
@@ -660,6 +724,7 @@ export async function mergeSectionsIntoSnapshot(
       outlines.push(outline);
       payload.outlines = outlines;
     }
+    outline.storyArcID = committedOutline.story_arc_id;
     const existing = Array.isArray(outline.sections)
       ? outline.sections as Record<string, unknown>[]
       : [];
@@ -958,7 +1023,7 @@ Deno.serve(async (req) => {
   // runJob() against the live outline_sections table because the user's
   // request body is JSON-only and we cannot trust a pre-checked client.
   const { data: ownedOutline, error: ownedError } = await db.from("outlines")
-    .select("id,user_id,lineage_id,story_arc_id")
+    .select("id,user_id,local_project_id,lineage_id,story_arc_id")
     .eq("id", body.outline_id)
     .eq("user_id", identity.user.id)
     .maybeSingle();
@@ -993,12 +1058,14 @@ Deno.serve(async (req) => {
       409,
     );
   }
+  const hasExplicitSavedSelection = !!body.suggestion_run_id &&
+    body.sections.length > 0 && body.sections.every((section) => !!section.sourceSuggestionID);
   const hydrated = await hydrateFromOwnedSuggestionRun(db, body, identity.user.id, ownedOutline.lineage_id);
   if (hydrated instanceof Response) return hydrated;
   body = { ...hydrated, acceptance_contract_version: 1 };
   // PR 13: every non-null submitted beat must belong to the outline's
-  // linked StoryArc. Outline with no story_arc_id cannot accept beat-tagged
-  // sections; outline with story_arc_id must own every submitted beat.
+  // linked StoryArc. Only a verified saved selection can fill a missing
+  // link. Existing links must never be changed by an acceptance request.
   const submittedBeatIDs = Array.from(new Set(
     body.sections
       .map((s) => s.storyArcBeatID)
@@ -1006,12 +1073,16 @@ Deno.serve(async (req) => {
       .map(canonicalUUID),
   ));
   if (submittedBeatIDs.length > 0) {
-    if (!ownedOutline.story_arc_id) {
-      return errorResponse(
-        "beat_without_arc",
-        "submitted beats reference a Story Arc but the outline has no story_arc_id",
-        409,
-      );
+    let outlineStoryArcID = ownedOutline.story_arc_id == null
+      ? null : canonicalUUID(String(ownedOutline.story_arc_id));
+    const noLinkedArc = () => errorResponse(
+      "beat_without_arc",
+      "Could not verify the Story Shape for this saved plan. The draft is still saved.",
+      409,
+    );
+    if (!outlineStoryArcID && (!hasExplicitSavedSelection ||
+        canonicalUUID(String(ownedOutline.local_project_id)) !== canonicalUUID(body.project_id))) {
+      return noLinkedArc();
     }
     const { data: arcBeats, error: arcBeatsError } = await db.from("story_arc_beats")
       .select("id,story_arc_id")
@@ -1031,6 +1102,22 @@ Deno.serve(async (req) => {
         );
       }
     }
+    if (!outlineStoryArcID) {
+      // The SwiftData snapshot may omit its link even though the device
+      // successfully synced every beat in the paid plan.
+      const candidate = singleArcForReviewedBeats(submittedBeatIDs, arcBeats ?? []);
+      if (!candidate) return noLinkedArc();
+      const repaired = await bindUnlinkedReviewedArc(db, {
+        outlineID: body.outline_id,
+        userID: identity.user.id,
+        localProjectID: ownedOutline.local_project_id,
+        lineageID: ownedOutline.lineage_id,
+        arcID: candidate,
+      });
+      if (repaired.error) return errorResponse("db_error", repaired.error, 500);
+      if (!repaired.linked) return noLinkedArc();
+      outlineStoryArcID = candidate;
+    }
     // Foreign-project beat guard: even if the beat UUID is well-formed and
     // exists in the global story_arc_beats table, it must belong to the
     // outline's story_arc_id. Reject any beat whose story_arc_id differs.
@@ -1038,7 +1125,6 @@ Deno.serve(async (req) => {
       canonicalUUID(String(b.id)),
       canonicalUUID(String(b.story_arc_id)),
     ]));
-    const outlineStoryArcID = canonicalUUID(String(ownedOutline.story_arc_id));
     for (const id of submittedBeatIDs) {
       const beatArcID = arcBeatMap.get(id);
       if (beatArcID && beatArcID !== outlineStoryArcID) {
