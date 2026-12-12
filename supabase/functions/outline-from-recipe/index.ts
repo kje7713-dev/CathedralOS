@@ -167,6 +167,7 @@ export function applyProductionPlanningPath(
 
 /** Maps every physical outline action to one logical billing/cache stage. */
 export function outlineLogicalStageFamily(action: string): string {
+  if (action.startsWith("outline-suggestions-delegated-")) return action;
   if (action.startsWith("story-material-enrichment")) return "enrichment";
   if (action.startsWith("outline-plan")) return "allocation";
   if (action.startsWith("outline-suggestions")) return "suggestions";
@@ -7715,7 +7716,8 @@ export async function runSuggestionJob(
         { role: "system", content: system },
         { role: "user", content: user },
       ];
-      const stageFamily = action.startsWith("outline-expansion-")
+      const stageFamily = action.startsWith("outline-suggestions-delegated-") ? action
+        : action.startsWith("outline-expansion-")
         ? "expansion"
         : action.startsWith("story-material-enrichment")
         ? "enrichment"
@@ -8112,8 +8114,12 @@ export async function runSuggestionJob(
           }
           return stored;
         }
-        // The billable runner fences dispatch using this stable stage identity.
-        // Never retry a paid response on a different model.
+        // An absent artifact with an already-settled stage is not permission
+        // to buy the same stage again. The worker lease serializes admission.
+        const prior = await db.from("generation_provider_attempts").select("status,usage_event_id,settled_charge_credits")
+          .eq("feature_run_id", runId).eq("user_id", userId).eq("purpose", "outline-suggestion")
+          .eq("action", action).eq("status", "settled").limit(1).maybeSingle();
+        if (prior.error || prior.data) throw Object.assign(new Error("Delegated stage billing exists or could not be verified; missing artifact, no duplicate dispatch."), { code: "provider_error" });
         planningState = { ...planningState, phase: "delegated_" + stage, nextAction: "outline-suggestions" };
         diagnostics = { ...diagnostics, stage: "delegated_" + stage };
         await updateRun({ planning_state: planningState, diagnostics });
