@@ -139,10 +139,9 @@ private struct AppRootView: View {
             recoveryContext: recoveryContext
         )
 
-        // A successful authoritative restore has made the fallback store the
-        // repaired local source. Persist that store as the next launch target;
-        // otherwise bootstrap retries the damaged primary SQLite file forever
-        // and sends the user back into Recovery DB on every app open.
+        // The cloud copy is available for normal use. Selecting it avoids
+        // retrying a broken SQLite store; it does not acknowledge the
+        // separate, persistent review of unsynced local work.
         if launchResult.succeeded,
            recoveryContext != nil,
            DataDurabilityCoordinator.shared.recoveryState == .ready,
@@ -290,17 +289,22 @@ enum PersistenceBootstrap {
     private static let activeStoreURLDefaultsKey = "cathedralos.active_store_url"
     private static let recoveryFolderName = "SwiftDataRecovery"
 
-    static func bootstrap() -> PersistenceBootstrapResult {
+    static func bootstrap(
+        defaults: UserDefaults = .standard,
+        primaryStoreOverride: URL? = nil,
+        openStore: (Schema, URL) throws -> ModelContainer = { schema, url in
+            try ModelContainer(for: schema, configurations: ModelConfiguration(url: url))
+        }
+    ) -> PersistenceBootstrapResult {
         let info = Bundle.main.infoDictionary
         let appVersion = info?["CFBundleShortVersionString"] as? String ?? "?"
         let appBuild = info?["CFBundleVersion"] as? String ?? "?"
-        let defaults = UserDefaults.standard
         let previousBuild = defaults.string(forKey: lastSeenBuildDefaultsKey)
         let firstLaunchAfterUpdate = previousBuild != nil && previousBuild != appBuild
         defaults.set(appBuild, forKey: lastSeenBuildDefaultsKey)
 
-        let primaryStoreURL = defaultStoreURL()
-        let storeURL = selectedStoreURL(defaultStoreURL: primaryStoreURL)
+        let primaryStoreURL = primaryStoreOverride ?? defaultStoreURL()
+        let storeURL = selectedStoreURL(defaultStoreURL: primaryStoreURL, defaults: defaults)
         let schema = Schema([
             Role.self, Domain.self, Goal.self, Constraint.self,
             CathedralProfile.self, Secret.self,
@@ -314,8 +318,7 @@ enum PersistenceBootstrap {
         ])
 
         do {
-            let configuration = ModelConfiguration(url: storeURL)
-            let container = try ModelContainer(for: schema, configurations: configuration)
+            let container = try openStore(schema, storeURL)
             let context = ModelContext(container)
             let projectCount = try? context.fetchCount(FetchDescriptor<StoryProject>())
             let generationCount = try? context.fetchCount(FetchDescriptor<GenerationOutput>())
@@ -345,8 +348,7 @@ enum PersistenceBootstrap {
 
             let fallbackStoreURL = recoveryStoreURL(primaryStoreURL: storeURL)
             do {
-                let fallbackConfiguration = ModelConfiguration(url: fallbackStoreURL)
-                let fallbackContainer = try ModelContainer(for: schema, configurations: fallbackConfiguration)
+                let fallbackContainer = try openStore(schema, fallbackStoreURL)
                 logger.log(
                     "Loaded fallback SwiftData recovery store at \(fallbackStoreURL.path, privacy: .public)"
                 )
@@ -431,21 +433,34 @@ enum PersistenceBootstrap {
         return appSupport.appendingPathComponent("CathedralOS.sqlite")
     }
 
-    private static func preserveStoreArtifacts(storeURL: URL) -> URL {
+    /// Keep the original and its write-ahead log together using their native
+    /// names, so a separate context can open the copy without touching the
+    /// failed store. An incomplete copy is not reported as preserved.
+    static func preserveStoreArtifacts(storeURL: URL) -> URL? {
         let fileManager = FileManager.default
-        let timestamp = Int(Date().timeIntervalSince1970)
-        let recoveryDirectory = storeURL.deletingLastPathComponent().appendingPathComponent(recoveryFolderName, isDirectory: true)
-        if !fileManager.fileExists(atPath: recoveryDirectory.path) {
-            try? fileManager.createDirectory(at: recoveryDirectory, withIntermediateDirectories: true)
+        guard fileManager.fileExists(atPath: storeURL.path) else { return nil }
+        let parent = storeURL.deletingLastPathComponent()
+            .appendingPathComponent(recoveryFolderName, isDirectory: true)
+        let session = parent.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let sources = [storeURL] + sidecarURLs(for: storeURL).filter {
+            fileManager.fileExists(atPath: $0.path)
         }
-
-        let artifactURLs = [storeURL] + sidecarURLs(for: storeURL)
-        for source in artifactURLs where fileManager.fileExists(atPath: source.path) {
-            let destination = recoveryDirectory.appendingPathComponent("\(source.lastPathComponent).failed-migration-\(timestamp)")
-            guard !fileManager.fileExists(atPath: destination.path) else { continue }
-            try? fileManager.copyItem(at: source, to: destination)
+        do {
+            try fileManager.createDirectory(at: session, withIntermediateDirectories: true)
+            for source in sources {
+                let destination = session.appendingPathComponent(source.lastPathComponent)
+                try fileManager.copyItem(at: source, to: destination)
+                guard let sourceSize = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                      try destination.resourceValues(forKeys: [.fileSizeKey]).fileSize == sourceSize else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+            }
+            return session
+        } catch {
+            // Preserve anything already copied, and never remove the source.
+            logger.error("Could not verify a complete archive of the previous store")
+            return nil
         }
-        return recoveryDirectory
     }
 
     private static func recoveryStoreURL(primaryStoreURL: URL) -> URL {
@@ -525,14 +540,19 @@ private struct RecoveryModeView: View {
                     }
                 }
 
-                Section("Restore Projects") {
-                    Button {
-                        restoreProjectsFromLocalBackup()
+                Section("Local Recovery") {
+                    NavigationLink {
+                        LocalBackupsView()
                     } label: {
-                        Label("Restore Latest Local Project Backup", systemImage: "clock.arrow.circlepath")
+                        Label("Local Backups", systemImage: "clock.arrow.circlepath")
                     }
                     .disabled(isWorking)
+                    Text("Choose a saved version without replacing the current story.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
 
+                Section("Restore Projects") {
                     Button {
                         Task { await restoreProjectsFromCloud() }
                     } label: {
@@ -542,13 +562,6 @@ private struct RecoveryModeView: View {
                 }
 
                 Section("Restore Generated Outputs") {
-                    Button {
-                        restoreOutputsFromLocalBackup()
-                    } label: {
-                        Label("Restore Outputs from Local Backup", systemImage: "externaldrive.badge.timemachine")
-                    }
-                    .disabled(isWorking)
-
                     Button {
                         Task { await restoreOutputsFromCloud() }
                     } label: {
@@ -594,30 +607,6 @@ private struct RecoveryModeView: View {
             statusMessage = "Sign in cancelled."
         } catch {
             errorMessage = (error as? AuthServiceError)?.errorDescription ?? error.localizedDescription
-        }
-    }
-
-    private func restoreProjectsFromLocalBackup() {
-        statusMessage = nil
-        errorMessage = nil
-        do {
-            _ = try LocalProjectBackupService.shared.restoreLatestProject(into: modelContext)
-            statusMessage = "A local project backup was restored."
-        } catch {
-            errorMessage = (error as? LocalProjectBackupError)?.errorDescription ?? error.localizedDescription
-        }
-    }
-
-    private func restoreOutputsFromLocalBackup() {
-        statusMessage = nil
-        errorMessage = nil
-        do {
-            let restoredCount = try LocalGenerationOutputBackupService.shared.restoreLatestOutputs(into: modelContext)
-            statusMessage = restoredCount == 1
-                ? "Restored 1 generated output from local backup."
-                : "Restored \(restoredCount) generated outputs from local backup."
-        } catch {
-            errorMessage = (error as? LocalGenerationOutputBackupError)?.errorDescription ?? error.localizedDescription
         }
     }
 

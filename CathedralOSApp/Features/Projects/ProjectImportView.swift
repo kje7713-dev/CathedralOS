@@ -16,6 +16,8 @@ struct ProjectImportView: View {
     @State private var pastedJSON: String = ""
     @State private var validationErrors: [ImportValidationIssue] = []
     @State private var wasNormalized: Bool = false
+    @State private var saving = false
+    @State private var importSaveMessage: String?
 
     var body: some View {
         NavigationStack {
@@ -42,11 +44,21 @@ struct ProjectImportView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                        .disabled(saving)
                         .foregroundStyle(CathedralTheme.Colors.accent)
                 }
             }
         }
         .tint(CathedralTheme.Colors.accent)
+        .interactiveDismissDisabled(saving)
+        .alert("Import Not Finished", isPresented: Binding(
+            get: { importSaveMessage != nil },
+            set: { if !$0 { importSaveMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { importSaveMessage = nil }
+        } message: {
+            Text(importSaveMessage ?? "")
+        }
     }
 
     // MARK: - Paste View
@@ -153,10 +165,28 @@ struct ProjectImportView: View {
     }
 
     private func importProject(_ payload: ProjectImportExportPayload) {
+        guard !saving else { return }
         let project = ProjectImportMapper.map(payload)
         modelContext.insert(project)
-        _ = LocalProjectBackupService.shared.backup(project: project, context: modelContext)
-        onImported(project)
-        dismiss()
+        saving = true
+        Task { @MainActor in
+            defer { saving = false }
+            let result = await DataDurabilityCoordinator.shared.saveProject(project, context: modelContext)
+            if case .notSaved(let message) = result {
+                modelContext.delete(project)
+                importSaveMessage = message
+                return
+            }
+            if case .localUnprotected(let message) = result {
+                importSaveMessage = message
+                // The project exists in My Stories. Prevent re-importing
+                // the same file merely because the backup could not be made.
+                state = .pasting
+                pastedJSON = ""
+                return
+            }
+            onImported(project)
+            dismiss()
+        }
     }
 }

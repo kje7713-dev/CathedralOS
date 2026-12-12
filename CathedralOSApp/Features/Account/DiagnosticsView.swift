@@ -361,13 +361,10 @@ struct DiagnosticsView: View {
             }
             .disabled(viewModel.isSyncingOutputs || viewModel.isRefreshingCloudOutputs || viewModel.isRestoringLocalOutputs)
 
-            Button {
-                Task { await viewModel.restoreOutputsFromLocalBackup(into: modelContext) }
+            NavigationLink {
+                LocalBackupsView()
             } label: {
-                Label(
-                    viewModel.isRestoringLocalOutputs ? "Restoring…" : "Restore Outputs from Local Backup",
-                    systemImage: "externaldrive.badge.timemachine"
-                )
+                Label("Browse Local Backups", systemImage: "externaldrive.badge.timemachine")
             }
             .disabled(viewModel.isSyncingOutputs || viewModel.isRefreshingCloudOutputs || viewModel.isRestoringLocalOutputs)
 

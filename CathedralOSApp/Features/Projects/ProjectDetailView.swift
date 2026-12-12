@@ -2168,21 +2168,26 @@ struct ProjectDetailView: View {
             }
             gen.updatedAt = Date()
             gen.syncErrorMessage = nil
-            if let cloudID = response.cloudGenerationOutputID, !cloudID.isEmpty {
+            let serverOutputID = response.cloudGenerationOutputID?.nilIfEmpty
+            if let cloudID = serverOutputID {
                 gen.cloudGenerationOutputID = cloudID
                 gen.cloudOwnerUserID = authService.authState.currentUser?.id ?? ""
                 gen.syncStatus = SyncStatus.synced.rawValue
                 gen.lastSyncedAt = Date()
                 OutputSyncActivityStore.shared.recordSuccess("Output synced during generation.")
-            } else {
+            }
+            let protected = DataDurabilityCoordinator.shared.checkpointGeneratedOutput(gen, in: modelContext)
+            if !protected {
+                generationError = "Couldn’t verify a local copy of this draft. Keep the app open and export the text before leaving."
+                appendGenerationDiagnostic("Local output checkpoint could not be verified.")
+            } else if serverOutputID == nil {
                 do {
                     try await outputSyncService.pushOutput(gen)
+                    try? persistGeneration(stage: "saving sync status for the completed output")
                 } catch {
                     appendGenerationDiagnostic("Output sync failed: \(localizedSyncError(error))")
                 }
             }
-            try? persistGeneration(stage: "saving the completed output")
-            _ = LocalGenerationOutputBackupService.shared.backup(output: gen)
 
             usageLimitService.recordSuccessfulGeneration(
                 creditCost: response.creditCostCharged ?? 0.0,

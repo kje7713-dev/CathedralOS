@@ -56,6 +56,192 @@ final class ProjectSchemaRoundTripTests: XCTestCase {
         XCTAssertEqual(ProjectImportMapper.map(payload).lineageID, projectID)
     }
 
+    @MainActor
+    func testSelectedLocalBackupCreatesIndependentCopyWithGroupedDraftSections() throws {
+        let context = try makeProjectSchemaTestContext()
+        let original = StoryProject(name: "Recovery Test Story")
+        original.summary = "Newer edit that must remain untouched."
+        let character = StoryCharacter(name: "Remap Me")
+        let recipe = PromptPack(name: "Local recipe")
+        recipe.selectedCharacterIDs = [character.id]
+        original.characters = [character]
+        original.promptPacks = [recipe]
+        character.project = original
+        recipe.project = original
+
+        let arc = StoryArc()
+        let beat = StoryArcBeat(position: 0, role: "opening", label: "Opening")
+        arc.beats = [beat]
+        beat.storyArc = arc
+        original.storyArcs = [arc]
+        arc.project = original
+
+        let sourceOutline = Outline(name: "Local outline")
+        sourceOutline.storyArcID = arc.id
+        sourceOutline.acceptanceRevision = UUID()
+        let chapter = OutlineSection(position: 0, title: "Chapter", summary: "Original chapter")
+        let scene = OutlineSection(position: 0, title: "Scene", summary: "Original scene")
+        scene.parent = chapter
+        scene.storyArcBeatID = beat.id
+        scene.coreSummary = "Original core"
+        sourceOutline.sections = [chapter, scene]
+        chapter.outline = sourceOutline
+        scene.outline = sourceOutline
+        original.outlines = [sourceOutline]
+        sourceOutline.project = original
+
+        context.insert(original)
+        try context.save()
+
+        let preRecoveryData = try JSONEncoder().encode(
+            ProjectSchemaTemplateBuilder.build(project: original, modelContext: context)
+        )
+        original.summary = "Edit made after the backup"
+        try context.save()
+
+        let restored = try LocalBackupCatalog.restoreStoryCopy(
+            from: preRecoveryData,
+            into: context,
+            pendingDeletions: []
+        )
+
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<StoryProject>()), 2)
+        XCTAssertEqual(original.summary, "Edit made after the backup")
+        XCTAssertEqual(restored.summary, "Newer edit that must remain untouched.")
+        XCTAssertNotEqual(restored.id, original.id)
+        XCTAssertNotEqual(restored.stableLineageID, original.stableLineageID)
+
+        let restoredOutline = try XCTUnwrap(restored.outlines.first)
+        let restoredScene = try XCTUnwrap(restoredOutline.sections.first { $0.title == "Scene" })
+        let restoredChapter = try XCTUnwrap(restoredOutline.sections.first { $0.title == "Chapter" })
+        let restoredArc = try XCTUnwrap(restored.storyArcs.first)
+        let restoredCharacter = try XCTUnwrap(restored.characters.first)
+        XCTAssertNotEqual(restoredOutline.id, sourceOutline.id)
+        XCTAssertNil(restoredOutline.acceptanceRevision)
+        XCTAssertNotEqual(restoredScene.id, scene.id)
+        XCTAssertNotEqual(restoredChapter.id, chapter.id)
+        XCTAssertEqual(restoredScene.parent?.id, restoredChapter.id)
+        XCTAssertEqual(restoredScene.coreSummary, "Original core")
+        XCTAssertEqual(restoredOutline.storyArcID, restoredArc.id)
+        XCTAssertEqual(restoredScene.storyArcBeatID, restoredArc.beats.first?.id)
+        XCTAssertNotEqual(restoredCharacter.id, character.id)
+        XCTAssertEqual(restored.promptPacks.first?.selectedCharacterIDs, [restoredCharacter.id])
+    }
+
+    @MainActor
+    func testBackupCopyRefusesMatchingLocalDeleteIntentWithoutInserting() throws {
+        let context = try makeProjectSchemaTestContext()
+        let original = StoryProject(name: "Deleted Story")
+        let payload = ProjectSchemaTemplateBuilder.build(project: original, modelContext: context)
+        let pending = SyncTombstone(
+            userID: UUID().uuidString,
+            entityType: .project,
+            localEntityID: original.id.uuidString.lowercased(),
+            cloudEntityID: nil,
+            deletionScope: .everywhere,
+            reason: nil,
+            projectName: original.name
+        )
+        XCTAssertThrowsError(try LocalBackupCatalog.restoreStoryCopy(
+            from: JSONEncoder().encode(payload), into: context, pendingDeletions: [pending]
+        )) { error in
+            guard let cause = error as? LocalBackupCatalog.ReadError, case .markedDeleted = cause else {
+                return XCTFail("Expected a matching pending deletion to block restore, got \(error)")
+            }
+        }
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<StoryProject>()), 0)
+    }
+
+    func testLocalBackupCatalogPaginatesAndSkipsInvalidFiles() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = base.appendingPathComponent("ProjectBackups")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        for (filename, text) in [
+            ("project-a.json", #"{"project":{"name":"First story"}}"#),
+            ("project-b.json", #"{"project":{"name":"Second story"}}"#),
+            ("project-c.json", "{invalid")
+        ] {
+            try Data(text.utf8).write(to: folder.appendingPathComponent(filename))
+        }
+        let first = LocalBackupCatalog.load(kind: .projects, offset: 0, limit: 2, baseDirectory: base)
+        let second = LocalBackupCatalog.load(kind: .projects, offset: first.inspected, limit: 2, baseDirectory: base)
+        XCTAssertTrue(first.hasMore)
+        XCTAssertFalse(second.hasMore)
+        XCTAssertEqual(first.inspected + second.inspected, 3)
+        XCTAssertEqual(first.unreadable + second.unreadable, 1)
+        XCTAssertEqual(Set((first.entries + second.entries).map(\.title)), ["First story", "Second story"])
+    }
+
+    func testSelectedDraftBackupExportsExactVersionWithoutOpeningOthers() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = base.appendingPathComponent("GenerationOutputBackups")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let output = GenerationOutput()
+        output.title = "Offline chapter"
+        output.outputText = "The selected older text."
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let selected = folder.appendingPathComponent("generation-output-a.json")
+        try encoder.encode(LocalGenerationOutputBackupPayload(output: output)).write(to: selected)
+        output.outputText = "The other version’s text must not be substituted."
+        try encoder.encode(LocalGenerationOutputBackupPayload(output: output))
+            .write(to: folder.appendingPathComponent("generation-output-b.json"))
+        XCTAssertEqual(try LocalBackupCatalog.draftText(from: selected), "The selected older text.")
+    }
+
+    @MainActor
+    func testDraftRestoreOmitsCloudAndSourceIdentitiesWithoutOverwritingNewerOutput() throws {
+        let context = try makeProjectSchemaTestContext()
+        let original = StoryProject(name: "Previous story")
+        let newer = GenerationOutput(title: "Draft", outputText: "Old text from backup.")
+        newer.outlineSectionID = UUID()
+        newer.cloudGenerationOutputID = UUID().uuidString
+        newer.cloudOwnerUserID = UUID().uuidString
+        newer.sharedOutputID = UUID().uuidString
+        newer.sourcePayloadJSON = "Frozen prompt including old identifiers"
+        newer.visibility = OutputVisibility.shared.rawValue
+        original.generations = [newer]
+        newer.project = original
+        context.insert(original)
+        try context.save()
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(LocalGenerationOutputBackupPayload(output: newer))
+        newer.outputText = "Newer text in the active project."
+        try context.save()
+
+        let copy = try LocalBackupCatalog.restoreDraftCopy(from: data, into: context, pendingDeletions: [])
+        let restored = try XCTUnwrap(copy.generations.first)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<StoryProject>()), 2)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<GenerationOutput>()), 2)
+        XCTAssertEqual(newer.outputText, "Newer text in the active project.")
+        XCTAssertEqual(restored.outputText, "Old text from backup.")
+        XCTAssertNotEqual(copy.id, original.id)
+        XCTAssertNotEqual(copy.stableLineageID, original.stableLineageID)
+        XCTAssertNotEqual(restored.id, newer.id)
+        XCTAssertNil(restored.outlineSectionID)
+        XCTAssertTrue(restored.cloudGenerationOutputID.isEmpty)
+        XCTAssertTrue(restored.cloudOwnerUserID.isEmpty)
+        XCTAssertTrue(restored.sourcePayloadJSON.isEmpty)
+        XCTAssertTrue(restored.sharedOutputID.isEmpty)
+        XCTAssertEqual(restored.visibility, OutputVisibility.private.rawValue)
+        XCTAssertEqual(restored.syncStatus, SyncStatus.localOnly.rawValue)
+
+        let pending = SyncTombstone(
+            userID: UUID().uuidString,
+            entityType: .generationOutput,
+            localEntityID: nil,
+            cloudEntityID: newer.cloudGenerationOutputID,
+            deletionScope: .everywhere,
+            reason: nil,
+            projectName: nil
+        )
+        XCTAssertThrowsError(try LocalBackupCatalog.restoreDraftCopy(from: data, into: context, pendingDeletions: [pending]))
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<StoryProject>()), 2)
+    }
+
     // MARK: 1. Blank Template Generation
 
     func testBlankTemplateGeneration() {

@@ -1067,3 +1067,152 @@ private final class StubPublicSharingService: PublicSharingService {
         throw PublicSharingServiceError.endpointNotConfigured
     }
 }
+
+
+/// Uses real disk stores and local backup files; never accesses a live backend.
+@MainActor
+final class LocalDurabilityReleaseGateTests: XCTestCase {
+    func testForcedStoreOpenFailurePreservesOriginalAndUnsyncedRecoveryRows() async throws {
+        let dir = try freshDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suite = "LocalDurability.release.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let primary = dir.appendingPathComponent("Original.sqlite")
+        let title = "Unsynced source project"
+        let chapter = "Unsynced source chapter."
+        let primaryBootstrap = PersistenceBootstrap.bootstrap(defaults: defaults, primaryStoreOverride: primary)
+        let primaryContainer = try XCTUnwrap(primaryBootstrap.container)
+        let primaryContext = ModelContext(primaryContainer)
+        insertDraft(title: title, chapter: chapter, in: primaryContext)
+        try primaryContext.save()
+
+        let recovery = PersistenceBootstrap.bootstrap(defaults: defaults, primaryStoreOverride: primary) { schema, url in
+            if url == primary { throw CocoaError(.fileReadCorruptFile) }
+            return try ModelContainer(for: schema, configurations: ModelConfiguration(url: url))
+        }
+        let recoverContext = try XCTUnwrap(recovery.recoveryContext)
+        let archiveDir = try XCTUnwrap(recoverContext.preservedArtifactDirectory)
+        let recoveredContainer = try XCTUnwrap(recovery.container)
+        let archivedURL = archiveDir.appendingPathComponent(primary.lastPathComponent)
+        XCTAssertNotEqual(archivedURL, primary)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: primary.path))
+        let archived = try ModelContainer(
+            for: primaryContainer.schema, configurations: ModelConfiguration(url: archivedURL)
+        )
+        let archivedContext = ModelContext(archived)
+        XCTAssertEqual(try archivedContext.fetch(FetchDescriptor<StoryProject>()).first?.name, title)
+        XCTAssertEqual(try archivedContext.fetch(FetchDescriptor<GenerationOutput>()).first?.outputText, chapter)
+
+        // A user could have written in the fallback before a retry. Original
+        // and fallback work both need independent readable copies.
+        let context = ModelContext(recoveredContainer)
+        let fallbackTitle = "Unsynced fallback project"
+        let fallbackText = "Unsynced fallback chapter."
+        insertDraft(title: fallbackTitle, chapter: fallbackText, in: context)
+        try context.save()
+        let eventLog = SyncEventLog()
+        let projectBackups = LocalProjectBackupService(baseDirectory: dir)
+        let draftBackups = LocalGenerationOutputBackupService(baseDirectory: dir)
+        let coordinator = DataDurabilityCoordinator(
+            authService: StubAuthSignedIn(),
+            projectSyncService: SpyProjectSyncService(eventLog: eventLog),
+            outputSyncService: SpyOutputSyncService(eventLog: eventLog),
+            defaults: defaults,
+            localProjectBackups: projectBackups, localOutputBackups: draftBackups
+        )
+        let result = await coordinator.performAppLaunch(
+            context: context, isFirstLaunchAfterUpdate: true, recoveryContext: recoverContext
+        )
+        XCTAssertTrue(result.succeeded)
+        XCTAssertEqual(eventLog.events, ["project.restore", "output.pull"])
+        XCTAssertTrue(coordinator.hasLocalRecoveryReview)
+        let projectURL = try XCTUnwrap(projectBackups.latestBackup()?.url)
+        let saved = try JSONDecoder().decode(ProjectImportExportPayload.self, from: Data(contentsOf: projectURL))
+        XCTAssertEqual(saved.project.name, fallbackTitle)
+        let archiveFiles = try FileManager.default.contentsOfDirectory(
+            at: dir.appendingPathComponent("GenerationOutputBackups", isDirectory: true),
+            includingPropertiesForKeys: nil
+        )
+        XCTAssertEqual(archiveFiles.count, 1)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let savedDraft = try decoder.decode(
+            LocalGenerationOutputBackupPayload.self, from: Data(contentsOf: XCTUnwrap(archiveFiles.first))
+        )
+        XCTAssertEqual(savedDraft.outputText, fallbackText)
+        XCTAssertEqual(savedDraft.projectName, fallbackTitle)
+
+        // Promoting a working cloud copy must not dismiss the local review.
+        let reopenedCoordinator = DataDurabilityCoordinator(
+            authService: StubAuthSignedOut(), defaults: defaults
+        )
+        XCTAssertTrue(reopenedCoordinator.hasLocalRecoveryReview)
+    }
+
+    func testMissingVerifiedDraftBackupKeepsBothWorkingRowsAndBlocksCloudRestore() async throws {
+        let dir = try freshDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let invalidBackupDirectory = dir.appendingPathComponent("not-a-directory")
+        try Data([0x01]).write(to: invalidBackupDirectory)
+        let context = try makeInMemoryContext()
+        insertDraft(title: "Only on this device", chapter: "Local draft.", in: context)
+        try context.save()
+        let events = SyncEventLog()
+        let coordinator = DataDurabilityCoordinator(
+            authService: StubAuthSignedIn(), projectSyncService: SpyProjectSyncService(eventLog: events),
+            outputSyncService: SpyOutputSyncService(eventLog: events),
+            localProjectBackups: LocalProjectBackupService(baseDirectory: dir),
+            localOutputBackups: LocalGenerationOutputBackupService(baseDirectory: invalidBackupDirectory)
+        )
+        let result = await coordinator.performAppLaunch(
+            context: context, isFirstLaunchAfterUpdate: false,
+            recoveryContext: .init(
+                primaryStoreURL: dir.appendingPathComponent("Original.sqlite"),
+                recoveryStoreURL: dir.appendingPathComponent("Fallback.sqlite"),
+                preservedArtifactDirectory: nil, storeLoadErrorMessage: "Forced error"
+            )
+        )
+        XCTAssertFalse(result.succeeded)
+        XCTAssertTrue(events.events.isEmpty)
+        XCTAssertFalse(coordinator.isRecoveryReadyForUploads)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<StoryProject>()), 1)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<GenerationOutput>()), 1)
+    }
+
+    func testSaveVerifiesLocalCopyBeforeCheckingCloud() async throws {
+        let dir = try freshDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let projectBackups = LocalProjectBackupService(baseDirectory: dir)
+        let context = try makeInMemoryContext()
+        let project = StoryProject(name: "Draft being edited")
+        context.insert(project)
+        let events = SyncEventLog()
+        let coordinator = DataDurabilityCoordinator(
+            authService: StubAuthSignedIn(), projectSyncService: SpyProjectSyncService(eventLog: events),
+            outputSyncService: SpyOutputSyncService(eventLog: events), localProjectBackups: projectBackups,
+            cloudSyncConfigured: {
+                XCTAssertEqual(projectBackups.backupCount(), 1)
+                XCTAssertTrue(events.events.isEmpty)
+                return true
+            }
+        )
+        let result = await coordinator.saveProject(project, context: context)
+        guard case .cloudSaved = result else { return XCTFail("Expected the checked copy to sync.") }
+        XCTAssertEqual(events.events, ["project.save"])
+    }
+
+    private func insertDraft(title: String, chapter: String, in context: ModelContext) {
+        let project = StoryProject(name: title)
+        let output = GenerationOutput(title: "Chapter", outputText: chapter)
+        context.insert(project)
+        context.insert(output)
+        output.project = project
+    }
+
+    private func freshDirectory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+}
