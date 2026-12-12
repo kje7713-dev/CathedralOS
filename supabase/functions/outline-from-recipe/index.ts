@@ -120,6 +120,9 @@ const OPENAI_API_URL = "https://api.openai.com/v1/chat/completions";
 export const LEGACY_PLANNING_MODEL_ID = "gpt-6-luna";
 const OPENAI_MODEL = LEGACY_PLANNING_MODEL_ID;
 export const LEGACY_PLANNING_PATH = "legacy_v1";
+// Durable server-selected version within the existing legacy app wire contract.
+// Unmarked historical runs resume their original stages.
+export const HOLISTIC_OUTLINE_MODE = "holistic_v1";
 export const INTEGRATED_PLANNING_ENABLE_ENV = "STORYDONKEY_ENABLE_INTEGRATED_BLUEPRINT";
 
 export function integratedPlanningEnabled(
@@ -1237,6 +1240,7 @@ export function estimateOutlinePlanningCost(
   model: GenerationModel,
   entitlement: UserEntitlement,
   extractionModel?: GenerationModel,
+  holistic = false,
 ): OutlinePlanningEstimate {
   const inputTokens = Math.max(1_500, estimateTokensFromMessages([
     { content: JSON.stringify(request.recipe) },
@@ -1250,6 +1254,17 @@ export function estimateOutlinePlanningCost(
     outputTokens: output,
     toolCostUsd: 0,
   }, snapshotPricing(stageModel));
+  if (holistic && request.planningPath !== INTEGRATED_BLUEPRINT_PATH) {
+    const prompt = buildHolisticOutlinePrompt(request, model);
+    const execution = integratedStageExecutionConfig(model);
+    const input = estimateTokensFromMessages([{ content: prompt.system }, { content: prompt.user }]);
+    const lowerBoundCredits = stage(execution.billingModel, input, 0);
+    const upperBoundCredits = stage(execution.billingModel, input, outlineOutputTokenBudget(model));
+    const available = availableCredits(entitlement);
+    return { estimatedCredits: upperBoundCredits, lowerBoundCredits, upperBoundCredits,
+      availableCredits: available, projectedBalance: available - upperBoundCredits,
+      allowed: available >= upperBoundCredits, model: model.id, expectedStages: 1 };
+  }
   if (request.planningPath === INTEGRATED_BLUEPRINT_PATH) {
     const creative = integratedStageExecutionConfig(model);
     const extraction = integratedStageExecutionConfig(extractionModel ?? model);
@@ -1751,6 +1766,166 @@ interface Suggestion {
   sourceBlueprintSectionIDs?: string[];
   recipeRequirementIDs?: string[];
   arcObligationEvidence?: Record<string, Array<{ field: "dramaticEvent" | "resultingChange" | "terminalState"; quote: string }>>;
+}
+
+// ---------------------------------------------------------------------------
+// Holistic generation: one creative artifact, deterministic app packaging.
+// ---------------------------------------------------------------------------
+
+export function freshOutlinePlanningState(request: Pick<OutlineFromRecipeRequest, "planningPath">): Record<string, unknown> {
+  return { version: 2, phase: "start",
+    ...(request.planningPath !== INTEGRATED_BLUEPRINT_PATH ? { generationMode: HOLISTIC_OUTLINE_MODE } : {}) };
+}
+
+/** The model receives the entire canonical authored brief, not a series of
+ * summaries or an invented upstream plot. The transport is plain-text JSONL:
+ * each completed line is independently recoverable, with no provider schema
+ * or technical extraction call. */
+export function buildHolisticOutlinePrompt(
+  req: OutlineFromRecipeRequest,
+  model: GenerationModel,
+): { system: string; user: string } {
+  const format = requestedStoryMaterialFormat(req);
+  const existingWords = projectedExpectedWords(req.existingSections ?? []);
+  const isNovel = format === "novel";
+  const outputBudget = outlineOutputTokenBudget(model);
+  const system = [
+    "You are the novelist designing one complete, compelling story from the author's brief. Invent the entire story as a coherent work before writing its ordered outline.",
+    "Treat the recipe, explicit non-negotiables, selected characters, relationships, setting, tone, audience and Story Shape as binding creative direction. Realize the promised events and distinctive premise on the page. Invent freely where the author leaves room. Let the story's own genre and characters drive its choices, discoveries, conflicts, consequences and ending; do not impose a generic moral trajectory or procedural mystery.",
+    "Develop substantial new story beyond the premise. Give characters distinct motives and meaningful actions, exploit the unusual implications of the world, escalate and vary events, and pay off the central promises. Build a complete causal story with a developed middle and a decisive, earned ending appropriate to the brief. No repeated event, recycled dramatic function, filler, or second execution of a resolved climax. Each section must change something and have a reason to exist.",
+    "Each section summary is the complete prose-writing brief: describe all material events and supporting developments in chronological and causal order, including character actions, interactions, decisions, revelations, reversals and consequences as relevant. Write concrete narrative, not advice, compliance commentary, technical labels or a promise to invent the actual plot later. The summary must contain enough distinct material to sustain the proposed container.",
+    isNovel
+      ? "Plan a full-length novel: existing accepted words plus the selected container targets should total 115,000–125,000 words. Use as many genuinely distinct sections as needed, not one per beat. Choose containers by dramatic workload, not to inflate the arithmetic. A scene is one focused movement; a developed scene is several connected movements; a set piece is a sustained complex event; a scene sequence is linked movements; a chapter contains multiple substantial movements. Check the total before output. A synopsis is not a novel outline."
+      : "Develop the complete requested format with appropriately sized sections; do not apply novel-only length or section-count requirements.",
+    "Respect the supplied ordered Story Shape. Each section belongs to one zero-based beat ordinal. Multiple distinct sections may belong to a beat. Cover all outstanding beat work. Continue existing accepted sections without repeating their events or changing their established facts.",
+    "Return only newline-delimited JSON objects, one complete section per line in story order. No markdown fences, wrapper, introduction, or conclusion. Each object uses keys beat, title, summary, event, change, container, pov. Optional function is a dramatic classification only when appropriate; optional requirements lists exact supplied requirement IDs actually realized. Use plain narrative in summary/event/change, not IDs or formatting instructions. Never return database identifiers, section numbers, budgets or a second outline. Escape any internal newlines in the JSON string.",
+    "Use the available output for the whole story, including the ending. Balance detailed summaries with coverage; do not exhaust the response on the opening. Give complex sections more detail than simple ones. No arbitrary per-field character limits beyond the application's existing supported summary length; use complete sentences.",
+  ].join("\n\n");
+  const user = JSON.stringify({
+    recipe: req.recipe,
+    storyShape: { name: req.arcTemplate.name, description: req.arcTemplate.description,
+      relationshipFocus: req.arcTemplate.relationshipFocus, intimacyMilestoneRoles: req.arcTemplate.intimacyMilestoneRoles,
+      beats: req.arcTemplate.beats.map((beat, index) => ({ beat: index, label: beat.label, role: beat.role,
+        description: beat.description, allowedFunctions: arcRoleContract(beat, req.arcTemplate.name).allowedFunctions })) },
+    authorInstructions: req.hint ?? null,
+    existingSections: (req.existingSections ?? []).map(({ storyArcBeatID, ...section }) => ({
+      ...section, beat: req.arcTemplate.beats.findIndex((beat) => beat.id === storyArcBeatID),
+    })),
+    format, availableOutputTokens: outputBudget,
+    containers: NOVEL_CONTAINER_WORD_TARGETS,
+    povOptions: [...ALLOWED_POVS],
+    ...(isNovel ? { existingWords, minimumNewWords: Math.max(0, NOVEL_PREFERRED_MIN_WORDS - existingWords),
+      maximumNewWords: Math.max(0, NOVEL_MAX_WORDS - existingWords) } : {}),
+    authoredRequirements: deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>)
+      .map(({ id, statement }) => ({ id, statement })),
+    exampleRecordShape: { beat: 0, title: "Section title", summary: "Complete sequence of narrative events.",
+      event: "The primary event.", change: "What is different afterward.", container: "scene", pov: "thirdPersonLimited" },
+  });
+  return { system, user };
+}
+
+export interface HolisticPackagingResult {
+  suggestions: Suggestion[];
+  diagnostics: { invalidRecords: number; duplicateRecords: number; omittedRecords: number;
+    unresolvedLabels: number; missingBeatIndexes: number[]; outputExhausted: boolean; rawRecordCount: number;
+    resizedContainers: number; projectedWords: number };
+}
+
+/** Parse complete JSONL records. Also tolerate an array/wrapper from a provider
+ * that ignores the transport instruction. Never guess unknown beat identity,
+ * fabricate story, or silently substitute a different event. */
+export function packageHolisticOutline(
+  content: string, req: OutlineFromRecipeRequest, finishReason?: string,
+): HolisticPackagingResult {
+  const raw = content.trim().replace(/^\x60\x60\x60(?:jsonl?|ndjson)?\s*/i, "").replace(/\s*\x60\x60\x60$/, "");
+  let records: unknown[] = [];
+  let invalidRecords = 0;
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) records = parsed;
+    else if (parsed && Array.isArray(parsed.sections)) records = parsed.sections;
+    else records = [parsed];
+  } catch {
+    for (const line of raw.split(/\r?\n/)) {
+      const candidate = line.trim().replace(/,$/, "");
+      if (!candidate || candidate === "[" || candidate === "]" || candidate.startsWith("\x60\x60\x60")) continue;
+      try { records.push(JSON.parse(candidate)); } catch { invalidRecords++; }
+    }
+  }
+  const suggestions: Suggestion[] = [];
+  let duplicateRecords = 0, omittedRecords = 0, unresolvedLabels = 0, resizedContainers = 0;
+  const seen = new Set<string>();
+  const requirements = new Set(deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>).map(({ id }) => id));
+  const text = (value: unknown): string => typeof value === "string" ? value.trim() : "";
+  for (const record of records) {
+    if (!record || typeof record !== "object" || Array.isArray(record)) { invalidRecords++; continue; }
+    const row = record as Record<string, unknown>;
+    const beatIndex = row.beat;
+    if (typeof beatIndex !== "number" || !Number.isInteger(beatIndex) || beatIndex < 0 || beatIndex >= req.arcTemplate.beats.length) {
+      invalidRecords++; continue;
+    }
+    const beat = req.arcTemplate.beats[beatIndex];
+    const title = text(row.title), summary = text(row.summary), event = text(row.event), change = text(row.change);
+    if (!title || !summary || !event || !change) { invalidRecords++; continue; }
+    // Exact replay only: do not claim lexical similarity can judge literary quality.
+    const fingerprint = JSON.stringify([summary, event, change].map((v) => v.replace(/\s+/g, " ").toLowerCase()));
+    if (seen.has(fingerprint)) { duplicateRecords++; continue; }
+    if (suggestions.length >= MAX_PLANNED_SECTIONS) { omittedRecords++; continue; }
+    seen.add(fingerprint);
+    const selected = text(row.container);
+    const container = (NOVEL_LEAF_CONTAINERS as readonly string[]).includes(selected) ? selected : "scene";
+    const words = allocatedWordBudgetForContainer(container as PlannedAllocationSection["container"]);
+    const label = allocationFunctionForBeat(row.function, beat, req.arcTemplate.name);
+    if (!label.dramaticFunction && text(row.function)) unresolvedLabels++;
+    const coreSummary = event + " " + change;
+    const recipeRequirementIDs = Array.isArray(row.requirements)
+      ? Array.from(new Set(row.requirements.filter((id): id is string => typeof id === "string" && requirements.has(id)))) : [];
+    suggestions.push({ title: title.slice(0, 200), summary, coreSummary, expandedSummary: summary,
+      container, pov: ALLOWED_POVS.has(text(row.pov)) ? text(row.pov) : "thirdPersonLimited",
+      terminalBeat: change, dramaticEvent: event, resultingChange: change, terminalState: change,
+      ...(label.dramaticFunction ? { dramaticFunction: label.dramaticFunction as DramaticFunction } : {}),
+      storyArcBeatID: beat.id, recipeRequirementIDs,
+      allocatedWordBudget: words, plannedWordRange: { minWords: words, maxWords: words, targetWords: words } });
+  }
+  // App order is canonical beat order, and order within each beat is the
+  // author's returned order. Server-derived metadata never rewrites text.
+  const order = new Map(req.arcTemplate.beats.map(({ id }, index) => [id, index]));
+  suggestions.sort((a, b) => order.get(a.storyArcBeatID)! - order.get(b.storyArcBeatID)!);
+  suggestions.forEach((section, position) => {
+    section.position = position;
+    section.sectionID = allocationSectionID(position);
+  });
+  if (requestedStoryMaterialFormat(req) === "novel") {
+    const capacity = () => projectedExpectedWords(suggestions);
+    const existing = projectedExpectedWords(req.existingSections ?? []);
+    while (existing + capacity() > NOVEL_MAX_WORDS) {
+      const biggest = suggestions.filter((section) => section.container !== "scene")
+        .sort((a, b) => (b.allocatedWordBudget ?? 0) - (a.allocatedWordBudget ?? 0))[0];
+      if (!biggest) break;
+      const index = NOVEL_LEAF_CONTAINERS.indexOf(biggest.container as typeof NOVEL_LEAF_CONTAINERS[number]);
+      const container = NOVEL_LEAF_CONTAINERS[index - 1];
+      if (!container) break;
+      const words = NOVEL_CONTAINER_WORD_TARGETS[container];
+      biggest.container = container;
+      biggest.allocatedWordBudget = words;
+      biggest.plannedWordRange = { minWords: words, maxWords: words, targetWords: words };
+      resizedContainers++;
+    }
+  }
+  const covered = new Set([...suggestions, ...(req.existingSections ?? [])].map((section) => section.storyArcBeatID));
+  return { suggestions, diagnostics: { invalidRecords, duplicateRecords, omittedRecords, unresolvedLabels,
+    missingBeatIndexes: req.arcTemplate.beats.flatMap((beat, index) => covered.has(beat.id) ? [] : [index]),
+    outputExhausted: finishReason === "length" || finishReason === "max_tokens",
+    rawRecordCount: records.length, resizedContainers,
+    projectedWords: projectedExpectedWords(suggestions) + projectedExpectedWords(req.existingSections ?? []) } };
+}
+
+export async function holisticCheckpointSettled(db: any, userID: string, runID: string, attemptKey: string): Promise<boolean> {
+  const result = await db.from("generation_provider_attempts").select("status,usage_event_id,settled_charge_credits")
+    .eq("attempt_key", attemptKey).eq("feature_run_id", runID).eq("user_id", userID)
+    .eq("purpose", "outline-suggestion").eq("action", "outline-suggestions-holistic").maybeSingle();
+  return !result.error && !!result.data && result.data.status === "settled" &&
+    (typeof result.data.usage_event_id === "string" || Number(result.data.settled_charge_credits ?? 0) > 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -6454,7 +6629,8 @@ export function isRetryablePlanningCheckpointFailure(run: {
     phase === "allocation_in_progress" ||
     phase === "allocation_response_received" ||
     phase === "allocation_retry_pending" ||
-    Boolean(state.causalArchitectureProviderCheckpoint || state.causalArchitecture || state.allocationProviderCheckpoint);
+    Boolean(state.causalArchitectureProviderCheckpoint || state.causalArchitecture || state.allocationProviderCheckpoint ||
+      (state.generationMode === HOLISTIC_OUTLINE_MODE && state.holisticArtifact));
   if (!hasSettledPlanningCheckpoint || !["outline-plan", "outline-plan-retry", "outline-suggestions"].includes(nextAction)) return false;
   return Number(run.diagnostics?.planningRecoveryAttempts ?? 0) < 1;
 }
@@ -7791,6 +7967,63 @@ export async function runSuggestionJob(
         lease_expires_at: null,
       });
     };
+
+    // New normal app requests use a single creative artifact. The marker is
+    // written at admission, not inferred on resume, so old paid runs retain
+    // their original execution contract and the app retains its existing wire path.
+    if (planningState.generationMode === HOLISTIC_OUTLINE_MODE) {
+      const material = repairStoryMaterialFromRecipe(body.recipe, provenance, requestedStoryMaterialFormat(body));
+      diagnostics = { ...diagnostics, generationMode: HOLISTIC_OUTLINE_MODE, sourceRecipeHash: provenance.sourceRecipeHash,
+        sourceRecipeVersion: provenance.sourceRecipeVersion, recipeObligations, automaticExpansion: "disabled" };
+      await updateRun({ story_material: material, diagnostics });
+      await persistPlanningProvenance(db, body, runId, material, provenance);
+      const prompt = buildHolisticOutlinePrompt(body, model);
+      type HolisticArtifact = { content: string; finishReason?: string; attemptKey: string; hash: string };
+      let artifact = planningState.holisticArtifact as HolisticArtifact | undefined;
+      if (artifact) {
+        if (typeof artifact.content !== "string" || typeof artifact.attemptKey !== "string" ||
+          artifact.hash !== await sha256Hex(artifact.content) ||
+          !await holisticCheckpointSettled(db, userId, runId, artifact.attemptKey)) {
+          throw Object.assign(new Error("Saved holistic outline billing or artifact verification is unresolved; no new generation was dispatched."), { code: "provider_error" });
+        }
+        diagnostics = { ...diagnostics, holisticArtifactReused: true };
+      } else {
+        // A settled charge without its corresponding artifact is not permission
+        // to purchase another outline. The existing billing idempotency key
+        // also fences an interrupted in-flight provider dispatch.
+        if (Number(claimedRun.credit_cost_charged ?? 0) > 0) {
+          throw Object.assign(new Error("Paid holistic outline artifact is unavailable; no duplicate generation was dispatched."), { code: "provider_error" });
+        }
+        planningState = { ...planningState, phase: "holistic_generation", nextAction: "outline-suggestions" };
+        await updateRun({ planning_state: planningState, diagnostics: { ...diagnostics, stage: "holistic_generation" } });
+        const result = await billableCall(prompt.system, prompt.user, outlineOutputTokenBudget(model),
+          undefined, "outline-suggestions-holistic", undefined, model, "outline-suggestions-holistic",
+          async (content, providerResult, context) => {
+            artifact = { content, finishReason: providerResult.finishReason, attemptKey: context.attemptKey,
+              hash: await sha256Hex(content) };
+            planningState = { ...planningState, phase: "holistic_response_received", nextAction: "outline-suggestions", holisticArtifact: artifact };
+            diagnostics = { ...diagnostics, stage: "holistic_response_received" };
+            await updateRun({ planning_state: planningState, diagnostics });
+          });
+        if (!artifact || !result.content?.trim()) throw new Error("Holistic outline returned no durable narrative artifact.");
+      }
+      const packaged = packageHolisticOutline(artifact.content, body, artifact.finishReason);
+      latestProviderCandidate = packaged.suggestions;
+      latestValidSuggestions = packaged.suggestions;
+      diagnostics = markCompletedStage({ ...diagnostics, stage: "holistic_packaged",
+        holisticPackaging: packaged.diagnostics, sectionContractValidated: packaged.suggestions.length > 0,
+        semanticAssessment: "not_run", automaticExpansion: "disabled" }, "outline");
+      planningState = { ...planningState, phase: "holistic_packaged", nextAction: "outline-suggestions" };
+      await updateRun({ suggestions: packaged.suggestions, planning_state: planningState, diagnostics });
+      if (!packaged.suggestions.length && !(body.existingSections ?? []).length) {
+        if (packaged.diagnostics.outputExhausted) throw new OutlineOutputExhaustedError();
+        throw new Error("Holistic outline contained no complete section records; raw artifact retained.");
+      }
+      // Shortfalls, incomplete records and literary quality remain explicit
+      // internal QA; never pad, invent, or buy a replacement automatically.
+      await completeValidatedOutline(packaged.suggestions, []);
+      return;
+    }
 
     // Integrated path: first persist one paid human-readable creative response
     // as the authoritative narrative artifact, then extract it into the
@@ -9530,7 +9763,7 @@ export async function handleOutlineSuggestionRequest(
       if (body.planningPath === INTEGRATED_BLUEPRINT_PATH && !extractionModel) {
         return errorResponse("model_unavailable", `Integrated extraction model is unavailable: ${INTEGRATED_EXTRACTION_PROVIDER_MODEL}`, 422);
       }
-      const estimate = estimateOutlinePlanningCost(body, selectedModel, entitlement, extractionModel ?? undefined);
+      const estimate = estimateOutlinePlanningCost(body, selectedModel, entitlement, extractionModel ?? undefined, true);
       return corsResponse(JSON.stringify({
         estimated_credits: estimate.estimatedCredits,
         lower_bound_credits: estimate.lowerBoundCredits,
@@ -9860,6 +10093,7 @@ export async function handleOutlineSuggestionRequest(
     request_fingerprint: identity.fingerprint,
     request_json: body,
     planning_path: body.planningPath ?? "legacy_v1",
+    planning_state: freshOutlinePlanningState(body),
     status: "pending",
   }).select("id, status, created_at, updated_at, suggestions, warnings, error_code, error, credit_cost_charged, remaining_credits, request_json").maybeSingle();
 
