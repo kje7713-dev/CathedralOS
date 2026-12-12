@@ -120,6 +120,11 @@ final class OutlineSuggestionRecoveryTests: XCTestCase {
         )
     }
 
+    /// Keep wire-string fixtures separate from typed model identifiers.
+    private func modelUUID(_ value: Int) throws -> UUID {
+        try XCTUnwrap(UUID(uuidString: fixtureUUID(value)))
+    }
+
     private func key(for request: OutlineSuggestionRequest) -> String {
         OutlineSuggestionService.idempotencyKey(for: request)
     }
@@ -162,8 +167,8 @@ final class OutlineSuggestionRecoveryTests: XCTestCase {
 
     func testFreshWireRequestChecksRealArcWithoutChangingReconnectIdentity() throws {
         let identity = makeRequest().withModelID("grok-4.3").withReasoningEffort("high")
-        let generation = fixtureUUID(51)
-        let arc = fixtureUUID(52)
+        let generation = try modelUUID(51)
+        let arc = try modelUUID(52)
         let fresh = identity.forNewGeneration(generation, syncedStoryArcID: arc)
         let data = try JSONEncoder().encode(fresh)
         let decoded = try JSONDecoder().decode(OutlineSuggestionRequest.self, from: data)
@@ -181,10 +186,10 @@ final class OutlineSuggestionRecoveryTests: XCTestCase {
 
     func testLineageFallbackCannotSurfaceDifferentProjectOutlineRecipeOrGeneration() throws {
         let identity = makeRequest().withModelID("grok-4.3")
-        let currentGeneration = fixtureUUID(51)
-        let oldRequest = identity.forNewGeneration(currentGeneration, syncedStoryArcID: fixtureUUID(52))
+        let currentGeneration = try modelUUID(51)
+        let oldRequest = identity.forNewGeneration(currentGeneration, syncedStoryArcID: try modelUUID(52))
         let oldJob = OutlineSuggestionJob(
-            runID: fixtureUUID(53).uuidString, status: "failed", suggestions: [], warnings: nil,
+            runID: fixtureUUID(53), status: "failed", suggestions: [], warnings: nil,
             error: nil, errorCode: "provider_outage", sourceRecipe: oldRequest.recipe, creditCostCharged: 4,
             remainingCredits: nil, diagnostics: nil, planningState: nil, attemptCount: nil,
             updatedAt: nil, leaseExpiresAt: nil, request: oldRequest, idempotencyKey: oldRequest.idempotencyKey
@@ -194,19 +199,19 @@ final class OutlineSuggestionRecoveryTests: XCTestCase {
         let outline = try XCTUnwrap(identity.outline_id)
         let recipe = identity.recipe.promptPack.id
         let same = OutlineSuggestionService.idempotencyKey(for: identity, generationID: currentGeneration)
-        let afterDelete = OutlineSuggestionService.idempotencyKey(for: identity, generationID: fixtureUUID(54))
+        let afterDelete = OutlineSuggestionService.idempotencyKey(for: identity, generationID: try modelUUID(54))
         XCTAssertTrue(oldJob.matchesRecoverableIdentity(projectID: project, lineageID: lineage, outlineID: outline, recipeID: recipe, currentRequestKey: same))
         XCTAssertFalse(oldJob.matchesRecoverableIdentity(projectID: project, lineageID: lineage, outlineID: outline, recipeID: recipe, currentRequestKey: afterDelete))
-        XCTAssertFalse(oldJob.matchesRecoverableIdentity(projectID: fixtureUUID(55), lineageID: lineage, outlineID: outline, recipeID: recipe, currentRequestKey: same))
-        XCTAssertFalse(oldJob.matchesRecoverableIdentity(projectID: project, lineageID: fixtureUUID(56), outlineID: outline, recipeID: recipe, currentRequestKey: same))
-        XCTAssertFalse(oldJob.matchesRecoverableIdentity(projectID: project, lineageID: lineage, outlineID: fixtureUUID(57), recipeID: recipe, currentRequestKey: same))
-        XCTAssertFalse(oldJob.matchesRecoverableIdentity(projectID: project, lineageID: lineage, outlineID: outline, recipeID: fixtureUUID(58), currentRequestKey: same))
+        XCTAssertFalse(oldJob.matchesRecoverableIdentity(projectID: try modelUUID(55), lineageID: lineage, outlineID: outline, recipeID: recipe, currentRequestKey: same))
+        XCTAssertFalse(oldJob.matchesRecoverableIdentity(projectID: project, lineageID: try modelUUID(56), outlineID: outline, recipeID: recipe, currentRequestKey: same))
+        XCTAssertFalse(oldJob.matchesRecoverableIdentity(projectID: project, lineageID: lineage, outlineID: try modelUUID(57), recipeID: recipe, currentRequestKey: same))
+        XCTAssertFalse(oldJob.matchesRecoverableIdentity(projectID: project, lineageID: lineage, outlineID: outline, recipeID: try modelUUID(58), currentRequestKey: same))
     }
 
     func testColdAcceptanceReceiptDecodesScopeAndDeletionGap() throws {
-        let outlineID = fixtureUUID(58)
-        let sectionID = fixtureUUID(59)
-        let revision = fixtureUUID(60)
+        let outlineID = try modelUUID(58)
+        let sectionID = try modelUUID(59)
+        let revision = try modelUUID(60)
         let json = try JSONSerialization.data(withJSONObject: [
             "accepted": true, "status": "completed", "outline_id": outlineID.uuidString,
             "accepted_section_ids": [sectionID.uuidString], "accepted_section_content": [],

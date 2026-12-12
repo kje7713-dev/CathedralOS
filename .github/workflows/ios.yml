@@ -3,9 +3,14 @@ name: iOS Build
 on:
   push:
     branches: [ main ]
+  # Stacked PRs also change the app and its test target.
   pull_request:
-    branches: [ main ]
   workflow_dispatch:
+  workflow_call:
+    outputs:
+      validated_sha:
+        description: Exact checkout that passed the simulator tests
+        value: ${{ jobs.build.outputs.validated_sha }}
 
 permissions:
   contents: read
@@ -14,85 +19,107 @@ jobs:
   build:
     name: Build
     runs-on: macos-26
+    outputs:
+      validated_sha: ${{ steps.verified.outputs.sha }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
-      - name: Show Xcode version
-        run: xcodebuild -version
+      - name: Record source and toolchain
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/ios-validation"
+          mkdir -p "$evidence"
+          git rev-parse HEAD | tee "$evidence/commit.txt"
+          test "$(cat "$evidence/commit.txt")" = "$GITHUB_SHA"
+          xcodebuild -version | tee "$evidence/xcode-version.txt"
 
       - name: Resolve simulator destination
         run: |
-          DEST=$(python3 -c "
-          import json, subprocess, sys
-          result = subprocess.run(['xcrun', 'simctl', 'list', 'devices', 'available', '-j'], capture_output=True, text=True)
-          data = json.loads(result.stdout)
-          best = None
-          for runtime, devices in data['devices'].items():
-              if 'com.apple.CoreSimulator.SimRuntime.iOS' not in runtime:
+          set -euo pipefail
+          id="$(xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+          candidates = []
+          for runtime, devices in json.load(sys.stdin)["devices"].items():
+              if ".iOS-" not in runtime:
                   continue
-              for d in devices:
-                  if d.get('isAvailable') and 'iPhone' in d['name']:
-                      if best is None or runtime > best[0]:
-                          best = (runtime, d['name'])
-          if best:
-              print('platform=iOS Simulator,OS=latest,name=' + best[1])
-          else:
-              print('platform=iOS Simulator,OS=latest,name=iPhone 16')
-          ")
-          echo "DESTINATION=$DEST" >> "$GITHUB_ENV"
-          echo "Selected destination: $DEST"
+              version = tuple(map(int, re.findall(r"[0-9]+", runtime.split(".iOS-", 1)[1])))
+              candidates.extend((version, device["udid"]) for device in devices
+                                if device.get("isAvailable") and device["name"].startswith("iPhone"))
+          if not candidates:
+              sys.exit("No available iPhone simulator")
+          print(max(candidates)[1])
+          ')"
+          echo "IOS_DESTINATION=platform=iOS Simulator,id=$id" | tee -a "$GITHUB_ENV" "$RUNNER_TEMP/ios-validation/simulator.txt"
 
-      - name: Set runtime config defaults
-        env:
-          SECRET_SUPABASE_PROJECT_URL: ${{ secrets.SUPABASE_PROJECT_URL }}
-          SECRET_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-          SECRET_PUBLIC_SHARING_BASE_URL: ${{ secrets.PUBLIC_SHARING_BASE_URL }}
+      # No release credentials or live provider calls are needed by this job.
+      - name: Compile app
+        id: app_build
         run: |
-          echo "CI_SUPABASE_PROJECT_URL=${SECRET_SUPABASE_PROJECT_URL:-https://example.supabase.co}" >> "$GITHUB_ENV"
-          echo "CI_SUPABASE_ANON_KEY=${SECRET_SUPABASE_ANON_KEY:-ci-anon-key}" >> "$GITHUB_ENV"
-          echo "CI_PUBLIC_SHARING_BASE_URL=${SECRET_PUBLIC_SHARING_BASE_URL:-https://example.com}" >> "$GITHUB_ENV"
-
-      - name: Build
-        run: |
-          set -o pipefail
+          set -euo pipefail
           xcodebuild build \
-            -project CathedralOSApp.xcodeproj \
-            -scheme CathedralOSApp \
-            -sdk iphonesimulator \
-            -destination "$DESTINATION" \
-            SUPABASE_PROJECT_URL="$CI_SUPABASE_PROJECT_URL" \
-            SUPABASE_ANON_KEY="$CI_SUPABASE_ANON_KEY" \
-            PUBLIC_SHARING_BASE_URL="$CI_PUBLIC_SHARING_BASE_URL" \
-            CODE_SIGNING_ALLOWED=NO
+            -project CathedralOSApp.xcodeproj -scheme CathedralOSApp \
+            -destination "$IOS_DESTINATION" -derivedDataPath "$RUNNER_TEMP/cathedral-simulator" \
+            SUPABASE_PROJECT_URL="" SUPABASE_ANON_KEY="" PUBLIC_SHARING_BASE_URL="" \
+            SKIP_RUNTIME_CONFIG_INJECTION=YES CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee "$RUNNER_TEMP/ios-validation/app-build.log"
 
-      - name: Complete CathedralOSApp XCTest suite
+      - name: Compile app test target
         run: |
-          set -o pipefail
-          xcodebuild test \
-            -project CathedralOSApp.xcodeproj \
-            -scheme CathedralOSApp \
-            -sdk iphonesimulator \
-            -destination "$DESTINATION" \
+          set -euo pipefail
+          xcodebuild build-for-testing \
+            -project CathedralOSApp.xcodeproj -scheme CathedralOSApp \
+            -destination "$IOS_DESTINATION" -derivedDataPath "$RUNNER_TEMP/cathedral-simulator" \
+            -resultBundlePath "$RUNNER_TEMP/ios-validation/test-build.xcresult" \
+            SUPABASE_PROJECT_URL="" SUPABASE_ANON_KEY="" PUBLIC_SHARING_BASE_URL="" \
+            SKIP_RUNTIME_CONFIG_INJECTION=YES CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee "$RUNNER_TEMP/ios-validation/test-build.log"
+
+      - name: Run complete CathedralOSApp XCTest suite
+        run: |
+          set -euo pipefail
+          xcodebuild test-without-building \
+            -project CathedralOSApp.xcodeproj -scheme CathedralOSApp \
+            -destination "$IOS_DESTINATION" -derivedDataPath "$RUNNER_TEMP/cathedral-simulator" \
             -parallel-testing-enabled NO \
-            SUPABASE_PROJECT_URL="" \
-            SUPABASE_ANON_KEY="" \
-            PUBLIC_SHARING_BASE_URL="" \
-            SKIP_RUNTIME_CONFIG_INJECTION=YES \
-            CODE_SIGNING_ALLOWED=NO
+            -resultBundlePath "$RUNNER_TEMP/ios-validation/app-tests.xcresult" \
+            2>&1 | tee "$RUNNER_TEMP/ios-validation/app-tests.log"
+
+      - name: Verify outline, acceptance, and local recovery cases actually passed
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/ios-validation"
+          xcrun xcresulttool get test-results tests --path "$evidence/app-tests.xcresult" > "$evidence/app-tests.json"
+          python3 scripts/verify-ios-test-results.py app "$evidence/app-tests.json"
 
       - name: StoreKit regression XCTest suites
+        if: ${{ !cancelled() && steps.app_build.outcome == 'success' }}
         run: |
-          set -o pipefail
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/ios-validation"
           xcodebuild test \
-            -project CathedralOSApp.xcodeproj \
-            -scheme CathedralOSStoreKitTests \
-            -sdk iphonesimulator \
-            -destination "$DESTINATION" \
-            -parallel-testing-enabled NO \
-            SUPABASE_PROJECT_URL="" \
-            SUPABASE_ANON_KEY="" \
-            PUBLIC_SHARING_BASE_URL="" \
-            SKIP_RUNTIME_CONFIG_INJECTION=YES \
-            CODE_SIGNING_ALLOWED=NO
+            -project CathedralOSApp.xcodeproj -scheme CathedralOSStoreKitTests \
+            -destination "$IOS_DESTINATION" -derivedDataPath "$RUNNER_TEMP/cathedral-simulator" \
+            -parallel-testing-enabled NO -resultBundlePath "$evidence/storekit-tests.xcresult" \
+            SUPABASE_PROJECT_URL="" SUPABASE_ANON_KEY="" PUBLIC_SHARING_BASE_URL="" \
+            SKIP_RUNTIME_CONFIG_INJECTION=YES CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee "$evidence/storekit-tests.log"
+          xcrun xcresulttool get test-results tests --path "$evidence/storekit-tests.xcresult" > "$evidence/storekit-tests.json"
+          python3 scripts/verify-ios-test-results.py storekit "$evidence/storekit-tests.json"
+
+      - name: Save simulator logs and result bundles
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-validation-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ios-validation/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Record validated commit
+        id: verified
+        run: printf 'sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
