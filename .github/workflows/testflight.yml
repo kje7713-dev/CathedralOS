@@ -7,51 +7,33 @@ permissions:
   contents: read
 
 jobs:
+  ios-validation:
+    name: Verify iOS before uploading
+    uses: ./.github/workflows/ios.yml
+
   testflight:
     name: Archive & Upload to TestFlight
+    needs: ios-validation
     runs-on: macos-26
 
     steps:
+      - name: Verify the exact release commit passed iOS validation
+        env:
+          VALIDATED_SHA: ${{ needs.ios-validation.outputs.validated_sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$VALIDATED_SHA" != "$GITHUB_SHA" ]]; then
+            echo "::error::The signed build must use the exact commit that passed iOS validation."
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
 
       - name: Show Xcode version
         run: xcodebuild -version
-
-      # Run the recovery preservation gate on the exact source being signed.
-      # No production credentials or generation calls are needed for this fixture.
-      - name: Gate TestFlight on the local recovery regression tests
-        run: |
-          set -euo pipefail
-          SIMULATOR_ID="$(xcrun simctl list devices available -j | python3 -c '
-          import json, re, sys
-          data = json.load(sys.stdin)["devices"]
-          candidates = []
-          for runtime, devices in data.items():
-              if ".iOS-" not in runtime:
-                  continue
-              version = tuple(map(int, re.findall(r"[0-9]+", runtime.split(".iOS-", 1)[1])))
-              candidates.extend((version, device["udid"]) for device in devices
-                                if device.get("isAvailable") and device["name"].startswith("iPhone"))
-          if not candidates:
-              sys.exit("No available iPhone simulator for the recovery gate")
-          print(max(candidates)[1])
-          ')"
-          xcodebuild test \
-            -project CathedralOSApp.xcodeproj \
-            -scheme CathedralOSApp \
-            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
-            -parallel-testing-enabled NO \
-            -only-testing:CathedralOSAppTests/LocalDurabilityReleaseGateTests \
-            SUPABASE_PROJECT_URL=https://example.invalid \
-            SUPABASE_ANON_KEY=ci-no-network \
-            PUBLIC_SHARING_BASE_URL=https://example.invalid \
-            CODE_SIGNING_ALLOWED=NO 2>&1 | tee local-durability-gate.log
-          for test in testForcedStoreOpenFailurePreservesOriginalAndUnsyncedRecoveryRows \
-                      testMissingVerifiedDraftBackupKeepsBothWorkingRowsAndBlocksCloudRestore \
-                      testSaveVerifiesLocalCopyBeforeCheckingCloud; do
-            grep -F "$test]' passed" local-durability-gate.log
-          done
 
       # Ruby version is pinned so gem installs are reproducible
       - name: Set up Ruby
