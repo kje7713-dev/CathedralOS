@@ -7798,7 +7798,7 @@ export async function runSuggestionJob(
         providerOptions: {
           responseFormat,
           ...(supportsCustomTemperature(stageModel) ? { temperature: 0.7 } : {}),
-          reasoningEffort: action === "outline-suggestions-delegated-creative" ? (body.reasoningEffort ?? (stageModel.id === DELEGATED_CREATIVE_MODEL ? "high" : undefined))
+          reasoningEffort: action === "outline-suggestions-delegated-creative" ? ((stageModel.id === DELEGATED_CREATIVE_MODEL ? "high" : body.reasoningEffort))
             : action === "outline-suggestions-delegated-development" ? "medium"
             : action === "outline-suggestions-delegated-metadata" ? "low"
             : isIntegratedExtraction ? INTEGRATED_EXTRACTION_REASONING_EFFORT
@@ -7830,7 +7830,7 @@ export async function runSuggestionJob(
             sendsCompletionLimit: stageServiceTier !== "fast",
             outputLimit: executionMaxOutputTokens,
             billingOutputBudget: executionMaxOutputTokens,
-            ...(action === "outline-suggestions-delegated-creative" ? { reasoningEffort: body.reasoningEffort ?? (stageModel.id === DELEGATED_CREATIVE_MODEL ? "high" : undefined), timeoutMs: stageModel.id === DELEGATED_CREATIVE_MODEL ? DELEGATED_CREATIVE_TIMEOUT_MS : OUTLINE_PROVIDER_TIMEOUT_MS } : {}),
+            ...(action === "outline-suggestions-delegated-creative" ? { reasoningEffort: (stageModel.id === DELEGATED_CREATIVE_MODEL ? "high" : body.reasoningEffort), timeoutMs: stageModel.id === DELEGATED_CREATIVE_MODEL ? DELEGATED_CREATIVE_TIMEOUT_MS : OUTLINE_PROVIDER_TIMEOUT_MS } : {}),
           },
         },
         onProviderSuccess: async (providerResult) => {
