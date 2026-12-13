@@ -126,17 +126,17 @@ export const HOLISTIC_OUTLINE_MODE = "holistic_v1";
 export const DELEGATED_OUTLINE_MODE = "delegated_v1";
 export const DELEGATED_CREATIVE_MODEL = "grok-4.7";
 export const DELEGATED_DEVELOPMENT_MODEL = "gpt-6-luna";
-export const DELEGATED_METADATA_MODEL = "gpt-5.4-mini";
+export const DELEGATED_METADATA_MODEL = "gpt-5.4";
 export const DELEGATED_CREATIVE_TIMEOUT_MS = 350_000;
 export const DELEGATED_GROK_OUTPUT_TOKENS = 64_000;
 export const DELEGATED_DEVELOPMENT_OUTPUT_TOKENS = 48_000;
-export const DELEGATED_METADATA_OUTPUT_TOKENS = 16_000;
+export const DELEGATED_METADATA_OUTPUT_TOKENS = 32_000;
 type DelegatedModels = { creative: GenerationModel; development: GenerationModel; metadata: GenerationModel };
-async function resolveDelegatedModels(db: any, creativeID: string): Promise<DelegatedModels> {
+async function resolveDelegatedModels(db: any, creativeID: string, technicalID = DELEGATED_METADATA_MODEL): Promise<DelegatedModels> {
   const store = new SupabaseGenerationModelStore(db);
   const creative = await store.getEnabledModelById(creativeID);
   const development = await store.getEnabledModelById(DELEGATED_DEVELOPMENT_MODEL);
-  const metadata = await store.getEnabledModelById(DELEGATED_METADATA_MODEL);
+  const metadata = await store.getEnabledModelById(technicalID);
   if (!creative || !development || !metadata) throw new Error("Required delegated outline model is unavailable");
   return { creative, development, metadata };
 }
@@ -1276,13 +1276,16 @@ export function estimateOutlinePlanningCost(
   if (delegated && request.planningPath !== INTEGRATED_BLUEPRINT_PATH) {
     const creativeOutput = delegatedCreativeOutputBudget(delegated.creative);
     const developmentOutput = delegatedDevelopmentOutputBudget(delegated.development);
-    const prompt = buildHolisticOutlinePrompt(request, delegated.creative, creativeOutput);
-    const input = estimateTokensFromMessages([{ content: prompt.system }, { content: prompt.user }]);
-    const metadataOutput = delegatedMetadataOutputBudget(delegated.metadata);
+    const technicalOutput = delegatedMetadataOutputBudget(delegated.metadata);
+    const creativePrompt = buildHolisticOutlinePrompt(request, delegated.creative, creativeOutput);
+    const creativeInput = estimateTokensFromMessages([{ content: creativePrompt.system }, { content: creativePrompt.user }]);
+    const developmentPrompt = buildDelegatedDevelopmentPrompt(request, "[creative treatment]");
+    const developmentInput = estimateTokensFromMessages([{ content: developmentPrompt.system }, { content: developmentPrompt.user }]);
+    const technicalPrompt = buildOutlineStructurePrompt(request, "[creative treatment]", "[developed treatment]", technicalOutput);
+    const technicalInput = estimateTokensFromMessages([{ content: technicalPrompt.system }, { content: technicalPrompt.user }]);
     const models = [delegated.creative, delegated.development, delegated.metadata];
-    // A damaged creative response may be supplied verbatim alongside recovered records.
-    const inputs = [input, input + 2 * creativeOutput, input + creativeOutput + developmentOutput];
-    const outputs = [creativeOutput, developmentOutput, metadataOutput];
+    const inputs = [creativeInput, developmentInput, technicalInput];
+    const outputs = [creativeOutput, developmentOutput, technicalOutput];
     const costs = (withOutput: boolean) => models.reduce((sum, m, i) =>
       sum + stage(integratedStageExecutionConfig(m).billingModel, inputs[i], withOutput ? outputs[i] : 0), 0);
     const lowerBoundCredits = costs(false), upperBoundCredits = costs(true), available = availableCredits(entitlement);
@@ -1811,7 +1814,7 @@ interface Suggestion {
 export function freshOutlinePlanningState(request: Pick<OutlineFromRecipeRequest, "planningPath" | "modelID" | "reasoningEffort">): Record<string, unknown> {
   return { version: 2, phase: "start",
     ...(request.planningPath !== INTEGRATED_BLUEPRINT_PATH ? { generationMode: DELEGATED_OUTLINE_MODE,
-      stageModels: { creative: request.modelID ?? DELEGATED_CREATIVE_MODEL, development: DELEGATED_DEVELOPMENT_MODEL, metadata: DELEGATED_METADATA_MODEL } } : {}) };
+      stageModels: { creative: request.modelID ?? DELEGATED_CREATIVE_MODEL, development: DELEGATED_DEVELOPMENT_MODEL, metadata: DELEGATED_METADATA_MODEL }, delegatedContractVersion: 3 } : {}) };
 }
 
 /** Call 1: create the creative outline in narrative form. The model receives
@@ -1858,20 +1861,23 @@ export function buildHolisticOutlinePrompt(
   return { system, user };
 }
 
-/** Call 2: convert the complete creative outline into the canonical JSONL
- * section contract. This call structures the story; it must not invent a
- * replacement story or silently omit the recipe's required material. */
+/** Technical stage: convert the creative and developed narrative into the canonical section contract.
+ * This stage owns structure, classification, requirement mapping and budgets; it must not invent a replacement story. */
 export function buildOutlineStructurePrompt(
   req: OutlineFromRecipeRequest,
   creativeOutline: string,
-  outputBudget: number,
+  developedNarrativeOrBudget: string | number,
+  outputBudgetMaybe?: number,
 ): { system: string; user: string } {
+  const developedNarrative = typeof developedNarrativeOrBudget === "number" ? "" : developedNarrativeOrBudget;
+  const outputBudget = typeof developedNarrativeOrBudget === "number" ? developedNarrativeOrBudget : (outputBudgetMaybe ?? outlineOutputTokenBudget({} as GenerationModel));
   return {
     system: [
-      "Convert the supplied creative outline into the canonical outline structure.",
-      "Preserve its events, character actions, consequences, order, recipe requirements and ending. Do not replace, shorten into a synopsis, or independently redesign the story.",
-      "Return only newline-delimited JSON objects, one complete section per line in story order. Each object uses beat as the zero-based integer ordinal of its Story Shape beat (0 through N-1), title, summary, event, change, container and pov. Never use a beat label, UUID, or string in place of the integer ordinal. Optional function is a supported dramatic classification only when accurate; optional requirements contains exact supplied requirement IDs realized by that section.",
-      "Ensure every supplied Story Shape beat is covered, preserve distinct supporting events, and choose containers by narrative workload. Never return database identifiers, budgets or technical commentary. Escape internal newlines in JSON strings.",
+      "You are the technical outline editor. Convert the supplied complete creative treatment and Luna development treatment into the canonical outline structure.",
+      "Preserve the creative treatment and development exactly: events, character actions, relationships, consequences, order, tone, identity requirements and ending are authored material, not suggestions to simplify. Do not invent creative events, moralize, sanitize, or replace the story.",
+      "Return only newline-delimited JSON objects, one complete section per line in story order. Each object uses beat as the zero-based integer ordinal of its Story Shape beat (0 through N-1), title, summary, event, change, container and pov. Never use a beat label, UUID, or string in place of the integer ordinal. Optional function is a supported dramatic classification only when accurate; optional requirements contains exact supplied requirement IDs demonstrably realized by that section.",
+      "Preserve distinct supporting events and causal developments. Choose containers by actual dramatic workload, not uniform quotas or arithmetic inflation. Assign the canonical word allocation without changing narrative content. Ensure all recipe obligations and Story Shape beats represented in the supplied material remain traceable.",
+      "This is technical packaging, not creative development. If the supplied material is genuinely missing a required event, leave the gap represented in diagnostics-compatible structure rather than inventing filler. Escape internal newlines in JSON strings.",
     ].join("\n\n"),
     user: JSON.stringify({
       recipe: req.recipe,
@@ -1879,6 +1885,7 @@ export function buildOutlineStructurePrompt(
       format: requestedStoryMaterialFormat(req),
       existingSections: req.existingSections ?? [],
       creativeOutline,
+      developedNarrative,
       availableOutputTokens: outputBudget,
       containers: NOVEL_CONTAINER_WORD_TARGETS,
       authoredRequirements: deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>)
@@ -2048,23 +2055,53 @@ export function delegatedDevelopmentOutputBudget(model: GenerationModel): number
 export function delegatedMetadataOutputBudget(model: GenerationModel): number {
   return cappedDelegatedBudget(model, DELEGATED_METADATA_OUTPUT_TOKENS);
 }
+export function delegatedNeedsTargetedDevelopment(
+  req: OutlineFromRecipeRequest,
+  projectedWords: number,
+  missingBeatIndexes: number[],
+): boolean {
+  return missingBeatIndexes.length > 0 ||
+    (requestedStoryMaterialFormat(req) === "novel" && projectedWords < NOVEL_PREFERRED_MIN_WORDS);
+}
 export function buildDelegatedDevelopmentPrompt(
   req: OutlineFromRecipeRequest,
-  sections: Suggestion[],
-  missingBeatIndexes: number[] = [],
-  incompleteCreativeArtifact?: string,
+  creativeOutlineOrSections: string | Suggestion[],
+  currentProjectedWordsOrMissing: number | number[] = 0,
+  exactDeficitWordsOrArtifact: number | string = 0,
 ) {
+  const legacyCall = Array.isArray(currentProjectedWordsOrMissing);
+  const currentProjectedWords = legacyCall
+    ? projectedExpectedWords(creativeOutlineOrSections as Suggestion[]) + projectedExpectedWords(req.existingSections ?? [])
+    : currentProjectedWordsOrMissing;
+  const exactDeficitWords = typeof exactDeficitWordsOrArtifact === "number" ? exactDeficitWordsOrArtifact : 0;
+  const incompleteCreativeArtifact = typeof exactDeficitWordsOrArtifact === "string" ? exactDeficitWordsOrArtifact : undefined;
   const isNovel = requestedStoryMaterialFormat(req) === "novel";
-  const currentWords = projectedExpectedWords(sections) + projectedExpectedWords(req.existingSections ?? []);
-  const minimumAdditionalWords = isNovel ? Math.max(0, NOVEL_PREFERRED_MIN_WORDS - currentWords) : 0;
-  const maximumAdditionalWords = isNovel ? Math.max(0, NOVEL_MAX_WORDS - currentWords) : null;
+  const creativeOutline = typeof creativeOutlineOrSections === "string"
+    ? creativeOutlineOrSections
+    : creativeOutlineOrSections.map((section) => `${section.title}: ${section.summary}`).join("\n");
+  const existingWords = projectedExpectedWords(req.existingSections ?? []);
+  const minimumAdditionalWords = isNovel
+    ? Math.max(0, exactDeficitWords || NOVEL_PREFERRED_MIN_WORDS - currentProjectedWords)
+    : 0;
+  const maximumAdditionalWords = isNovel ? Math.max(0, NOVEL_MAX_WORDS - currentProjectedWords) : null;
   return {
-    system: "Develop the supplied outline into rich prose-writing briefs. Preserve the primary events, consequences, sequence, character choices, tone, ending and all authored non-negotiables. Do not sanitize, moralize, repeat or replace the story. For existing sectionID records, add substantial supporting events, interactions, reversals and causal detail proportional to the section's workload; the server retains the original narrative verbatim, so provide new complementary developments rather than a restatement. First complete missing beat work and genuine novel-length deficits. Add as many distinct new causal events as needed to cover missingBeatIndexes and reach minimumAdditionalWords within maximumAdditionalWords; never pad or inflate container labels. For additions within an already represented beat, supply afterSectionID referencing an original section in that beat; only add to represented beats when a novel-length deficit exists. New records use beat, title, summary, event, change, container, pov and afterSectionID when required. Use incompleteCreativeArtifact when supplied as source material, not permission to replace existing events. Prioritize completing the story, then deepen existing sections. Each recovery record must supply genuine narrative development, not placeholders. Return newline-delimited JSON only, with no wrapper, markdown or technical commentary. Existing records use sectionID and supportingDetail; recovery records use beat and the complete fields. Complete the story within the output budget, with supportingDetail proportional to the available space; original summary plus supportingDetail and each new summary must fit within 6000 characters.",
-    user: JSON.stringify({ recipe: req.recipe, authorInstructions: req.hint, storyShape: req.arcTemplate,
-      existingSections: req.existingSections ?? [], sections: sections.map(({ sectionID, title, summary, dramaticEvent, resultingChange, container, allocatedWordBudget }) =>
-        ({ sectionID, title, summary, dramaticEvent, resultingChange, container, allocatedWordBudget })),
-      missingBeatIndexes, minimumAdditionalWords, maximumAdditionalWords, containers: NOVEL_CONTAINER_WORD_TARGETS,
-      ...(incompleteCreativeArtifact ? { incompleteCreativeArtifact } : {}) }),
+    system: [
+      "You are the development novelist. Substantially develop Grok's complete creative treatment into a full-length story outline while preserving its creative direction.",
+      "Add actual distinct events, character interactions, secondary conflicts, subplots, discoveries, reversals, decisions and causal consequences. Do not merely restate, classify or convert the treatment into JSON. Do not replace authored premise facts, characters, relationships or non-negotiables.",
+      isNovel ? "For novel format, develop enough material for a projected 115,000–125,000 words. Meet the exact remaining development requirement in the supplied target without filler, repeated events, artificial container inflation or relabeling scenes as chapters." : "Develop the requested format to its appropriate length; do not apply novel-only targets.",
+      "Preserve every existing creative event and the ending. Prioritize recipe obligations first, then supplement with coherent supporting material. Resolve omissions or contradictions by adding targeted causal development, never by flattening or sanitizing the story.",
+      "Return a readable narrative development treatment, not JSON, metadata, compliance commentary or a promise to write later. Include the complete source treatment plus the new developments in story order so the technical editor can package it without guessing.",
+    ].join("\n\n"),
+    user: JSON.stringify({
+      recipe: req.recipe, authorInstructions: req.hint, storyShape: req.arcTemplate, format: requestedStoryMaterialFormat(req),
+      existingSections: req.existingSections ?? [], creativeOutline,
+      existingProjectedWords: currentProjectedWords, existingAcceptedWords: existingWords,
+      minimumAdditionalWords, maximumAdditionalWords,
+      ...(incompleteCreativeArtifact ? { incompleteCreativeArtifact } : {}),
+      containers: NOVEL_CONTAINER_WORD_TARGETS,
+      authoredRequirements: deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>)
+        .map(({ id, statement }) => ({ id, statement })),
+    }),
   };
 }
 export function buildDelegatedMetadataPrompt(req: OutlineFromRecipeRequest, sections: Suggestion[]) {
@@ -8274,8 +8311,10 @@ export async function runSuggestionJob(
     // written at admission, not inferred on resume, so old paid runs retain
     // their original execution contract and the app retains its existing wire path.
     if (planningState.generationMode === DELEGATED_OUTLINE_MODE) {
-      const models = dependencies.delegatedModels ?? await resolveDelegatedModels(db, selectedModelID!);
       const expected = planningState.stageModels as Record<string, string> | undefined;
+      const modernDelegatedContract = planningState.delegatedContractVersion === 3;
+      const technicalModelID = modernDelegatedContract ? DELEGATED_METADATA_MODEL : (expected?.metadata ?? DELEGATED_METADATA_MODEL);
+      const models = dependencies.delegatedModels ?? await resolveDelegatedModels(db, selectedModelID!, technicalModelID);
       if (!expected || expected.creative !== models.creative.id || expected.development !== models.development.id ||
         expected.metadata !== models.metadata.id) throw new Error("Persisted delegated model identity mismatch");
       type Artifact = { content: string; hash: string; attemptKey: string; finishReason?: string; modelID: string };
@@ -8285,10 +8324,9 @@ export async function runSuggestionJob(
         delegatedModels: expected };
       await updateRun({ story_material: material, diagnostics });
       await persistPlanningProvenance(db, body, runId, material, provenance);
-      const getStage = async (stage: keyof DelegatedModels, prompt: { system: string; user: string }, output: number): Promise<Artifact> => {
+      const getStage = async (stage: string, stageModel: GenerationModel, prompt: { system: string; user: string }, output: number): Promise<Artifact> => {
         const action = "outline-suggestions-delegated-" + stage;
         const field = "delegatedArtifact_" + stage;
-        const stageModel = models[stage];
         const stored = planningState[field] as Artifact | undefined;
         if (stored) {
           if (stored.modelID !== stageModel.id || typeof stored.content !== "string" ||
@@ -8320,81 +8358,97 @@ export async function runSuggestionJob(
         await updateRun({ diagnostics });
         return received;
       };
+      if (!modernDelegatedContract) {
+        // Historical delegated_v1 runs used Luna for JSON conversion and the
+        // mini model for advisory review. Keep those paid artifacts resumable
+        // without reinterpreting them under the new narrative contract.
+        const creativeOutput = delegatedCreativeOutputBudget(models.creative);
+        const developmentOutput = delegatedDevelopmentOutputBudget(models.development);
+        const metadataOutput = delegatedMetadataOutputBudget(models.metadata);
+        const creative = await getStage("creative", models.creative, buildHolisticOutlinePrompt(body, models.creative, creativeOutput), creativeOutput);
+        const structure = await getStage("development", models.development, buildOutlineStructurePrompt(body, creative.content, developmentOutput), developmentOutput);
+        if (isExhaustedDelegatedArtifact(structure.finishReason)) throw new OutlineOutputExhaustedError();
+        const packaged = packageHolisticOutline(structure.content, body, structure.finishReason);
+        const review = await getStage("metadata", models.metadata, buildOutlineReviewPrompt(body, packaged.suggestions, creative.content), metadataOutput);
+        if (isExhaustedDelegatedArtifact(review.finishReason)) throw new OutlineOutputExhaustedError();
+        const recovered = recoverDelegatedDevelopmentSections(body, packaged.suggestions, review.content, packaged.diagnostics.missingBeatIndexes);
+        const coverage = new Set([...recovered, ...(body.existingSections ?? [])].map((section) => section.storyArcBeatID));
+        const missing = body.arcTemplate.beats.flatMap((beat, index) => coverage.has(beat.id) ? [] : [index]);
+        if (missing.length > 0) throw Object.assign(new Error("Historical delegated outline remains incomplete after review."), { code: "allocation_budget_constraint" });
+        diagnostics = { ...diagnostics, stage: "delegated_packaged", holisticPackaging: packaged.diagnostics,
+          delegatedReviewApplied: true, delegatedLegacyContract: true, delegatedFinalCoverage: { missingBeatIndexes: missing, projectedWords: projectedExpectedWords(recovered) } };
+        await updateRun({ suggestions: recovered, diagnostics, planning_state: planningState });
+        await completeValidatedOutline(recovered, []);
+        return;
+      }
       const creativeOutput = delegatedCreativeOutputBudget(models.creative);
-      const creative = await getStage("creative", buildHolisticOutlinePrompt(body, models.creative, creativeOutput), creativeOutput);
-      const structure = await getStage("development", buildOutlineStructurePrompt(
-        body, creative.content, delegatedDevelopmentOutputBudget(models.development)
-      ), delegatedDevelopmentOutputBudget(models.development));
-      if (isExhaustedDelegatedArtifact(structure.finishReason)) throw new OutlineOutputExhaustedError();
-      const packaged = packageHolisticOutline(structure.content, body, structure.finishReason);
+      const developmentOutput = delegatedDevelopmentOutputBudget(models.development);
+      const technicalOutput = delegatedMetadataOutputBudget(models.metadata);
+      const creative = await getStage("creative", models.creative, buildHolisticOutlinePrompt(body, models.creative, creativeOutput), creativeOutput);
+      const beforeDevelopmentWords = projectedExpectedWords(body.existingSections ?? []);
+      const development = await getStage("development", models.development, buildDelegatedDevelopmentPrompt(
+        body, creative.content, beforeDevelopmentWords
+      ), developmentOutput);
+      if (isExhaustedDelegatedArtifact(development.finishReason)) throw new OutlineOutputExhaustedError();
+      const technical = await getStage("metadata", models.metadata, buildOutlineStructurePrompt(
+        body, creative.content, development.content, technicalOutput
+      ), technicalOutput);
+      if (isExhaustedDelegatedArtifact(technical.finishReason)) throw new OutlineOutputExhaustedError();
+      let packaged = packageHolisticOutline(technical.content, body, technical.finishReason);
+      const initialPackaged = packaged;
       latestProviderCandidate = latestValidSuggestions = packaged.suggestions;
-      diagnostics = { ...diagnostics, holisticPackaging: packaged.diagnostics };
-      await updateRun({ suggestions: packaged.suggestions, diagnostics });
-      // A partial creative artifact is still useful paid work. Even when
-      // packaging recovered no complete records, let the already-planned
-      // development stage supply explicitly indexed beat records rather than
-      // surfacing a recoverable planning failure to the user. The downstream
-      // completion guard still rejects an actually empty recovered result.
-      let review: Artifact | undefined;
-      let reviewSkipped = false;
-      try {
-        review = await getStage("metadata", buildOutlineReviewPrompt(
-          body, packaged.suggestions, creative.content
-        ), delegatedMetadataOutputBudget(models.metadata));
-      } catch (error) {
-        if (!isAdvisoryReviewFailure(error)) throw error;
-        reviewSkipped = true;
+      await updateRun({ suggestions: packaged.suggestions, diagnostics: { ...diagnostics, holisticPackaging: packaged.diagnostics } });
+
+      // A short or incomplete technical package is recoverable. Ask Luna only
+      // for the exact deficit, then run the already-designated technical model
+      // again to package the additive development. Do not buy this path when
+      // the first package already satisfies the format.
+      const initialWords = packaged.diagnostics.projectedWords;
+      const novel = requestedStoryMaterialFormat(body) === "novel";
+      const needsTargetedDevelopment = delegatedNeedsTargetedDevelopment(
+        body, initialWords, packaged.diagnostics.missingBeatIndexes
+      );
+      let recovery: Artifact | undefined;
+      if (needsTargetedDevelopment) {
+        const deficit = novel ? Math.max(0, NOVEL_PREFERRED_MIN_WORDS - initialWords) : 0;
+        recovery = await getStage("development_recovery", models.development, buildDelegatedDevelopmentPrompt(
+          body, creative.content + "\n\nDEVELOPED TREATMENT:\n" + development.content, initialWords, deficit
+        ), developmentOutput);
+        if (isExhaustedDelegatedArtifact(recovery.finishReason)) throw new OutlineOutputExhaustedError();
+        const repackaged = await getStage("technical_recovery", models.metadata, buildOutlineStructurePrompt(
+          body, creative.content, development.content + "\n\nTARGETED DEVELOPMENT:\n" + recovery.content, technicalOutput
+        ), technicalOutput);
+        if (isExhaustedDelegatedArtifact(repackaged.finishReason)) throw new OutlineOutputExhaustedError();
+        packaged = packageHolisticOutline(repackaged.content, body, repackaged.finishReason);
+        latestProviderCandidate = latestValidSuggestions = packaged.suggestions;
       }
-      // A development artifact may be partial when the creative pass was
-      // exhausted, but the review/supplement pass must itself be complete
-      // before it can be used to finish the outline. Never complete from a
-      // paid, truncated review artifact or from a skipped review that was
-      // needed to recover an exhausted structure artifact.
-      if (review && isExhaustedDelegatedArtifact(review.finishReason)) {
-        throw new OutlineOutputExhaustedError();
-      }
-      if (!review && isExhaustedDelegatedArtifact(structure.finishReason)) {
-        throw new OutlineOutputExhaustedError();
-      }
-      const missingBeatIndexes = packaged.diagnostics.missingBeatIndexes;
-      const developed = review
-        ? recoverDelegatedDevelopmentSections(body, packaged.suggestions, review.content, missingBeatIndexes)
-        : packaged.suggestions;
+      const developed = packaged.suggestions;
       latestProviderCandidate = latestValidSuggestions = developed;
-      diagnostics = { ...diagnostics, delegatedDevelopmentCount: developed.filter((section) => {
-          const original = packaged.suggestions.find((item) => item.sectionID === section.sectionID);
-          return original !== undefined && section.expandedSummary !== original.expandedSummary;
-        }).length,
-        delegatedDevelopmentFinishReason: structure.finishReason ?? null,
-        delegatedReviewFinishReason: review?.finishReason ?? null,
-        delegatedRecoveredBeatCount: Math.max(0, developed.length - packaged.suggestions.length),
-        delegatedCreativeShortfall: {
-          missingBeatIndexes,
-          projectedWords: packaged.diagnostics.projectedWords,
-          outputExhausted: packaged.diagnostics.outputExhausted,
-        } };
       const finalCoverage = new Set([...developed, ...(body.existingSections ?? [])].map((section) => section.storyArcBeatID));
       const finalMissingBeatIndexes = body.arcTemplate.beats.flatMap((beat, index) => finalCoverage.has(beat.id) ? [] : [index]);
       const finalWords = projectedExpectedWords(developed) + projectedExpectedWords(body.existingSections ?? []);
-      diagnostics = { ...diagnostics, delegatedFinalCoverage: {
-        missingBeatIndexes: finalMissingBeatIndexes, projectedWords: finalWords,
-        novelDeficitWords: requestedStoryMaterialFormat(body) === "novel" ? Math.max(0, NOVEL_PREFERRED_MIN_WORDS - finalWords) : 0,
-      } };
+      diagnostics = { ...diagnostics, delegatedDevelopmentCount: recovery ? 1 : 0,
+        delegatedDevelopmentFinishReason: development.finishReason ?? null,
+        delegatedTechnicalFinishReason: technical.finishReason ?? null,
+        delegatedRecoveredBeatCount: Math.max(0, developed.length - initialPackaged.suggestions.length),
+        delegatedTargetedDevelopment: needsTargetedDevelopment,
+        delegatedProjectedWords: { beforeDevelopment: beforeDevelopmentWords, afterDevelopment: initialWords, final: finalWords },
+        delegatedSectionsAdded: Math.max(0, developed.length - initialPackaged.suggestions.length),
+        delegatedRequirementCorrections: packaged.suggestions.reduce((n, section) => n + (section.recipeRequirementIDs?.length ?? 0), 0),
+        delegatedFinalCoverage: { missingBeatIndexes: finalMissingBeatIndexes, projectedWords: finalWords,
+          novelDeficitWords: novel ? Math.max(0, NOVEL_PREFERRED_MIN_WORDS - finalWords) : 0 },
+        holisticPackaging: packaged.diagnostics };
       await updateRun({ suggestions: developed, diagnostics });
-      if (finalMissingBeatIndexes.length > 0) {
-        throw Object.assign(new Error("Structured outline remains incomplete after the review stage; the paid draft was retained for recovery."), {
-          code: "allocation_budget_constraint",
-        });
+      if (finalMissingBeatIndexes.length > 0 || (novel && finalWords < NOVEL_PREFERRED_MIN_WORDS)) {
+        throw Object.assign(new Error("Structured outline remains incomplete after targeted development; paid artifacts were retained for recovery."), { code: "allocation_budget_constraint" });
       }
-      if (!developed.length && !(body.existingSections ?? []).length) {
-        throw new Error("No complete outline sections could be recovered from the paid artifacts.");
-      }
+      if (!developed.length && !(body.existingSections ?? []).length) throw new Error("No complete outline sections could be recovered from the paid artifacts.");
       const suggestions = developed;
       latestProviderCandidate = latestValidSuggestions = suggestions;
       diagnostics = { ...diagnostics, stage: "delegated_packaged", sectionContractValidated: true,
         dramaticDistinctnessIssues: findDramaticDistinctnessIssues(suggestions),
         storyArcFunctionIssues: validateRequiredStoryArcFunctions(suggestions, body.arcTemplate),
-        semanticAssessment: "not_run", delegatedReviewApplied: !!review, delegatedReviewSkipped: reviewSkipped };
+        semanticAssessment: "not_run", delegatedTechnicalApplied: true, delegatedTargetedDevelopmentApplied: !!recovery };
       await updateRun({ suggestions, diagnostics, planning_state: planningState });
       await completeValidatedOutline(suggestions, []);
       return;

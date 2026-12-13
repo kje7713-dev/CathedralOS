@@ -131,6 +131,7 @@ import {
   delegatedCreativeOutputBudget,
   delegatedDevelopmentOutputBudget,
   delegatedMetadataOutputBudget,
+  delegatedNeedsTargetedDevelopment,
   applyDelegatedDevelopment,
   recoverDelegatedDevelopmentSections,
   buildDelegatedDevelopmentPrompt,
@@ -9621,7 +9622,7 @@ const holisticFixtureRecord = (beat: number, title: string, container = "scene")
 Deno.test("new normal app requests persist the delegated model identities; old runs retain their execution contract", () => {
   assertEquals(freshOutlinePlanningState({ planningPath: "legacy_v1", modelID: "grok-4.7", reasoningEffort: "high" }), {
     version: 2, phase: "start", generationMode: DELEGATED_OUTLINE_MODE,
-    stageModels: { creative: "grok-4.7", development: "gpt-6-luna", metadata: "gpt-5.4-mini" },
+    stageModels: { creative: "grok-4.7", development: "gpt-6-luna", metadata: "gpt-5.4" }, delegatedContractVersion: 3,
   });
   assertEquals((freshOutlinePlanningState({ modelID: "gpt-6-luna" }).stageModels as any).creative, "gpt-6-luna");
   assertEquals(freshOutlinePlanningState({ planningPath: "integrated_blueprint_v1" }), { version: 2, phase: "start" });
@@ -9646,14 +9647,43 @@ Deno.test("holistic prompt contains the actual authored package and the app leng
 Deno.test("three delegated prompts separate creative design, JSON structuring, and review supplementation", () => {
   const req = { ...sparseRequest, requestedFormat: "novel", existingSections: [] } as any;
   const creative = "The singer leaves home, discovers the cost of the bargain, and returns with a changed voice.";
-  const structure = buildOutlineStructurePrompt(req, creative, 48000);
+  const developed = "The development treatment adds a new consequence while preserving the changed voice.";
+  const structure = buildOutlineStructurePrompt(req, creative, developed, 48000);
   const review = buildOutlineReviewPrompt(req, packageHolisticOutline(JSON.stringify(holisticFixtureRecord(0, "Opening")), req).suggestions, creative);
-  assertStringIncludes(structure.system, "Convert the supplied creative outline into the canonical outline structure");
+  assertStringIncludes(structure.system, "technical outline editor");
   assertStringIncludes(structure.system, "newline-delimited JSON");
   assertStringIncludes(JSON.parse(structure.user).creativeOutline, "changed voice");
+  assertStringIncludes(JSON.parse(structure.user).developedNarrative, "changed voice");
   assertStringIncludes(review.system, "Review the structured outline");
   assertStringIncludes(review.system, "supplement records");
   assertStringIncludes(JSON.parse(review.user).creativeOutline, "changed voice");
+});
+
+Deno.test("targeted development is conditional on actual deficit or missing coverage", () => {
+  const novel = { ...sparseRequest, requestedFormat: "novel" } as any;
+  const shortStory = { ...sparseRequest, requestedFormat: "shortStory" } as any;
+  assertEquals(delegatedNeedsTargetedDevelopment(novel, 46200, []), true);
+  assertEquals(delegatedNeedsTargetedDevelopment(novel, 118000, []), false);
+  assertEquals(delegatedNeedsTargetedDevelopment(shortStory, 1200, [1]), true);
+  assertEquals(delegatedNeedsTargetedDevelopment(shortStory, 1200, []), false);
+});
+
+Deno.test("delegated responsibilities target novel-scale development without extra work when satisfied", () => {
+  const req = { ...sparseRequest, requestedFormat: "novel", recipe: { ...sparseRequest.recipe, premise: "An escaped-crayon identity leads a cabal of singers without contradicting either authored fact." } } as any;
+  const development = buildDelegatedDevelopmentPrompt(req, "Grok creative treatment: the authored events and ending.", 46200, 68800);
+  const developmentPayload = JSON.parse(development.user);
+  assertStringIncludes(development.system, "development novelist");
+  assertStringIncludes(development.system, "actual distinct events");
+  assertStringIncludes(development.system, "115,000–125,000");
+  assertEquals(developmentPayload.existingProjectedWords, 46200);
+  assertEquals(developmentPayload.minimumAdditionalWords, 68800);
+  assertStringIncludes(developmentPayload.creativeOutline, "Grok creative treatment");
+  const technical = buildOutlineStructurePrompt(req, "Grok creative treatment", "Luna developed treatment", 32000);
+  const technicalPayload = JSON.parse(technical.user);
+  assertStringIncludes(technical.system, "technical outline editor");
+  assertStringIncludes(technical.system, "This is technical packaging, not creative development");
+  assertEquals(technicalPayload.developedNarrative, "Luna developed treatment");
+  assertStringIncludes(JSON.stringify(technicalPayload.recipe), "escaped-crayon identity");
 });
 
 Deno.test("holistic packaging preserves complete narrative, canonical IDs, unique titles and exact word contracts", () => {
@@ -9830,7 +9860,7 @@ Deno.test("empty packaged creative output can be recovered by indexed developmen
 for (const incompleteCreative of [false, true]) {
 Deno.test(`delegated production worker dispatches three checkpointed models with Grok high reasoning (missing beat: ${incompleteCreative})`, async () => {
   const full = await executableWorkerBody();
-  const body = { ...full, planningPath: "legacy_v1", modelID: DELEGATED_CREATIVE_MODEL, reasoningEffort: "high", outline_id: undefined } as any;
+  const body = { ...full, planningPath: "legacy_v1", requestedFormat: "shortStory", modelID: DELEGATED_CREATIVE_MODEL, reasoningEffort: "high", outline_id: undefined } as any;
   const row = { ...checkpointedWorkerRow(body), story_material: null, planning_state: freshOutlinePlanningState(body) };
   const ledger = new Map<string, string>();
   class DelegatedDb extends ExecutableRunDb {
@@ -9856,7 +9886,7 @@ Deno.test(`delegated production worker dispatches three checkpointed models with
     const stage = req.action.split("-").at(-1);
     assertEquals(req.model.id, models[stage].id);
     assertEquals(req.providerOptions.reasoningEffort, stage === "creative" ? "high" : stage === "development" ? "medium" : "low");
-    assertEquals(req.maxOutputTokens, stage === "creative" ? 64000 : stage === "development" ? 48000 : 16000);
+    assertEquals(req.maxOutputTokens, stage === "creative" ? 64000 : stage === "development" ? 48000 : 32000);
     assertEquals(req.providerOptions.enforceOutputLimit, true);
     assertEquals(req.usageContext.outputBudget, req.maxOutputTokens);
     assertEquals(req.usageContext.effectiveRequestConfiguration.sendsCompletionLimit, true);
@@ -9865,9 +9895,8 @@ Deno.test(`delegated production worker dispatches three checkpointed models with
       assertEquals(prompt.availableOutputTokens, 64000);
     }
     const raw = stage === "creative" ? creative : stage === "development"
-      ? (incompleteCreative ? [holisticFixtureRecord(1, "Ending")] : [holisticFixtureRecord(0, "Opening"), holisticFixtureRecord(1, "Ending")]).map((r) => JSON.stringify(r)).join("\n")
-      : [JSON.stringify({ sectionID: allocationSectionID(0), supportingDetail: "A new material event complicates the story." }),
-        ...(incompleteCreative ? [JSON.stringify(holisticFixtureRecord(0, "Opening"))] : [])].join("\n");
+      ? "Luna substantially develops the complete narrative with causal events and character interactions."
+      : [holisticFixtureRecord(0, "Opening"), holisticFixtureRecord(1, "Ending")].map((r) => JSON.stringify(r)).join("\n");
     const provider = { content: raw, finishReason: "stop" };
     const result = await req.onProviderSuccess(provider);
     await req.beforeSettlement(result, provider, { attemptKey: req.action, attemptID: req.action });
@@ -9885,14 +9914,13 @@ Deno.test(`delegated production worker dispatches three checkpointed models with
   assertEquals(actions, ["outline-suggestions-delegated-creative", "outline-suggestions-delegated-development", "outline-suggestions-delegated-metadata"]);
   assertEquals(db.row.suggestions.length, 2);
   const retained = db.row.suggestions.find((section: any) => section.sectionID === allocationSectionID(0));
-  assertStringIncludes(retained.summary, "A new material event");
-  assertStringIncludes(retained.summary, incompleteCreative ? holisticFixtureRecord(1, "Ending").summary : holisticFixtureRecord(0, "Opening").summary);
-  assertEquals(db.row.diagnostics.delegatedDevelopmentCount, 1);
-  assertEquals(db.row.diagnostics.delegatedRecoveredBeatCount, incompleteCreative ? 1 : 0);
+  assertStringIncludes(retained.summary, holisticFixtureRecord(0, "Opening").summary);
+  assertEquals(db.row.diagnostics.delegatedTargetedDevelopment, false);
+  assertEquals(db.row.diagnostics.delegatedDevelopmentCount, 0);
+  assertEquals(db.row.diagnostics.delegatedRecoveredBeatCount, 0);
   assertEquals(db.row.diagnostics.delegatedFinalCoverage.missingBeatIndexes, []);
   assertEquals(db.row.suggestions.map((section: any) => section.storyArcBeatID), ["beat-1", "beat-2"]);
-  assertEquals(db.row.suggestions.map((section: any) => section.sectionID), incompleteCreative
-    ? [allocationSectionID(1), allocationSectionID(0)] : [allocationSectionID(0), allocationSectionID(1)]);
+  assertEquals(db.row.suggestions.map((section: any) => section.sectionID), [allocationSectionID(0), allocationSectionID(1)]);
 });
 }
 
@@ -9929,10 +9957,10 @@ Deno.test("missing novel beat may contain multiple new developments but never ex
 Deno.test("delegated budgets honor requested stage limits and explicit catalog ceilings", () => {
   const grok = { id: "grok-4.7", provider: "xai", provider_model: "grok-4.7", max_output_tokens: null } as any;
   const luna = { id: "gpt-6-luna", provider: "openai", provider_model: "gpt-6-luna", max_output_tokens: null } as any;
-  const mini = { id: "gpt-5.4-mini", provider: "openai", provider_model: "gpt-5.4-mini", max_output_tokens: null } as any;
+  const mini = { id: "gpt-5.4", provider: "openai", provider_model: "gpt-5.4", max_output_tokens: null } as any;
   assertEquals(delegatedCreativeOutputBudget(grok), 64000);
   assertEquals(delegatedDevelopmentOutputBudget(luna), 48000);
-  assertEquals(delegatedMetadataOutputBudget(mini), 16000);
+  assertEquals(delegatedMetadataOutputBudget(mini), 32000);
   assertEquals(delegatedCreativeOutputBudget({ ...grok, max_output_tokens: 32000 }), 32000);
   assertEquals(delegatedDevelopmentOutputBudget({ ...luna, max_output_tokens: 24000 }), 24000);
   assertEquals(delegatedMetadataOutputBudget({ ...mini, max_output_tokens: 8000 }), 8000);
