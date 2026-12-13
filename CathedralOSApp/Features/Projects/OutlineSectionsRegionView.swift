@@ -572,7 +572,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             switch sheet {
             case .suggestions:
                 suggestionReviewContent(
-                    outline: currentOutline,
+                    outline: reviewOutline,
                     suggestions: suggestions,
                     sourceRecipe: suggestionSourceRecipe,
                     storyBlueprint: suggestionBlueprint,
@@ -626,6 +626,24 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 onProjectRefreshed: handleProjectRefreshed,
                 onAcceptAllCompleted: handleAcceptAllCompleted
             )
+        } else {
+            VStack(spacing: CathedralTheme.Spacing.md) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.title2)
+                    .foregroundStyle(CathedralTheme.Colors.accent)
+                Text("Saved plan needs a refresh")
+                    .font(CathedralTheme.Typography.headline(18, weight: .semibold))
+                Text("The plan was recovered, but this device could not load the outline needed to review and accept its sections.")
+                    .font(CathedralTheme.Typography.body(13))
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(CathedralTheme.Colors.secondaryText)
+                Button("Reload saved plan") {
+                    outlineSheet = nil
+                    Task { await loadRecoverableSuggestions() }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding(CathedralTheme.Spacing.lg)
         }
     }
 
@@ -1094,6 +1112,10 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                         result: result, failureCode: job.errorCode, failureMessage: job.error
                     )
                 }
+                // A completed paid draft is immediately reviewable. Do not
+                // leave the user at a holding card that requires a second tap
+                // before the Accept Sections screen appears.
+                presentSavedSuggestionReview(result, scope: scope)
             } else if let request = job.request, DataDurabilityCoordinator.hasRecoverableSuggestionCheckpoint(job) {
                 savedPlanScope = scope
                 recoverableSuggestionFailureCode = job.errorCode
@@ -1144,12 +1166,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 recoveryStatus = "The recipe or Story Shape changed. Check for a plan that matches the current build."
                 return
             }
-            suggestions = result.suggestions
-            suggestionSourceRecipe = result.sourceRecipe
-            suggestionBlueprint = result.storyBlueprint
-            suggestionPlanningPath = result.planningPath
-            suggestionRunID = result.runID
-            outlineSheet = .suggestions
+            presentSavedSuggestionReview(result, scope: savedPlanScopeKey)
             return
         }
         guard let runID = recoverableSuggestionRunID,
@@ -1166,6 +1183,36 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         )
         if !suggestionsLoading {
             recoveryStatus = "This checkpoint could not be resumed. Check for saved work again. No new plan was started."
+        }
+    }
+
+    private func presentSavedSuggestionReview(_ result: OutlineSuggestionResult, scope: [UUID?]) {
+        guard !result.suggestions.isEmpty else {
+            recoveryStatus = "The saved plan has no sections to review yet. Check for saved work again."
+            return
+        }
+        suggestions = result.suggestions
+        suggestionSourceRecipe = result.sourceRecipe
+        suggestionBlueprint = result.storyBlueprint
+        suggestionPlanningPath = result.planningPath
+        suggestionRunID = result.runID
+        savedPlanScope = scope
+        if reviewOutline != nil {
+            outlineSheet = .suggestions
+        } else {
+            recoveryStatus = "The saved plan was found, but this device could not load its outline. Close and reopen the project, then try again."
+        }
+    }
+
+    private var reviewOutline: Outline? {
+        if let currentOutline { return currentOutline }
+        let outlineID = recoverableSuggestionRequest?.outline_id ?? suggestionRunMetadataForRecovery()?.request.outline_id
+        if let outlineID,
+           let fetched = try? modelContext.fetch(FetchDescriptor<Outline>(predicate: #Predicate { $0.id == outlineID })).first {
+            return fetched
+        }
+        return (try? modelContext.fetch(FetchDescriptor<Outline>()))?.first { outline in
+            outline.project?.stableLineageID == project.stableLineageID
         }
     }
 
