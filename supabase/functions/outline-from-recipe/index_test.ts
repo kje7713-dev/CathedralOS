@@ -9690,13 +9690,14 @@ Deno.test("targeted development is conditional on actual deficit or missing cove
 
 Deno.test("delegated responsibilities target novel-scale development without extra work when satisfied", () => {
   const req = { ...sparseRequest, requestedFormat: "novel", recipe: { ...sparseRequest.recipe, premise: "An escaped-crayon identity leads a cabal of singers without contradicting either authored fact." } } as any;
-  const development = buildDelegatedDevelopmentPrompt(req, "Grok creative treatment: the authored events and ending.", 46200, 68800);
+  const development = buildDelegatedDevelopmentPrompt(req, "Grok creative treatment: the authored events and ending.", 46200, 68800, [2, 4]);
   const developmentPayload = JSON.parse(development.user);
   assertStringIncludes(development.system, "development novelist");
   assertStringIncludes(development.system, "actual distinct events");
   assertStringIncludes(development.system, "115,000–125,000");
   assertEquals(developmentPayload.existingProjectedWords, 46200);
   assertEquals(developmentPayload.minimumAdditionalWords, 68800);
+  assertEquals(developmentPayload.missingBeatIndexes, [2, 4]);
   assertStringIncludes(developmentPayload.creativeOutline, "Grok creative treatment");
   const technical = buildOutlineStructurePrompt(req, "Grok creative treatment", "Luna developed treatment", 32000);
   const technicalPayload = JSON.parse(technical.user);

@@ -2091,8 +2091,10 @@ export function buildDelegatedDevelopmentPrompt(
   creativeOutlineOrSections: string | Suggestion[],
   currentProjectedWordsOrMissing: number | number[] = 0,
   exactDeficitWordsOrArtifact: number | string = 0,
+  missingBeatIndexes: number[] = [],
 ) {
   const legacyCall = Array.isArray(currentProjectedWordsOrMissing);
+  const targetedMissingBeatIndexes = legacyCall ? currentProjectedWordsOrMissing : missingBeatIndexes;
   const currentProjectedWords = legacyCall
     ? projectedExpectedWords(creativeOutlineOrSections as Suggestion[]) + projectedExpectedWords(req.existingSections ?? [])
     : currentProjectedWordsOrMissing;
@@ -2119,6 +2121,7 @@ export function buildDelegatedDevelopmentPrompt(
       recipe: req.recipe, authorInstructions: req.hint, storyShape: req.arcTemplate, format: requestedStoryMaterialFormat(req),
       existingSections: req.existingSections ?? [], creativeOutline,
       existingProjectedWords: currentProjectedWords, existingAcceptedWords: existingWords,
+      missingBeatIndexes: targetedMissingBeatIndexes,
       minimumAdditionalWords, maximumAdditionalWords,
       ...(incompleteCreativeArtifact ? { incompleteCreativeArtifact } : {}),
       containers: NOVEL_CONTAINER_WORD_TARGETS,
@@ -8435,7 +8438,7 @@ export async function runSuggestionJob(
       if (needsTargetedDevelopment) {
         const deficit = novel ? Math.max(0, NOVEL_PREFERRED_MIN_WORDS - initialWords) : 0;
         recovery = await getStage("development_recovery", models.development, buildDelegatedDevelopmentPrompt(
-          body, creative.content + "\n\nDEVELOPED TREATMENT:\n" + development.content, initialWords, deficit
+          body, creative.content + "\n\nDEVELOPED TREATMENT:\n" + development.content, initialWords, deficit, packaged.diagnostics.missingBeatIndexes
         ), developmentOutput);
         if (isExhaustedDelegatedArtifact(recovery.finishReason)) throw new OutlineOutputExhaustedError();
         const repackaged = await getStage("technical_recovery", models.metadata, buildOutlineStructurePrompt(
