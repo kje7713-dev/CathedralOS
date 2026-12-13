@@ -806,7 +806,11 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                !durabilityCoordinator.wasAcceptedSuggestionRun(runID),
                !result.suggestions.isEmpty {
                 let scope = savedPlanScopeKey
-                savedPlanOutlineID = currentOutline?.id
+                // The retained completion metadata still carries the server
+                // request. Prefer its persisted outline identity over the
+                // currently selected relationship, which may be stale after
+                // relaunch.
+                savedPlanOutlineID = suggestionRunMetadataForRecovery()?.request.outline_id ?? currentOutline?.id
                 setSavedSuggestions(result, scope: scope)
                 savedPlanIdentity = (completed.idempotencyKey, completed.modelID, completed.reasoningEffort, result.planningPath)
                 checkedPlanScope = scope
