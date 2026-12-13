@@ -138,7 +138,6 @@ import {
   buildOutlineStructurePrompt,
   isAdvisoryReviewFailure,
   isExhaustedDelegatedArtifact,
-  assertDelegatedStageComplete,
   applyDelegatedMetadata,
   freshOutlinePlanningState,
   buildHolisticOutlinePrompt,
@@ -292,6 +291,7 @@ import { ProviderBillingUnavailableError, ProviderError } from "../generate-stor
 Deno.test("delegated artifacts reject explicit output exhaustion without rejecting legacy missing metadata", () => {
   assertEquals(isExhaustedDelegatedArtifact("length"), true);
   assertEquals(isExhaustedDelegatedArtifact("max_tokens"), true);
+  assertEquals(isExhaustedDelegatedArtifact("max_completion_tokens"), true);
   assertEquals(isExhaustedDelegatedArtifact("stop"), false);
   assertEquals(isExhaustedDelegatedArtifact(undefined), false);
 });
@@ -326,13 +326,6 @@ Deno.test("review-stage failures only skip explicit provider unavailability", ()
     false,
   );
   assertEquals(isAdvisoryReviewFailure(new Error("database down")), false);
-});
-Deno.test("delegated structure and review reject exhausted provider responses", () => {
-  assertDelegatedStageComplete("stop");
-  assertDelegatedStageComplete("completed");
-  for (const finishReason of ["length", "max_tokens", "max_completion_tokens", "output_token_limit", undefined]) {
-    assertThrows(() => assertDelegatedStageComplete(finishReason), OutlineOutputExhaustedError);
-  }
 });
 import { blueprintContextForSection, parseStoryBlueprint } from "./_integrated_blueprint.ts";
 

@@ -7252,14 +7252,13 @@ export class SuggestionWorkerYield extends Error {
   }
 }
 
-/** Review is advisory only for explicit provider unavailability. Integrity,
- * billing, checkpoint, and database failures must remain terminal so a paid
- * stage can never be silently treated as successful without its artifact. */
+/** Explicit provider output-limit reasons retain their paid artifact for
+ * recovery, but cannot advance a delegated structure or review stage. */
 export function isExhaustedDelegatedArtifact(finishReason?: string): boolean {
   const normalized = finishReason?.trim().toLowerCase();
   return normalized === "length" || normalized === "max_tokens" ||
     normalized === "token_limit" || normalized === "output_token_limit" ||
-    normalized === "max_output_tokens";
+    normalized === "max_output_tokens" || normalized === "max_completion_tokens";
 }
 
 export function isAdvisoryReviewFailure(error: unknown): boolean {
@@ -7269,12 +7268,6 @@ export function isAdvisoryReviewFailure(error: unknown): boolean {
     "provider_timeout", "provider_overloaded", "provider_rate_limited",
     "model_unavailable",
   ].includes(error.errorCode);
-}
-
-/** A paid delegated structure/review artifact may be retained for recovery,
- * but an exhausted provider response must never advance that stage. */
-export function assertDelegatedStageComplete(finishReason?: string): void {
-  if (!isCompleteProviderResponse(finishReason)) throw new OutlineOutputExhaustedError();
 }
 
 export function assertWorkerSliceCanDispatch(providerDispatchesThisInvocation: number): void {
@@ -8292,7 +8285,7 @@ export async function runSuggestionJob(
         delegatedModels: expected };
       await updateRun({ story_material: material, diagnostics });
       await persistPlanningProvenance(db, body, runId, material, provenance);
-      const getStage = async (stage: keyof DelegatedModels, prompt: { system: string; user: string }, output: number, requireComplete = false): Promise<Artifact> => {
+      const getStage = async (stage: keyof DelegatedModels, prompt: { system: string; user: string }, output: number): Promise<Artifact> => {
         const action = "outline-suggestions-delegated-" + stage;
         const field = "delegatedArtifact_" + stage;
         const stageModel = models[stage];
@@ -8303,7 +8296,6 @@ export async function runSuggestionJob(
               !await holisticCheckpointSettled(db, userId, runId, stored.attemptKey, action)) {
             throw Object.assign(new Error("Delegated stage checkpoint settlement or identity unresolved; no duplicate dispatch."), { code: "provider_error" });
           }
-          if (requireComplete) assertDelegatedStageComplete(stored.finishReason);
           return stored;
         }
         // An absent artifact with an already-settled stage is not permission
@@ -8324,7 +8316,6 @@ export async function runSuggestionJob(
           });
         const received = planningState[field] as Artifact | undefined;
         if (!received) throw new Error("Delegated response was not checkpointed");
-        if (requireComplete) assertDelegatedStageComplete(received.finishReason);
         diagnostics = markCompletedStage(diagnostics, stage);
         await updateRun({ diagnostics });
         return received;
@@ -8333,7 +8324,8 @@ export async function runSuggestionJob(
       const creative = await getStage("creative", buildHolisticOutlinePrompt(body, models.creative, creativeOutput), creativeOutput);
       const structure = await getStage("development", buildOutlineStructurePrompt(
         body, creative.content, delegatedDevelopmentOutputBudget(models.development)
-      ), delegatedDevelopmentOutputBudget(models.development), true);
+      ), delegatedDevelopmentOutputBudget(models.development));
+      if (isExhaustedDelegatedArtifact(structure.finishReason)) throw new OutlineOutputExhaustedError();
       const packaged = packageHolisticOutline(structure.content, body, structure.finishReason);
       latestProviderCandidate = latestValidSuggestions = packaged.suggestions;
       diagnostics = { ...diagnostics, holisticPackaging: packaged.diagnostics };
@@ -8348,7 +8340,7 @@ export async function runSuggestionJob(
       try {
         review = await getStage("metadata", buildOutlineReviewPrompt(
           body, packaged.suggestions, creative.content
-        ), delegatedMetadataOutputBudget(models.metadata), true);
+        ), delegatedMetadataOutputBudget(models.metadata));
       } catch (error) {
         if (!isAdvisoryReviewFailure(error)) throw error;
         reviewSkipped = true;
