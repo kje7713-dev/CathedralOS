@@ -293,6 +293,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
     @State private var recoverableSuggestions: OutlineSuggestionResult?
     @State private var savedPlanScope: [UUID?]?
     @State private var savedPlanIdentity: (key: String, model: String?, reasoning: String?, path: String?)?
+    @State private var savedPlanOutlineID: UUID?
     @State private var recoveryLookupID: UUID?
     @State private var checkedPlanScope: [UUID?]?
     @State private var recoveryStatus: String?
@@ -805,6 +806,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                !durabilityCoordinator.wasAcceptedSuggestionRun(runID),
                !result.suggestions.isEmpty {
                 let scope = savedPlanScopeKey
+                savedPlanOutlineID = currentOutline?.id
                 setSavedSuggestions(result, scope: scope)
                 savedPlanIdentity = (completed.idempotencyKey, completed.modelID, completed.reasoningEffort, result.planningPath)
                 checkedPlanScope = scope
@@ -818,6 +820,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 } else if let charged = result.creditCostCharged {
                     suggestionsFeedback = "Plan ready to review. Charged \(String(format: "%.2f", charged)) credits."
                 }
+                presentSavedSuggestionReview(result, scope: scope)
             } else {
                 // A failed empty checkpoint, or an event for a changed
                 // recipe, must be checked by its original server identity.
@@ -942,6 +945,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         checkingSavedPlan = false
         savedPlanScope = nil
         savedPlanIdentity = nil
+        savedPlanOutlineID = nil
         savedPlanSyncPending = false
         recoveryStatus = nil
         recoverableSuggestions = nil
@@ -967,7 +971,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
 
     private func savedPlanCandidateMatches(_ job: OutlineSuggestionJob) -> Bool {
         guard let stored = job.request,
-              let outlineID = currentOutline?.id,
+              let outlineID = stored.outline_id ?? currentOutline?.id,
               let recipeID = recipeSelection?.selectedRecipe?.id,
               let key = scopedSuggestionKey(
                   modelID: stored.modelID,
@@ -1062,6 +1066,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             if !result.suggestions.isEmpty {
                 // Disable review while we verify whether Accept All already
                 // committed. Keep the exact paid draft for a same-identity retry.
+                savedPlanOutlineID = job.request?.outline_id
                 setSavedSuggestions(result, scope: scope)
                 if let stored = job.request {
                     savedPlanIdentity = (job.idempotencyKey ?? stored.idempotencyKey, stored.modelID, stored.reasoningEffort, stored.planningPath)
@@ -1197,20 +1202,22 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         suggestionPlanningPath = result.planningPath
         suggestionRunID = result.runID
         savedPlanScope = scope
-        if reviewOutline != nil {
-            outlineSheet = .suggestions
-        } else {
+        guard reviewOutline != nil else {
             recoveryStatus = "The saved plan was found, but this device could not load its outline. Close and reopen the project, then try again."
+            return
         }
+        guard outlineSheet == nil else { return }
+        outlineSheet = .suggestions
     }
 
     private var reviewOutline: Outline? {
-        if let currentOutline { return currentOutline }
-        let outlineID = recoverableSuggestionRequest?.outline_id ?? suggestionRunMetadataForRecovery()?.request.outline_id
+        let outlineID = savedPlanOutlineID ?? recoverableSuggestionRequest?.outline_id ?? suggestionRunMetadataForRecovery()?.request.outline_id
         if let outlineID,
-           let fetched = try? modelContext.fetch(FetchDescriptor<Outline>(predicate: #Predicate { $0.id == outlineID })).first {
+           let fetched = try? modelContext.fetch(FetchDescriptor<Outline>(predicate: #Predicate { $0.id == outlineID })).first,
+           fetched?.project?.stableLineageID == project.stableLineageID {
             return fetched
         }
+        if let currentOutline { return currentOutline }
         return (try? modelContext.fetch(FetchDescriptor<Outline>()))?.first { outline in
             outline.project?.stableLineageID == project.stableLineageID
         }
