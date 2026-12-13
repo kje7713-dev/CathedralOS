@@ -128,6 +128,9 @@ export const DELEGATED_CREATIVE_MODEL = "grok-4.7";
 export const DELEGATED_DEVELOPMENT_MODEL = "gpt-6-luna";
 export const DELEGATED_METADATA_MODEL = "gpt-5.4-mini";
 export const DELEGATED_CREATIVE_TIMEOUT_MS = 350_000;
+export const DELEGATED_GROK_OUTPUT_TOKENS = 64_000;
+export const DELEGATED_DEVELOPMENT_OUTPUT_TOKENS = 48_000;
+export const DELEGATED_METADATA_OUTPUT_TOKENS = 16_000;
 type DelegatedModels = { creative: GenerationModel; development: GenerationModel; metadata: GenerationModel };
 async function resolveDelegatedModels(db: any, creativeID: string): Promise<DelegatedModels> {
   const store = new SupabaseGenerationModelStore(db);
@@ -1271,10 +1274,10 @@ export function estimateOutlinePlanningCost(
     toolCostUsd: 0,
   }, snapshotPricing(stageModel));
   if (delegated && request.planningPath !== INTEGRATED_BLUEPRINT_PATH) {
-    const prompt = buildHolisticOutlinePrompt(request, delegated.creative);
+    const creativeOutput = delegatedCreativeOutputBudget(delegated.creative);
+    const developmentOutput = delegatedDevelopmentOutputBudget(delegated.development);
+    const prompt = buildHolisticOutlinePrompt(request, delegated.creative, creativeOutput);
     const input = estimateTokensFromMessages([{ content: prompt.system }, { content: prompt.user }]);
-    const creativeOutput = outlineOutputTokenBudget(delegated.creative);
-    const developmentOutput = outlineOutputTokenBudget(delegated.development);
     const metadataOutput = delegatedMetadataOutputBudget(delegated.metadata);
     const models = [delegated.creative, delegated.development, delegated.metadata];
     // A damaged creative response may be supplied verbatim alongside recovered records.
@@ -1818,11 +1821,12 @@ export function freshOutlinePlanningState(request: Pick<OutlineFromRecipeRequest
 export function buildHolisticOutlinePrompt(
   req: OutlineFromRecipeRequest,
   model: GenerationModel,
+  outputBudgetOverride?: number,
 ): { system: string; user: string } {
   const format = requestedStoryMaterialFormat(req);
   const existingWords = projectedExpectedWords(req.existingSections ?? []);
   const isNovel = format === "novel";
-  const outputBudget = outlineOutputTokenBudget(model);
+  const outputBudget = outputBudgetOverride ?? outlineOutputTokenBudget(model);
   const system = [
     "You are the novelist designing one complete, compelling story from the author's brief. Invent the entire story as a coherent work before writing its ordered outline.",
     "Treat the recipe, explicit non-negotiables, selected characters, relationships, setting, tone, audience and Story Shape as binding creative direction. Realize the promised events and distinctive premise on the page. Invent freely where the author leaves room. Let the story's own genre and characters drive its choices, discoveries, conflicts, consequences and ending; do not impose a generic moral trajectory or procedural mystery.",
@@ -1975,8 +1979,20 @@ export async function holisticCheckpointSettled(db: any, userID: string, runID: 
 
 // Development owns supporting narrative, never primary event identity.
 // Metadata owns classification, never creative text, order or container.
+/** Scoped stage budgets; an explicit catalog ceiling always takes precedence. */
+function cappedDelegatedBudget(model: GenerationModel, budget: number): number {
+  return Math.min(budget, model.max_output_tokens ?? budget);
+}
+export function delegatedCreativeOutputBudget(model: GenerationModel): number {
+  return model.provider_model === DELEGATED_CREATIVE_MODEL
+    ? cappedDelegatedBudget(model, DELEGATED_GROK_OUTPUT_TOKENS)
+    : outlineOutputTokenBudget(model);
+}
+export function delegatedDevelopmentOutputBudget(model: GenerationModel): number {
+  return cappedDelegatedBudget(model, DELEGATED_DEVELOPMENT_OUTPUT_TOKENS);
+}
 export function delegatedMetadataOutputBudget(model: GenerationModel): number {
-  return Math.min(outlineOutputTokenBudget(model), 8_000);
+  return cappedDelegatedBudget(model, DELEGATED_METADATA_OUTPUT_TOKENS);
 }
 export function buildDelegatedDevelopmentPrompt(
   req: OutlineFromRecipeRequest,
@@ -7899,6 +7915,7 @@ export async function runSuggestionJob(
             : isIntegratedExtraction ? INTEGRATED_EXTRACTION_REASONING_EFFORT
             : (stageModel.provider === "xai" ? body.reasoningEffort ?? "low" : body.reasoningEffort),
           serviceTier: stageServiceTier,
+          ...(action.startsWith("outline-suggestions-delegated-") ? { enforceOutputLimit: true } : {}),
           cacheMode: stageModel.cacheMode,
           promptCacheKey: stageModel.cacheMode === "none" ? undefined : promptCacheKey,
         },
@@ -7922,7 +7939,7 @@ export async function runSuggestionJob(
             model: stageModel.provider_model,
             serviceTier: stageServiceTier ?? "default",
             responseFormat: responseFormat ? "structured" : "plain_text",
-            sendsCompletionLimit: stageServiceTier !== "fast",
+            sendsCompletionLimit: action.startsWith("outline-suggestions-delegated-") || stageServiceTier !== "fast",
             outputLimit: executionMaxOutputTokens,
             billingOutputBudget: executionMaxOutputTokens,
             ...(action === "outline-suggestions-delegated-creative" ? { reasoningEffort: (stageModel.id === DELEGATED_CREATIVE_MODEL ? "high" : body.reasoningEffort), timeoutMs: stageModel.id === DELEGATED_CREATIVE_MODEL ? DELEGATED_CREATIVE_TIMEOUT_MS : OUTLINE_PROVIDER_TIMEOUT_MS } : {}),
@@ -8231,7 +8248,8 @@ export async function runSuggestionJob(
         await updateRun({ diagnostics });
         return received;
       };
-      const creative = await getStage("creative", buildHolisticOutlinePrompt(body, models.creative), outlineOutputTokenBudget(models.creative));
+      const creativeOutput = delegatedCreativeOutputBudget(models.creative);
+      const creative = await getStage("creative", buildHolisticOutlinePrompt(body, models.creative, creativeOutput), creativeOutput);
       const packaged = packageHolisticOutline(creative.content, body, creative.finishReason);
       latestProviderCandidate = latestValidSuggestions = packaged.suggestions;
       diagnostics = { ...diagnostics, holisticPackaging: packaged.diagnostics };
@@ -8244,7 +8262,7 @@ export async function runSuggestionJob(
       const development = await getStage("development", buildDelegatedDevelopmentPrompt(
         body, packaged.suggestions, packaged.diagnostics.missingBeatIndexes,
         packaged.diagnostics.invalidRecords > 0 || packaged.diagnostics.outputExhausted || !packaged.suggestions.length ? creative.content : undefined
-      ), outlineOutputTokenBudget(models.development));
+      ), delegatedDevelopmentOutputBudget(models.development));
       const developed = recoverDelegatedDevelopmentSections(
         body, packaged.suggestions, development.content, packaged.diagnostics.missingBeatIndexes
       );
