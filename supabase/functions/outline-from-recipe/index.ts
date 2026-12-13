@@ -126,13 +126,19 @@ export const HOLISTIC_OUTLINE_MODE = "holistic_v1";
 export const DELEGATED_OUTLINE_MODE = "delegated_v1";
 export const DELEGATED_CREATIVE_MODEL = "grok-4.7";
 export const DELEGATED_DEVELOPMENT_MODEL = "gpt-6-luna";
+// Historical v3 only. New v4 runs never resolve this downstream model.
 export const DELEGATED_METADATA_MODEL = "gpt-5.4";
+export const FOUR_STAGE_ALLOCATION_MODEL = "gpt-6-luna";
+export const FOUR_STAGE_PACKAGING_MODEL = "gpt-6-luna";
+export const FOUR_STAGE_EXPANSION_MODEL = "gpt-6-luna";
+export const FOUR_STAGE_CONTRACT_VERSION = 4;
+export const FOUR_STAGE_EXPANSION_BATCH_SIZE = 6;
 export const DELEGATED_CREATIVE_TIMEOUT_MS = 350_000;
 export const DELEGATED_GROK_OUTPUT_TOKENS = 64_000;
 export const DELEGATED_DEVELOPMENT_OUTPUT_TOKENS = 48_000;
 export const DELEGATED_METADATA_OUTPUT_TOKENS = 32_000;
 type DelegatedModels = { creative: GenerationModel; development: GenerationModel; metadata: GenerationModel };
-async function resolveDelegatedModels(db: any, creativeID: string, technicalID = DELEGATED_METADATA_MODEL): Promise<DelegatedModels> {
+async function resolveDelegatedModels(db: any, creativeID: string, technicalID = FOUR_STAGE_PACKAGING_MODEL): Promise<DelegatedModels> {
   const store = new SupabaseGenerationModelStore(db);
   const creative = await store.getEnabledModelById(creativeID);
   const development = await store.getEnabledModelById(DELEGATED_DEVELOPMENT_MODEL);
@@ -1274,6 +1280,30 @@ export function estimateOutlinePlanningCost(
     toolCostUsd: 0,
   }, snapshotPricing(stageModel));
   if (delegated && request.planningPath !== INTEGRATED_BLUEPRINT_PATH) {
+    if (delegated.metadata.id === FOUR_STAGE_PACKAGING_MODEL) {
+      const creativeOutput = fourStageCreativeBudget(delegated.creative);
+      const creativePrompt = buildFourStageCreativePrompt(request, creativeOutput);
+      const creativeInput = estimateTokensFromMessages([{ content: creativePrompt.system }, { content: creativePrompt.user }]);
+      const novel = requestedStoryMaterialFormat(request) === "novel";
+      const remainingWords = Math.max(0, NOVEL_PREFERRED_MIN_WORDS - projectedExpectedWords(request.existingSections ?? []));
+      const expectedSections = novel ? Math.max(1, Math.ceil(remainingWords / NOVEL_MIXED_SECTION_ESTIMATE_WORDS)) : Math.max(1, request.arcTemplate.beats.length);
+      const batches = Math.ceil(expectedSections / FOUR_STAGE_EXPANSION_BATCH_SIZE);
+      const allocationOutput = cappedDelegatedBudget(delegated.development, 12_000);
+      const packagingOutput = cappedDelegatedBudget(delegated.metadata, 16_000);
+      const expansionOutput = cappedDelegatedBudget(delegated.development, 8_000);
+      const creativeBilling = integratedStageExecutionConfig(delegated.creative).billingModel;
+      const lunaBilling = integratedStageExecutionConfig(delegated.development).billingModel;
+      // A projection, not a reservation: account for the complete creative ledger
+      // and locked context reused by each expected expansion batch.
+      const costs = (upper: boolean) => stage(creativeBilling, creativeInput, upper ? creativeOutput : 0)
+        + stage(lunaBilling, inputTokens + (upper ? creativeOutput : 0), upper ? allocationOutput : 0)
+        + stage(lunaBilling, inputTokens + (upper ? allocationOutput : 0), upper ? packagingOutput : 0)
+        + batches * stage(lunaBilling, inputTokens + (upper ? creativeOutput + allocationOutput + expansionOutput : 0), upper ? expansionOutput : 0);
+      const lowerBoundCredits = costs(false), upperBoundCredits = costs(true), available = availableCredits(entitlement);
+      return { estimatedCredits: upperBoundCredits, lowerBoundCredits, upperBoundCredits,
+        availableCredits: available, projectedBalance: available - upperBoundCredits, allowed: available >= upperBoundCredits,
+        model: [delegated.creative.id, delegated.development.id, delegated.metadata.id, delegated.development.id].join("+"), expectedStages: 4 };
+    }
     const creativeOutput = delegatedCreativeOutputBudget(delegated.creative);
     const developmentOutput = delegatedDevelopmentOutputBudget(delegated.development);
     const technicalOutput = delegatedMetadataOutputBudget(delegated.metadata);
@@ -1814,7 +1844,201 @@ interface Suggestion {
 export function freshOutlinePlanningState(request: Pick<OutlineFromRecipeRequest, "planningPath" | "modelID" | "reasoningEffort">): Record<string, unknown> {
   return { version: 2, phase: "start",
     ...(request.planningPath !== INTEGRATED_BLUEPRINT_PATH ? { generationMode: DELEGATED_OUTLINE_MODE,
-      stageModels: { creative: request.modelID ?? DELEGATED_CREATIVE_MODEL, development: DELEGATED_DEVELOPMENT_MODEL, metadata: DELEGATED_METADATA_MODEL }, delegatedContractVersion: 3 } : {}) };
+      stageModels: { creative: request.modelID ?? DELEGATED_CREATIVE_MODEL, allocation: FOUR_STAGE_ALLOCATION_MODEL, packaging: FOUR_STAGE_PACKAGING_MODEL, expansion: FOUR_STAGE_EXPANSION_MODEL }, delegatedContractVersion: FOUR_STAGE_CONTRACT_VERSION } : {}) };
+}
+
+// V4 separates narrative ownership, allocation, transport, and local development.
+// The creative ledger is readable text, not app JSON. Subsequent stages cannot
+// change its source event IDs or silently collapse its individually owned events.
+export interface FourStageEvent { id: string; event: string; change: string }
+export interface FourStageSlot {
+  sectionID: string; beat: number; title: string;
+  container: typeof NOVEL_LEAF_CONTAINERS[number]; pov: string;
+  eventIDs: string[]; function: string; requirements: string[];
+}
+function fourStageError(message: string): never {
+  throw Object.assign(new Error("Four-stage outline: " + message), { code: "allocation_budget_constraint" });
+}
+function fourStageLines(content: string): string[] {
+  return content.trim().split(/\r?\n/).map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("\x60\x60\x60"));
+}
+function fourStageTextKey(value: string): string {
+  return value.trim().replace(/\s+/g, " ").toLowerCase();
+}
+export function fourStageCreativeBudget(model: GenerationModel): number {
+  return model.provider_model === DELEGATED_CREATIVE_MODEL
+    ? cappedDelegatedBudget(model, 32_000) : delegatedCreativeOutputBudget(model);
+}
+export function buildFourStageCreativePrompt(req: OutlineFromRecipeRequest, output: number) {
+  const novel = requestedStoryMaterialFormat(req) === "novel";
+  const existingWords = projectedExpectedWords(req.existingSections ?? []);
+  return {
+    system: [
+      "You are the creative novelist. Invent the entire story from beginning to end, driven by the author's recipe, non-negotiables, characters, relationships, genre and ordered Story Shape. Preserve the distinctive premise and ending; invent freely within the brief.",
+      "Develop substantial distinct plot, subplots, character decisions, reversals, conflicts and irreversible consequences. Do not write prose chapters, technical metadata, sections, containers, word allocations, classification or app JSON. Structural decisions belong to the next call.",
+      novel ? "Invent enough actual narrative for a 115,000–125,000-word novel, not a synopsis: ordinarily 50–80 or more distinct consequential story movements for a fresh novel. Develop the middle and subplots, not merely the opening and climax. Cover the entire ending. Do not stretch a single event or repeat it." : "Invent a complete story appropriate to the requested format.",
+      "Return only a readable chronological event ledger, one line per distinct movement: E001 | concrete narrative event (one or more sentences) | resulting change. Use sequential E IDs, no embedded pipe characters or line breaks within a record. Include the complete story and all material events; do not assign section or container boundaries.",
+    ].join("\n\n"),
+    user: JSON.stringify({ recipe: req.recipe, storyShape: req.arcTemplate,
+      authorInstructions: req.hint, existingSections: req.existingSections ?? [],
+      format: requestedStoryMaterialFormat(req), existingWords, availableOutputTokens: output,
+      ...(novel ? { minimumNewWords: Math.max(0, NOVEL_PREFERRED_MIN_WORDS - existingWords),
+        maximumNewWords: Math.max(0, NOVEL_MAX_WORDS - existingWords) } : {}),
+      authoredRequirements: deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>) }),
+  };
+}
+export function parseFourStageCreative(content: string): FourStageEvent[] {
+  const seen = new Set<string>();
+  const events = fourStageLines(content).map((line, index) => {
+    const fields = line.split("|").map((field) => field.trim());
+    const id = "E" + String(index + 1).padStart(3, "0");
+    if (fields.length !== 3 || fields[0] !== id || !fields[1] || !fields[2]) fourStageError("invalid creative event " + id);
+    const key = fourStageTextKey(fields[1]);
+    if (seen.has(key)) fourStageError("duplicate creative event " + id);
+    seen.add(key);
+    return { id, event: fields[1], change: fields[2] };
+  });
+  if (!events.length) fourStageError("empty creative ledger");
+  return events;
+}
+export function buildFourStageAllocationPrompt(req: OutlineFromRecipeRequest, events: FourStageEvent[]) {
+  const existingWords = projectedExpectedWords(req.existingSections ?? []);
+  return {
+    system: [
+      "You are the structural allocator, not the novelist or JSON editor. Organize the immutable creative event ledger into appropriately sized sections. Assign every event exactly once, in original order, to a section and ordered Story Shape beat. Never invent, rewrite, omit, duplicate or reorder events. A beat may have many sections; never default to one section per beat.",
+      "Choose each container based on its dramatic workload and later local development needs. For a novel, the exact canonical container targets plus existing accepted words must total 115,000–125,000. Use distinct sections and a natural mix of containers, not inflated labels or arbitrary quotas. Check the arithmetic before returning.",
+      "Return only plain-text allocation rows, one per section: beat ordinal | container | pov | distinct section title | comma-separated event IDs | dramatic function or - | comma-separated realized recipe requirement IDs or -. No JSON, prose expansion, new events or commentary. Use only supplied container names, POV values, beat ordinals, event IDs, allowed functions and requirement IDs. Every unfulfilled beat must receive coverage.",
+    ].join("\n\n"),
+    user: JSON.stringify({ events, storyShape: req.arcTemplate.beats.map((beat, index) => ({
+      beat: index, label: beat.label, description: beat.description,
+      allowedFunctions: arcRoleContract(beat, req.arcTemplate.name).allowedFunctions })),
+      format: requestedStoryMaterialFormat(req), existingSections: req.existingSections ?? [],
+      existingWords, containers: NOVEL_CONTAINER_WORD_TARGETS, povOptions: [...ALLOWED_POVS],
+      ...(requestedStoryMaterialFormat(req) === "novel" ? {
+        minimumNewWords: Math.max(0, NOVEL_PREFERRED_MIN_WORDS - existingWords),
+        maximumNewWords: Math.max(0, NOVEL_MAX_WORDS - existingWords) } : {}),
+      authoredRequirements: deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>) }),
+  };
+}
+export function parseFourStageAllocation(req: OutlineFromRecipeRequest, events: FourStageEvent[], content: string): FourStageSlot[] {
+  const requirements = new Set(deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>).map((r) => r.id));
+  const titles = new Set<string>();
+  const slots = fourStageLines(content).map((line, index): FourStageSlot => {
+    const fields = line.split("|").map((field) => field.trim());
+    const [beatText, container, pov, title, ids, fn, reqIDs] = fields;
+    const beat = Number(beatText);
+    if (fields.length !== 7 || !/^\d+$/.test(beatText) || !Number.isInteger(beat) || !req.arcTemplate.beats[beat] ||
+      !(NOVEL_LEAF_CONTAINERS as readonly string[]).includes(container) || !ALLOWED_POVS.has(pov) ||
+      !title || title.length > 200 || titles.has(fourStageTextKey(title)) || !ids || !fn || !reqIDs) {
+      fourStageError("invalid allocation row " + (index + 1));
+    }
+    titles.add(fourStageTextKey(title));
+    const eventIDs = ids.split(",").map((id) => id.trim());
+    const mappedRequirements = reqIDs === "-" ? [] : reqIDs.split(",").map((id) => id.trim());
+    if (mappedRequirements.some((id) => !requirements.has(id)) || new Set(mappedRequirements).size !== mappedRequirements.length ||
+      (fn !== "-" && !arcRoleContract(req.arcTemplate.beats[beat], req.arcTemplate.name).allowedFunctions.includes(fn as DramaticFunction))) {
+      fourStageError("invalid allocation metadata at row " + (index + 1));
+    }
+    return { sectionID: allocationSectionID(index), beat, container: container as FourStageSlot["container"], pov,
+      title, eventIDs, function: fn === "-" ? "" : fn, requirements: mappedRequirements };
+  });
+  if (!slots.length || slots.length > MAX_PLANNED_SECTIONS || slots.some((slot, i) => i > 0 && slot.beat < slots[i - 1].beat)) {
+    fourStageError("invalid section count or beat ordering");
+  }
+  if (JSON.stringify(slots.flatMap((slot) => slot.eventIDs)) !== JSON.stringify(events.map((event) => event.id))) {
+    fourStageError("allocation must preserve every creative event exactly once in source order");
+  }
+  const covered = new Set([...slots.map((slot) => req.arcTemplate.beats[slot.beat].id), ...(req.existingSections ?? []).map((section) => section.storyArcBeatID)]);
+  if (req.arcTemplate.beats.some((beat) => !covered.has(beat.id))) fourStageError("allocation leaves an uncovered Story Shape beat");
+  const words = projectedExpectedWords(req.existingSections ?? []) + slots.reduce((n, slot) => n + NOVEL_CONTAINER_WORD_TARGETS[slot.container], 0);
+  if (requestedStoryMaterialFormat(req) === "novel" && (words < NOVEL_PREFERRED_MIN_WORDS || words > NOVEL_MAX_WORDS)) {
+    fourStageError("allocation projects " + words + " words; required 115000–125000 before packaging");
+  }
+  return slots;
+}
+export function buildFourStagePackagingPrompt(slots: FourStageSlot[]) {
+  return {
+    system: "You are a format converter only. Return the supplied locked allocation as a JSON array with one object per section, in exactly the supplied order, with exactly these keys: sectionID, beat, title, container, pov, eventIDs, function, requirements. Copy values exactly, including empty strings and arrays. No narrative, new fields, additions, deletion, merging, splitting, resizing, reordering, classification or summary. Do not alter any value.",
+    user: JSON.stringify({ lockedAllocation: slots.map((slot) => [slot.sectionID, slot.beat, slot.title, slot.container, slot.pov,
+      slot.eventIDs, slot.function, slot.requirements]), columnOrder: ["sectionID", "beat", "title", "container", "pov", "eventIDs", "function", "requirements"] }),
+  };
+}
+export function packageFourStageAllocation(req: OutlineFromRecipeRequest, events: FourStageEvent[], slots: FourStageSlot[], content: string): Suggestion[] {
+  const parsed = parseOutlineJSON<unknown>(content);
+  if (!Array.isArray(parsed) || stableJSONStringify(parsed) !== stableJSONStringify(slots)) {
+    fourStageError("JSON packaging changed the locked allocation");
+  }
+  const byID = new Map(events.map((event) => [event.id, event]));
+  return slots.map((slot, position) => {
+    const owned = slot.eventIDs.map((id) => byID.get(id)!);
+    const event = owned.map((item) => item.event).join("\n");
+    const change = owned.at(-1)!.change;
+    const core = owned.map((item) => item.event + "\n" + item.change).join("\n\n");
+    const words = NOVEL_CONTAINER_WORD_TARGETS[slot.container];
+    return { sectionID: slot.sectionID, position, title: slot.title, container: slot.container, pov: slot.pov,
+      storyArcBeatID: req.arcTemplate.beats[slot.beat].id, summary: core, coreSummary: core, expandedSummary: core,
+      dramaticEvent: event, resultingChange: change, terminalBeat: change, terminalState: change,
+      ...(slot.function ? { dramaticFunction: slot.function as DramaticFunction } : {}),
+      recipeRequirementIDs: slot.requirements, allocatedWordBudget: words,
+      plannedWordRange: { minWords: words, maxWords: words, targetWords: words } };
+  });
+}
+export function fourStageExpansionMinimum(container: string): number {
+  return container === "scene" ? 1 : container === "developedScene" ? 2 : container === "setPiece" ? 3 : 4;
+}
+export function buildFourStageExpansionPrompt(req: OutlineFromRecipeRequest, events: FourStageEvent[], slots: FourStageSlot[], sections: Suggestion[], offset: number) {
+  const targets = slots.slice(offset, offset + FOUR_STAGE_EXPANSION_BATCH_SIZE);
+  const byID = new Map(events.map((event) => [event.id, event]));
+  return {
+    system: [
+      "You are the section development novelist. Develop only the assigned sections within their locked boundaries. Add distinct concrete supporting events, character interactions, complications, discoveries, decisions and consequences that move the story forward and support each container's finished-prose size. Do not merely paraphrase or restate a source event.",
+      "The creative event ledger, complete section order, title, POV, container, word budget and terminal change are immutable. Never create or remove sections, move events between sections, repeat another section's event, rewrite the primary story, or resolve a later beat early. Every addition must causally support the assigned section and preserve its ending.",
+      "Return JSON array only: one object per target with sectionID and movements (array of objects with beforeEventID, event, change). Each movement is a new event and resulting consequence, in narrative order before the specified owned creative event; do not reproduce the source narrative. Meet each target's minimum supporting movement count with genuine developments, not filler. Use only the target's own event IDs.",
+    ].join("\n\n"),
+    user: JSON.stringify({ recipe: req.recipe, authorInstructions: req.hint, storyShape: req.arcTemplate,
+      fullLockedStory: slots.map((slot) => ({ sectionID: slot.sectionID, beat: slot.beat, title: slot.title,
+        events: slot.eventIDs.map((id) => byID.get(id)) })),
+      previousExpandedSections: sections.slice(Math.max(0, offset - 2), offset).map((section) => ({
+        sectionID: section.sectionID, expandedSummary: section.expandedSummary })),
+      targets: targets.map((slot) => ({ ...slot, targetWords: NOVEL_CONTAINER_WORD_TARGETS[slot.container],
+        minimumSupportingMovements: fourStageExpansionMinimum(slot.container) })),
+    }),
+  };
+}
+export function applyFourStageExpansion(events: FourStageEvent[], slots: FourStageSlot[], sections: Suggestion[], offset: number, content: string, usedSupportingEvents = new Set<string>()): Suggestion[] {
+  const targets = slots.slice(offset, offset + FOUR_STAGE_EXPANSION_BATCH_SIZE);
+  const parsed = parseOutlineJSON<unknown>(content);
+  if (!Array.isArray(parsed) || parsed.length !== targets.length) fourStageError("expansion must cover every target section");
+  const byID = new Map(events.map((event) => [event.id, event]));
+  const sourceKeys = new Set(events.map((event) => fourStageTextKey(event.event)));
+  const used = new Set(usedSupportingEvents);
+  const next = [...sections];
+  targets.forEach((slot, index) => {
+    const row = parsed[index] as Record<string, unknown>;
+    if (!row || row.sectionID !== slot.sectionID || Object.keys(row).some((key) => !["sectionID", "movements"].includes(key)) ||
+      !Array.isArray(row.movements) || row.movements.length < fourStageExpansionMinimum(slot.container)) {
+      fourStageError("invalid or insufficient expansion for " + slot.sectionID);
+    }
+    const groups = new Map<string, string[]>();
+    let lastAnchor = -1;
+    for (const raw of row.movements) {
+      const movement = raw as Record<string, unknown>;
+      if (!movement || Object.keys(movement).some((key) => !["beforeEventID", "event", "change"].includes(key)) ||
+        typeof movement.beforeEventID !== "string" || typeof movement.event !== "string" || typeof movement.change !== "string" ||
+        !movement.event.trim() || !movement.change.trim()) fourStageError("invalid supporting movement for " + slot.sectionID);
+      const anchor = slot.eventIDs.indexOf(movement.beforeEventID);
+      const key = fourStageTextKey(movement.event);
+      if (anchor < 0 || anchor < lastAnchor || sourceKeys.has(key) || used.has(key)) fourStageError("duplicate or out-of-bound expansion for " + slot.sectionID);
+      lastAnchor = anchor;
+      used.add(key);
+      groups.set(movement.beforeEventID, [...(groups.get(movement.beforeEventID) ?? []), movement.event.trim() + "\n" + movement.change.trim()]);
+    }
+    const expanded = slot.eventIDs.flatMap((id) => [...(groups.get(id) ?? []), byID.get(id)!.event + "\n" + byID.get(id)!.change]).join("\n\n");
+    next[offset + index] = { ...sections[offset + index], summary: expanded, expandedSummary: expanded };
+  });
+  for (const key of used) usedSupportingEvents.add(key);
+  return next;
 }
 
 /** Call 1: create the creative outline in narrative form. The model receives
@@ -8031,6 +8255,15 @@ export async function runSuggestionJob(
       const executionMaxOutputTokens = action.startsWith("integrated-blueprint")
         ? stageConfig.outputLimit
         : maxOutputTokens;
+      const delegatedV4 = planningState.delegatedContractVersion === FOUR_STAGE_CONTRACT_VERSION;
+      const stageReasoning = action === "outline-suggestions-delegated-creative"
+        ? (delegatedV4 ? body.reasoningEffort ?? "medium" : stageModel.id === DELEGATED_CREATIVE_MODEL ? "high" : body.reasoningEffort)
+        : delegatedV4 && action.startsWith("outline-suggestions-delegated-")
+        ? (action === "outline-suggestions-delegated-packaging" ? "low" : "medium")
+        : action === "outline-suggestions-delegated-development" ? "medium"
+        : action === "outline-suggestions-delegated-metadata" ? "low"
+        : isIntegratedExtraction ? INTEGRATED_EXTRACTION_REASONING_EFFORT
+        : (stageModel.provider === "xai" ? body.reasoningEffort ?? "low" : body.reasoningEffort);
       try {
         const stageServiceTier = stageConfig.serviceTier;
         const stageBillableModel = stageConfig.billingModel;
@@ -8044,11 +8277,7 @@ export async function runSuggestionJob(
         providerOptions: {
           responseFormat,
           ...(supportsCustomTemperature(stageModel) ? { temperature: 0.7 } : {}),
-          reasoningEffort: action === "outline-suggestions-delegated-creative" ? ((stageModel.id === DELEGATED_CREATIVE_MODEL ? "high" : body.reasoningEffort))
-            : action === "outline-suggestions-delegated-development" ? "medium"
-            : action === "outline-suggestions-delegated-metadata" ? "low"
-            : isIntegratedExtraction ? INTEGRATED_EXTRACTION_REASONING_EFFORT
-            : (stageModel.provider === "xai" ? body.reasoningEffort ?? "low" : body.reasoningEffort),
+          reasoningEffort: stageReasoning,
           serviceTier: stageServiceTier,
           ...(action.startsWith("outline-suggestions-delegated-") ? { enforceOutputLimit: true } : {}),
           cacheMode: stageModel.cacheMode,
@@ -8077,7 +8306,7 @@ export async function runSuggestionJob(
             sendsCompletionLimit: action.startsWith("outline-suggestions-delegated-") || stageServiceTier !== "fast",
             outputLimit: executionMaxOutputTokens,
             billingOutputBudget: executionMaxOutputTokens,
-            ...(action === "outline-suggestions-delegated-creative" ? { reasoningEffort: (stageModel.id === DELEGATED_CREATIVE_MODEL ? "high" : body.reasoningEffort), timeoutMs: stageModel.id === DELEGATED_CREATIVE_MODEL ? DELEGATED_CREATIVE_TIMEOUT_MS : OUTLINE_PROVIDER_TIMEOUT_MS } : {}),
+            ...(action.startsWith("outline-suggestions-delegated-") ? { reasoningEffort: stageReasoning, timeoutMs: action === "outline-suggestions-delegated-creative" && stageModel.id === DELEGATED_CREATIVE_MODEL ? DELEGATED_CREATIVE_TIMEOUT_MS : OUTLINE_PROVIDER_TIMEOUT_MS } : {}),
           },
         },
         onProviderSuccess: async (providerResult) => {
@@ -8338,11 +8567,15 @@ export async function runSuggestionJob(
     // their original execution contract and the app retains its existing wire path.
     if (planningState.generationMode === DELEGATED_OUTLINE_MODE) {
       const expected = planningState.stageModels as Record<string, string> | undefined;
+      const fourStage = planningState.delegatedContractVersion === FOUR_STAGE_CONTRACT_VERSION;
       const modernDelegatedContract = planningState.delegatedContractVersion === 3;
-      const technicalModelID = modernDelegatedContract ? DELEGATED_METADATA_MODEL : (expected?.metadata ?? DELEGATED_METADATA_MODEL);
+      const technicalModelID = fourStage ? FOUR_STAGE_PACKAGING_MODEL : modernDelegatedContract ? DELEGATED_METADATA_MODEL : (expected?.metadata ?? DELEGATED_METADATA_MODEL);
       const models = dependencies.delegatedModels ?? await resolveDelegatedModels(db, selectedModelID!, technicalModelID);
-      if (!expected || expected.creative !== models.creative.id || expected.development !== models.development.id ||
-        expected.metadata !== models.metadata.id) throw new Error("Persisted delegated model identity mismatch");
+      if (!expected || expected.creative !== models.creative.id ||
+        (fourStage ? expected.allocation !== models.development.id || expected.packaging !== models.metadata.id ||
+          expected.expansion !== models.development.id || models.development.id !== FOUR_STAGE_ALLOCATION_MODEL ||
+          models.metadata.id !== FOUR_STAGE_PACKAGING_MODEL : expected.development !== models.development.id ||
+          expected.metadata !== models.metadata.id)) throw new Error("Persisted delegated model identity mismatch");
       type Artifact = { content: string; hash: string; attemptKey: string; finishReason?: string; modelID: string };
       const material = repairStoryMaterialFromRecipe(body.recipe, provenance, requestedStoryMaterialFormat(body));
       diagnostics = { ...diagnostics, generationMode: DELEGATED_OUTLINE_MODE, sourceRecipeHash: provenance.sourceRecipeHash,
@@ -8380,10 +8613,43 @@ export async function runSuggestionJob(
           });
         const received = planningState[field] as Artifact | undefined;
         if (!received) throw new Error("Delegated response was not checkpointed");
-        diagnostics = markCompletedStage(diagnostics, stage);
+        diagnostics = markMeaningfulProgress(markCompletedStage(diagnostics, stage), "delegated:" + stage + ":" + received.hash);
         await updateRun({ diagnostics });
         return received;
       };
+      if (fourStage) {
+        const creativeOutput = fourStageCreativeBudget(models.creative);
+        const creative = await getStage("creative", models.creative, buildFourStageCreativePrompt(body, creativeOutput), creativeOutput);
+        if (isExhaustedDelegatedArtifact(creative.finishReason)) throw new OutlineOutputExhaustedError();
+        const events = parseFourStageCreative(creative.content);
+        const allocated = await getStage("allocation", models.development, buildFourStageAllocationPrompt(body, events), cappedDelegatedBudget(models.development, 12_000));
+        if (isExhaustedDelegatedArtifact(allocated.finishReason)) throw new OutlineOutputExhaustedError();
+        const slots = parseFourStageAllocation(body, events, allocated.content);
+        diagnostics = { ...diagnostics, fourStageCreativeEvents: events.length, fourStageLockedSections: slots.length,
+          fourStageLockedWords: projectedExpectedWords(body.existingSections ?? []) + slots.reduce((n, slot) => n + NOVEL_CONTAINER_WORD_TARGETS[slot.container], 0) };
+        await updateRun({ diagnostics });
+        const packaged = await getStage("packaging", models.metadata, buildFourStagePackagingPrompt(slots), cappedDelegatedBudget(models.metadata, 16_000));
+        if (isExhaustedDelegatedArtifact(packaged.finishReason)) throw new OutlineOutputExhaustedError();
+        let expanded = packageFourStageAllocation(body, events, slots, packaged.content);
+        const usedSupportingEvents = new Set<string>();
+        for (let offset = 0; offset < slots.length; offset += FOUR_STAGE_EXPANSION_BATCH_SIZE) {
+          const batch = "expansion_" + String(Math.floor(offset / FOUR_STAGE_EXPANSION_BATCH_SIZE) + 1).padStart(3, "0");
+          const artifact = await getStage(batch, models.development,
+            buildFourStageExpansionPrompt(body, events, slots, expanded, offset), cappedDelegatedBudget(models.development, 8_000));
+          if (isExhaustedDelegatedArtifact(artifact.finishReason)) throw new OutlineOutputExhaustedError();
+          expanded = applyFourStageExpansion(events, slots, expanded, offset, artifact.content, usedSupportingEvents);
+          latestProviderCandidate = latestValidSuggestions = expanded;
+          diagnostics = { ...diagnostics, fourStageExpandedSections: Math.min(offset + FOUR_STAGE_EXPANSION_BATCH_SIZE, slots.length),
+            fourStageExpansionBatches: Math.ceil(slots.length / FOUR_STAGE_EXPANSION_BATCH_SIZE) };
+          await updateRun({ suggestions: expanded, diagnostics });
+        }
+        diagnostics = markCompletedStage({ ...diagnostics, stage: "delegated_packaged", sectionContractValidated: true,
+          automaticExpansion: "four_stage_section_development", fourStageSupportingMovements: usedSupportingEvents.size,
+          semanticAssessment: "not_run" }, "expansion");
+        await updateRun({ suggestions: expanded, diagnostics, planning_state: planningState });
+        await completeValidatedOutline(expanded, []);
+        return;
+      }
       if (!modernDelegatedContract) {
         // Historical delegated_v1 runs used Luna for JSON conversion and the
         // mini model for advisory review. Keep those paid artifacts resumable
