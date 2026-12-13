@@ -1277,7 +1277,8 @@ export function estimateOutlinePlanningCost(
     const developmentOutput = outlineOutputTokenBudget(delegated.development);
     const metadataOutput = delegatedMetadataOutputBudget(delegated.metadata);
     const models = [delegated.creative, delegated.development, delegated.metadata];
-    const inputs = [input, input + creativeOutput, input + creativeOutput + developmentOutput];
+    // A damaged creative response may be supplied verbatim alongside recovered records.
+    const inputs = [input, input + 2 * creativeOutput, input + creativeOutput + developmentOutput];
     const outputs = [creativeOutput, developmentOutput, metadataOutput];
     const costs = (withOutput: boolean) => models.reduce((sum, m, i) =>
       sum + stage(integratedStageExecutionConfig(m).billingModel, inputs[i], withOutput ? outputs[i] : 0), 0);
@@ -1981,13 +1982,19 @@ export function buildDelegatedDevelopmentPrompt(
   req: OutlineFromRecipeRequest,
   sections: Suggestion[],
   missingBeatIndexes: number[] = [],
+  incompleteCreativeArtifact?: string,
 ) {
+  const isNovel = requestedStoryMaterialFormat(req) === "novel";
+  const currentWords = projectedExpectedWords(sections) + projectedExpectedWords(req.existingSections ?? []);
+  const minimumAdditionalWords = isNovel ? Math.max(0, NOVEL_PREFERRED_MIN_WORDS - currentWords) : 0;
+  const maximumAdditionalWords = isNovel ? Math.max(0, NOVEL_MAX_WORDS - currentWords) : null;
   return {
-    system: "Develop the supplied novel outline into rich prose-writing briefs. Preserve the primary events, consequences, sequence, character choices, tone, ending and all authored non-negotiables. Do not sanitize, moralize, repeat or replace the story. For existing sectionID records, add substantial supporting events, interactions, reversals and causal detail proportional to the section's workload; the server retains the original narrative verbatim, so provide new complementary developments rather than a restatement. If missing beat indexes are listed, return one additional complete recovery record for each missing beat using beat, title, summary, event, change, container and pov; these records must supply genuine narrative development, not placeholders. Return newline-delimited JSON only, with no wrapper, markdown or technical commentary. Existing records use sectionID and supportingDetail; recovery records use beat and the complete fields. Complete every requested record within the output budget; summaries must fit within 6000 characters.",
+    system: "Develop the supplied outline into rich prose-writing briefs. Preserve the primary events, consequences, sequence, character choices, tone, ending and all authored non-negotiables. Do not sanitize, moralize, repeat or replace the story. For existing sectionID records, add substantial supporting events, interactions, reversals and causal detail proportional to the section's workload; the server retains the original narrative verbatim, so provide new complementary developments rather than a restatement. First complete missing beat work and genuine novel-length deficits. Add as many distinct new causal events as needed to cover missingBeatIndexes and reach minimumAdditionalWords within maximumAdditionalWords; never pad or inflate container labels. For additions within an already represented beat, supply afterSectionID referencing an original section in that beat; only add to represented beats when a novel-length deficit exists. New records use beat, title, summary, event, change, container, pov and afterSectionID when required. Use incompleteCreativeArtifact when supplied as source material, not permission to replace existing events. Prioritize completing the story, then deepen existing sections. Each recovery record must supply genuine narrative development, not placeholders. Return newline-delimited JSON only, with no wrapper, markdown or technical commentary. Existing records use sectionID and supportingDetail; recovery records use beat and the complete fields. Complete the story within the output budget, with supportingDetail proportional to the available space; original summary plus supportingDetail and each new summary must fit within 6000 characters.",
     user: JSON.stringify({ recipe: req.recipe, authorInstructions: req.hint, storyShape: req.arcTemplate,
       existingSections: req.existingSections ?? [], sections: sections.map(({ sectionID, title, summary, dramaticEvent, resultingChange, container, allocatedWordBudget }) =>
         ({ sectionID, title, summary, dramaticEvent, resultingChange, container, allocatedWordBudget })),
-      missingBeatIndexes }),
+      missingBeatIndexes, minimumAdditionalWords, maximumAdditionalWords, containers: NOVEL_CONTAINER_WORD_TARGETS,
+      ...(incompleteCreativeArtifact ? { incompleteCreativeArtifact } : {}) }),
   };
 }
 export function buildDelegatedMetadataPrompt(req: OutlineFromRecipeRequest, sections: Suggestion[]) {
@@ -2040,51 +2047,77 @@ export function recoverDelegatedDevelopmentSections(
   missingBeatIndexes: number[],
 ): Suggestion[] {
   const missing = new Set(missingBeatIndexes);
-  if (!missing.size) return applyDelegatedDevelopment(sections, content);
   const existing = applyDelegatedDevelopment(sections, content);
-  const known = new Set(existing.map((section) => section.storyArcBeatID));
+  const isNovel = requestedStoryMaterialFormat(req) === "novel";
+  let projectedWords = projectedExpectedWords(existing) + projectedExpectedWords(req.existingSections ?? []);
+  const allowScaleRecovery = isNovel && projectedWords < NOVEL_PREFERRED_MIN_WORDS;
+  if (!missing.size && !allowScaleRecovery) return existing;
   const requirements = new Set(deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>).map(({ id }) => id));
   const text = (value: unknown): string => typeof value === "string" ? value.trim() : "";
-  const recovered: Suggestion[] = [];
+  const fingerprint = (event: string, change: string) => JSON.stringify([event, change].map((value) => value.trim().replace(/\s+/g, " ").toLowerCase()));
+  const seen = new Set(existing.map((section) => fingerprint(section.dramaticEvent ?? "", section.resultingChange ?? "")));
+  const titleKey = (title: string) => title.trim().replace(/\s+/g, " ").toLowerCase();
+  const titles = new Set([...existing.map((section) => titleKey(section.title)), ...(req.existingSections ?? []).map((section) => titleKey(section.title ?? ""))]);
+  const recovered: Array<{ section: Suggestion; afterSectionID?: string }> = [];
   for (const line of content.trim().split(/\r?\n/)) {
     try {
       const row = JSON.parse(line.trim()) as Record<string, unknown>;
       const beatIndex = row.beat;
-      if (typeof beatIndex !== "number" || !Number.isInteger(beatIndex) || !missing.has(beatIndex)) continue;
+      if (typeof beatIndex !== "number" || !Number.isInteger(beatIndex)) continue;
       const beat = req.arcTemplate.beats[beatIndex];
-      if (!beat || known.has(beat.id)) continue;
+      if (!beat || existing.length + recovered.length >= MAX_PLANNED_SECTIONS) continue;
+      const missingBeat = missing.has(beatIndex);
+      const anchor = typeof row.afterSectionID === "string" ? existing.find((section) => section.sectionID === row.afterSectionID && section.storyArcBeatID === beat.id) : undefined;
+      if (!missingBeat && (!allowScaleRecovery || !anchor || projectedWords >= NOVEL_PREFERRED_MIN_WORDS)) continue;
       const title = text(row.title), summary = text(row.summary), event = text(row.event), change = text(row.change);
-      if (!title || !summary || !event || !change) continue;
+      if (!title || !summary || summary.length > 6000 || !event || !change) continue;
+      const key = fingerprint(event, change);
+      if (seen.has(key)) continue;
       const selected = text(row.container);
       const container = (NOVEL_LEAF_CONTAINERS as readonly string[]).includes(selected) ? selected : "scene";
+      const words = allocatedWordBudgetForContainer(container as PlannedAllocationSection["container"]);
+      if (isNovel && projectedWords + words > NOVEL_MAX_WORDS) continue;
       const functionLabel = allocationFunctionForBeat(row.function, beat, req.arcTemplate.name);
       const recipeRequirementIDs = Array.isArray(row.requirements)
         ? Array.from(new Set(row.requirements.filter((id): id is string => typeof id === "string" && requirements.has(id)))) : [];
-      recovered.push({ title: title.slice(0, 200), summary: summary.slice(0, 6000), coreSummary: event + " " + change,
-        expandedSummary: summary.slice(0, 6000), container, pov: ALLOWED_POVS.has(text(row.pov)) ? text(row.pov) : "thirdPersonLimited",
+      let uniqueTitle = title.slice(0, 200), suffix = 2;
+      while (titles.has(titleKey(uniqueTitle))) {
+        const ending = ` (${suffix++})`;
+        uniqueTitle = title.slice(0, 200 - ending.length) + ending;
+      }
+      titles.add(titleKey(uniqueTitle));
+      recovered.push({ afterSectionID: anchor?.sectionID, section: {
+        title: uniqueTitle, summary, coreSummary: event + " " + change, expandedSummary: summary,
+        container, pov: ALLOWED_POVS.has(text(row.pov)) ? text(row.pov) : "thirdPersonLimited",
         terminalBeat: change, dramaticEvent: event, resultingChange: change, terminalState: change,
         ...(functionLabel.dramaticFunction ? { dramaticFunction: functionLabel.dramaticFunction as DramaticFunction } : {}),
-        storyArcBeatID: beat.id, recipeRequirementIDs,
-        allocatedWordBudget: allocatedWordBudgetForContainer(container as PlannedAllocationSection["container"]) } );
-      known.add(beat.id);
-    } catch { /* preserve the original partial artifact; do not invent a section */ }
+        storyArcBeatID: beat.id, recipeRequirementIDs, allocatedWordBudget: words,
+        plannedWordRange: { minWords: words, maxWords: words, targetWords: words },
+      } });
+      seen.add(key);
+      projectedWords += words;
+    } catch { /* only complete, valid, explicitly anchored narrative records are admitted */ }
   }
-  const order = new Map(req.arcTemplate.beats.map(({ id }, index) => [id, index]));
+  const combined: Suggestion[] = [];
+  for (const beat of req.arcTemplate.beats) {
+    for (const section of existing.filter((item) => item.storyArcBeatID === beat.id)) {
+      combined.push(section);
+      combined.push(...recovered.filter((item) => item.afterSectionID === section.sectionID).map((item) => item.section));
+    }
+    combined.push(...recovered.filter((item) => !item.afterSectionID && item.section.storyArcBeatID === beat.id).map((item) => item.section));
+  }
+  // Stable original IDs survive insertion. Only global display position changes.
   const usedIDs = new Set(existing.map((section) => section.sectionID));
   let nextID = existing.length;
-  for (const section of recovered) {
-    let id = allocationSectionID(nextID++);
-    while (usedIDs.has(id)) id = allocationSectionID(nextID++);
-    usedIDs.add(id);
-    section.sectionID = id;
-  }
-  const combined = [...existing, ...recovered].sort((a, b) => (order.get(a.storyArcBeatID) ?? 0) - (order.get(b.storyArcBeatID) ?? 0));
-  combined.forEach((section, position) => {
-    section.position = position;
-    section.plannedWordRange = { minWords: section.allocatedWordBudget ?? 0, maxWords: section.allocatedWordBudget ?? 0,
-      targetWords: section.allocatedWordBudget ?? 0 };
+  return combined.map((section, position) => {
+    let sectionID = section.sectionID;
+    if (!sectionID) {
+      sectionID = allocationSectionID(nextID++);
+      while (usedIDs.has(sectionID)) sectionID = allocationSectionID(nextID++);
+      usedIDs.add(sectionID);
+    }
+    return { ...section, sectionID, position };
   });
-  return combined;
 }
 export function applyDelegatedMetadata(req: OutlineFromRecipeRequest, sections: Suggestion[], content: string): Suggestion[] {
   const rows = delegatedRows(content);
@@ -8209,7 +8242,8 @@ export async function runSuggestionJob(
       // surfacing a recoverable planning failure to the user. The downstream
       // completion guard still rejects an actually empty recovered result.
       const development = await getStage("development", buildDelegatedDevelopmentPrompt(
-        body, packaged.suggestions, packaged.diagnostics.missingBeatIndexes
+        body, packaged.suggestions, packaged.diagnostics.missingBeatIndexes,
+        packaged.diagnostics.invalidRecords > 0 || packaged.diagnostics.outputExhausted || !packaged.suggestions.length ? creative.content : undefined
       ), outlineOutputTokenBudget(models.development));
       const developed = recoverDelegatedDevelopmentSections(
         body, packaged.suggestions, development.content, packaged.diagnostics.missingBeatIndexes
