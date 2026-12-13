@@ -1866,6 +1866,13 @@ function fourStageLines(content: string): string[] {
 function fourStageTextKey(value: string): string {
   return value.trim().replace(/\s+/g, " ").toLowerCase();
 }
+export function assertFourStageCreativeCapacity(req: OutlineFromRecipeRequest, events: FourStageEvent[]): void {
+  const remaining = Math.max(0, NOVEL_PREFERRED_MIN_WORDS - projectedExpectedWords(req.existingSections ?? []));
+  if (requestedStoryMaterialFormat(req) === "novel" &&
+    events.length * Math.max(...Object.values(NOVEL_CONTAINER_WORD_TARGETS)) < remaining) {
+    fourStageError("creative event inventory cannot support novel-scale allocation without inventing events");
+  }
+}
 export function fourStageCreativeBudget(model: GenerationModel): number {
   return model.provider_model === DELEGATED_CREATIVE_MODEL
     ? cappedDelegatedBudget(model, 32_000) : delegatedCreativeOutputBudget(model);
@@ -1922,7 +1929,8 @@ export function buildFourStageAllocationPrompt(req: OutlineFromRecipeRequest, ev
   };
 }
 export function parseFourStageAllocation(req: OutlineFromRecipeRequest, events: FourStageEvent[], content: string): FourStageSlot[] {
-  const requirements = new Set(deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>).map((r) => r.id));
+  const authoredRequirements = deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>);
+  const requirements = new Set(authoredRequirements.map((r) => r.id));
   const titles = new Set<string>();
   const slots = fourStageLines(content).map((line, index): FourStageSlot => {
     const fields = line.split("|").map((field) => field.trim());
@@ -1951,6 +1959,14 @@ export function parseFourStageAllocation(req: OutlineFromRecipeRequest, events: 
   }
   const covered = new Set([...slots.map((slot) => req.arcTemplate.beats[slot.beat].id), ...(req.existingSections ?? []).map((section) => section.storyArcBeatID)]);
   if (req.arcTemplate.beats.some((beat) => !covered.has(beat.id))) fourStageError("allocation leaves an uncovered Story Shape beat");
+  const mapped = new Set(slots.flatMap((slot) => slot.requirements));
+  // Existing accepted sections may already realize an obligation. For a
+  // fresh outline require explicit coverage; a continuation cannot prove
+  // missing coverage from the reduced existing-section wire representation.
+  if (!(req.existingSections ?? []).length &&
+    authoredRequirements.some((requirement) => requirement.required && !mapped.has(requirement.id))) {
+    fourStageError("allocation omitted a required recipe mapping");
+  }
   const words = projectedExpectedWords(req.existingSections ?? []) + slots.reduce((n, slot) => n + NOVEL_CONTAINER_WORD_TARGETS[slot.container], 0);
   if (requestedStoryMaterialFormat(req) === "novel" && (words < NOVEL_PREFERRED_MIN_WORDS || words > NOVEL_MAX_WORDS)) {
     fourStageError("allocation projects " + words + " words; required 115000–125000 before packaging");
@@ -8583,7 +8599,8 @@ export async function runSuggestionJob(
         delegatedModels: expected };
       await updateRun({ story_material: material, diagnostics });
       await persistPlanningProvenance(db, body, runId, material, provenance);
-      const getStage = async (stage: string, stageModel: GenerationModel, prompt: { system: string; user: string }, output: number): Promise<Artifact> => {
+      const getStage = async (stage: string, stageModel: GenerationModel, prompt: { system: string; user: string }, output: number,
+        validate?: (content: string, finishReason?: string) => unknown): Promise<Artifact> => {
         const action = "outline-suggestions-delegated-" + stage;
         const field = "delegatedArtifact_" + stage;
         const stored = planningState[field] as Artifact | undefined;
@@ -8593,6 +8610,7 @@ export async function runSuggestionJob(
               !await holisticCheckpointSettled(db, userId, runId, stored.attemptKey, action)) {
             throw Object.assign(new Error("Delegated stage checkpoint settlement or identity unresolved; no duplicate dispatch."), { code: "provider_error" });
           }
+          validate?.(stored.content, stored.finishReason);
           return stored;
         }
         // An absent artifact with an already-settled stage is not permission
@@ -8604,7 +8622,7 @@ export async function runSuggestionJob(
         planningState = { ...planningState, phase: "delegated_" + stage, nextAction: "outline-suggestions" };
         diagnostics = { ...diagnostics, stage: "delegated_" + stage };
         await updateRun({ planning_state: planningState, diagnostics });
-        await billableCall(prompt.system, prompt.user, output, undefined, action, undefined, stageModel, action,
+        await billableCall(prompt.system, prompt.user, output, undefined, action, validate, stageModel, action,
           async (content, providerResult, context) => {
             const artifact: Artifact = { content, hash: await sha256Hex(content), attemptKey: context.attemptKey,
               finishReason: providerResult.finishReason, modelID: stageModel.id };
@@ -8619,24 +8637,27 @@ export async function runSuggestionJob(
       };
       if (fourStage) {
         const creativeOutput = fourStageCreativeBudget(models.creative);
-        const creative = await getStage("creative", models.creative, buildFourStageCreativePrompt(body, creativeOutput), creativeOutput);
-        if (isExhaustedDelegatedArtifact(creative.finishReason)) throw new OutlineOutputExhaustedError();
+        const checkComplete = (finishReason?: string) => {
+          if (isExhaustedDelegatedArtifact(finishReason)) throw new OutlineOutputExhaustedError();
+        };
+        const creative = await getStage("creative", models.creative, buildFourStageCreativePrompt(body, creativeOutput), creativeOutput,
+          (content, finish) => { checkComplete(finish); assertFourStageCreativeCapacity(body, parseFourStageCreative(content)); });
         const events = parseFourStageCreative(creative.content);
-        const allocated = await getStage("allocation", models.development, buildFourStageAllocationPrompt(body, events), cappedDelegatedBudget(models.development, 12_000));
-        if (isExhaustedDelegatedArtifact(allocated.finishReason)) throw new OutlineOutputExhaustedError();
+        const allocated = await getStage("allocation", models.development, buildFourStageAllocationPrompt(body, events), cappedDelegatedBudget(models.development, 12_000),
+          (content, finish) => { checkComplete(finish); parseFourStageAllocation(body, events, content); });
         const slots = parseFourStageAllocation(body, events, allocated.content);
         diagnostics = { ...diagnostics, fourStageCreativeEvents: events.length, fourStageLockedSections: slots.length,
           fourStageLockedWords: projectedExpectedWords(body.existingSections ?? []) + slots.reduce((n, slot) => n + NOVEL_CONTAINER_WORD_TARGETS[slot.container], 0) };
         await updateRun({ diagnostics });
-        const packaged = await getStage("packaging", models.metadata, buildFourStagePackagingPrompt(slots), cappedDelegatedBudget(models.metadata, 16_000));
-        if (isExhaustedDelegatedArtifact(packaged.finishReason)) throw new OutlineOutputExhaustedError();
+        const packaged = await getStage("packaging", models.metadata, buildFourStagePackagingPrompt(slots), cappedDelegatedBudget(models.metadata, 16_000),
+          (content, finish) => { checkComplete(finish); packageFourStageAllocation(body, events, slots, content); });
         let expanded = packageFourStageAllocation(body, events, slots, packaged.content);
         const usedSupportingEvents = new Set<string>();
         for (let offset = 0; offset < slots.length; offset += FOUR_STAGE_EXPANSION_BATCH_SIZE) {
           const batch = "expansion_" + String(Math.floor(offset / FOUR_STAGE_EXPANSION_BATCH_SIZE) + 1).padStart(3, "0");
           const artifact = await getStage(batch, models.development,
-            buildFourStageExpansionPrompt(body, events, slots, expanded, offset), cappedDelegatedBudget(models.development, 8_000));
-          if (isExhaustedDelegatedArtifact(artifact.finishReason)) throw new OutlineOutputExhaustedError();
+            buildFourStageExpansionPrompt(body, events, slots, expanded, offset), cappedDelegatedBudget(models.development, 8_000),
+            (content, finish) => { checkComplete(finish); applyFourStageExpansion(events, slots, expanded, offset, content, new Set(usedSupportingEvents)); });
           expanded = applyFourStageExpansion(events, slots, expanded, offset, artifact.content, usedSupportingEvents);
           latestProviderCandidate = latestValidSuggestions = expanded;
           diagnostics = { ...diagnostics, fourStageExpandedSections: Math.min(offset + FOUR_STAGE_EXPANSION_BATCH_SIZE, slots.length),
@@ -10555,6 +10576,9 @@ export async function handleOutlineSuggestionRequest(
       if (body.planningPath === INTEGRATED_BLUEPRINT_PATH && !extractionModel) {
         return errorResponse("model_unavailable", `Integrated extraction model is unavailable: ${INTEGRATED_EXTRACTION_PROVIDER_MODEL}`, 422);
       }
+      if (body.planningPath !== INTEGRATED_BLUEPRINT_PATH && selectedModel.id.startsWith("gpt-5.4")) {
+        return errorResponse("model_unavailable", "GPT-5.4 is not part of the new outline pipeline; select another creative model.", 422);
+      }
       const delegated = body.planningPath !== INTEGRATED_BLUEPRINT_PATH ? await resolveDelegatedModels(db, selectedModel.id) : undefined;
       const estimate = estimateOutlinePlanningCost(body, selectedModel, entitlement, extractionModel ?? undefined, true, delegated);
       return corsResponse(JSON.stringify({
@@ -10861,6 +10885,9 @@ export async function handleOutlineSuggestionRequest(
     return errorResponse("model_unavailable", `Selected outline model is unavailable: ${body.modelID}`, 422);
   }
   if (body.planningPath !== INTEGRATED_BLUEPRINT_PATH) {
+    if (selectedModel.id.startsWith("gpt-5.4")) {
+      return errorResponse("model_unavailable", "GPT-5.4 is not part of the new outline pipeline; select another creative model.", 422);
+    }
     try { await resolveDelegatedModels(db, selectedModel.id); }
     catch { return errorResponse("model_unavailable", "Required delegated outline model is unavailable", 422); }
   }
