@@ -517,6 +517,20 @@ Deno.test("OpenAIProvider: forwards Fast service tier", async () => {
   }
 });
 
+Deno.test("OpenAIProvider: explicit delegated Fast-tier budget is transmitted", async () => {
+  installFetchStub(responsesApiResponse("ok"));
+  try {
+    const provider = new OpenAIProvider("test-key", "gpt-6-luna", PROVIDER_TIMEOUT_MS);
+    await provider.complete([{ role: "user", content: "outline" }], 48000, "gpt-6-luna", {
+      serviceTier: "fast", enforceOutputLimit: true,
+    });
+    assertEquals(lastRequest?.body.service_tier, "fast");
+    assertEquals(lastRequest?.body.max_output_tokens, 48000);
+  } finally {
+    uninstallFetchStub();
+  }
+});
+
 Deno.test("OpenAIProvider: responseFormat absent preserves Responses API path", async () => {
   installFetchStub(responsesApiResponse("ok"));
   try {

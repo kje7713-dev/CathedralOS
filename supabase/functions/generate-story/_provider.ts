@@ -475,6 +475,8 @@ export interface LLMProviderOptions {
   promptCacheKey?: string;
   /** Omit the provider output ceiling for stages that require unbounded JSON. */
   omitOutputLimit?: boolean;
+  /** Opt-in explicit output budget even for Fast service tier. */
+  enforceOutputLimit?: boolean;
 }
 
 /**
@@ -543,7 +545,7 @@ export function resolveProviderRequestCapabilities(
         supportsCustomTemperature(model)
       ? options.temperature
       : undefined,
-    sendsCompletionLimit: options?.serviceTier !== "fast" && maxTokens > 0,
+    sendsCompletionLimit: !options?.omitOutputLimit && (options?.serviceTier !== "fast" || options?.enforceOutputLimit === true) && maxTokens > 0,
   };
 }
 
@@ -649,7 +651,7 @@ export class OpenAIProvider implements LLMProvider {
     };
     // GPT-6 Luna Fast has no application-imposed completion cap. Other
     // callers retain their explicit budget for billing and safety.
-    if (options?.serviceTier !== "fast" && !options?.omitOutputLimit) {
+    if ((options?.serviceTier !== "fast" || options?.enforceOutputLimit) && !options?.omitOutputLimit) {
       body.max_output_tokens = maxTokens;
     }
     if (options?.responseFormat) {
@@ -842,7 +844,7 @@ export class OpenAIProvider implements LLMProvider {
     };
     // GPT-6 Luna Fast owns its provider-side output ceiling. Do not send the
     // legacy GPT-5.4 application cap for that tier.
-    if (options.serviceTier !== "fast" && !options.omitOutputLimit) {
+    if ((options.serviceTier !== "fast" || options.enforceOutputLimit) && !options.omitOutputLimit) {
       body.max_completion_tokens = maxTokens;
     }
     if (options.responseFormat) {

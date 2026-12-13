@@ -2183,7 +2183,8 @@ struct OutlinePlanningModelSheet: View {
     }
 
     private var reasoningEfforts: [String] {
-        selectedOption?.catalogModel?.reasoningEfforts
+        if selectedModelID == "grok-4.7" { return ["high"] }
+        return selectedOption?.catalogModel?.reasoningEfforts
             ?? (OutlineSectionsModelCatalog.supportsReasoning(for: selectedModelID)
                 ? OutlineSectionsModelCatalog.reasoningEfforts
                 : [])
@@ -2191,9 +2192,9 @@ struct OutlinePlanningModelSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: CathedralTheme.Spacing.base) {
-            Text("Choose outline model")
+            Text("Choose creative outline model")
                 .font(CathedralTheme.Typography.headline(20, weight: .semibold))
-            Text("Luna remains the default. Choose another eligible model for this new outline run.")
+            Text("Your selected model designs the story. GPT-6 Luna develops the sections; GPT-5.4 mini classifies the outline.")
                 .font(CathedralTheme.Typography.body(14))
                 .foregroundStyle(CathedralTheme.Colors.secondaryText)
 
@@ -2238,7 +2239,11 @@ struct OutlinePlanningModelSheet: View {
                         .buttonStyle(.bordered)
                 }
 
-                if reasoningEfforts.count > 1 {
+                if selectedModelID == "grok-4.7" {
+                    Text("Creative reasoning: High")
+                        .font(CathedralTheme.Typography.caption())
+                        .foregroundStyle(CathedralTheme.Colors.secondaryText)
+                } else if reasoningEfforts.count > 1 {
                     Picker("Reasoning", selection: $selectedReasoningEffort) {
                         ForEach(reasoningEfforts, id: \.self) { effort in
                             Text(effort.capitalized).tag(Optional(effort))
@@ -2289,6 +2294,10 @@ struct OutlinePlanningModelSheet: View {
     }
 
     private func updateReasoning(for modelID: String, explicitSelection _: Bool = false) {
+        if modelID == "grok-4.7" {
+            selectedReasoningEffort = "high"
+            return
+        }
         let catalogModel = OutlineSectionsModelCatalog.options(catalogModels: generationModels)
             .first(where: { $0.id == modelID })?.catalogModel
         let supported = catalogModel?.reasoningEfforts
