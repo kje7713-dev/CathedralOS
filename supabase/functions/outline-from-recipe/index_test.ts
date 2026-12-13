@@ -126,6 +126,9 @@ import {
   DELEGATED_DEVELOPMENT_MODEL,
   DELEGATED_METADATA_MODEL,
   DELEGATED_CREATIVE_TIMEOUT_MS,
+  delegatedCreativeOutputBudget,
+  delegatedDevelopmentOutputBudget,
+  delegatedMetadataOutputBudget,
   applyDelegatedDevelopment,
   recoverDelegatedDevelopmentSections,
   buildDelegatedDevelopmentPrompt,
@@ -9792,6 +9795,14 @@ Deno.test(`delegated production worker dispatches three checkpointed models with
     const stage = req.action.split("-").at(-1);
     assertEquals(req.model.id, models[stage].id);
     assertEquals(req.providerOptions.reasoningEffort, stage === "creative" ? "high" : stage === "development" ? "medium" : "low");
+    assertEquals(req.maxOutputTokens, stage === "creative" ? 64000 : stage === "development" ? 48000 : 16000);
+    assertEquals(req.providerOptions.enforceOutputLimit, true);
+    assertEquals(req.usageContext.outputBudget, req.maxOutputTokens);
+    assertEquals(req.usageContext.effectiveRequestConfiguration.sendsCompletionLimit, true);
+    if (stage === "creative") {
+      const prompt = JSON.parse(req.messages.find((message: any) => message.role === "user").content);
+      assertEquals(prompt.availableOutputTokens, 64000);
+    }
     const raw = stage === "creative" ? creative : stage === "development"
       ? [JSON.stringify({ sectionID: allocationSectionID(0), supportingDetail: "A new material event complicates the story." }),
         ...(incompleteCreative ? [JSON.stringify(holisticFixtureRecord(0, "Opening"))] : [])].join("\n")
@@ -9852,4 +9863,17 @@ Deno.test("missing novel beat may contain multiple new developments but never ex
   const recovered = recoverDelegatedDevelopmentSections(req, original, rows.map((row) => JSON.stringify(row)).join("\n"), [1]);
   assertEquals(recovered.map((section) => section.title), ["Opening", "First consequence", "Second consequence"]);
   assertEquals(recovered.reduce((sum, section) => sum + (section.allocatedWordBudget ?? 0), 116000), 124650);
+});
+
+Deno.test("delegated budgets honor requested stage limits and explicit catalog ceilings", () => {
+  const grok = { id: "grok-4.7", provider: "xai", provider_model: "grok-4.7", max_output_tokens: null } as any;
+  const luna = { id: "gpt-6-luna", provider: "openai", provider_model: "gpt-6-luna", max_output_tokens: null } as any;
+  const mini = { id: "gpt-5.4-mini", provider: "openai", provider_model: "gpt-5.4-mini", max_output_tokens: null } as any;
+  assertEquals(delegatedCreativeOutputBudget(grok), 64000);
+  assertEquals(delegatedDevelopmentOutputBudget(luna), 48000);
+  assertEquals(delegatedMetadataOutputBudget(mini), 16000);
+  assertEquals(delegatedCreativeOutputBudget({ ...grok, max_output_tokens: 32000 }), 32000);
+  assertEquals(delegatedDevelopmentOutputBudget({ ...luna, max_output_tokens: 24000 }), 24000);
+  assertEquals(delegatedMetadataOutputBudget({ ...mini, max_output_tokens: 8000 }), 8000);
+  assertEquals(delegatedCreativeOutputBudget(luna), 16000);
 });
