@@ -1870,7 +1870,7 @@ export function buildOutlineStructurePrompt(
     system: [
       "Convert the supplied creative outline into the canonical outline structure.",
       "Preserve its events, character actions, consequences, order, recipe requirements and ending. Do not replace, shorten into a synopsis, or independently redesign the story.",
-      "Return only newline-delimited JSON objects, one complete section per line in story order. Each object uses beat, title, summary, event, change, container and pov. Optional function is a supported dramatic classification only when accurate; optional requirements contains exact supplied requirement IDs realized by that section.",
+      "Return only newline-delimited JSON objects, one complete section per line in story order. Each object uses beat as the zero-based integer ordinal of its Story Shape beat (0 through N-1), title, summary, event, change, container and pov. Never use a beat label, UUID, or string in place of the integer ordinal. Optional function is a supported dramatic classification only when accurate; optional requirements contains exact supplied requirement IDs realized by that section.",
       "Ensure every supplied Story Shape beat is covered, preserve distinct supporting events, and choose containers by narrative workload. Never return database identifiers, budgets or technical commentary. Escape internal newlines in JSON strings.",
     ].join("\n\n"),
     user: JSON.stringify({
@@ -1898,7 +1898,7 @@ export function buildOutlineReviewPrompt(
     sections.some((section) => section.storyArcBeatID === beat.id) ? [] : [index]);
   const projectedWords = projectedExpectedWords(sections) + projectedExpectedWords(req.existingSections ?? []);
   return {
-    system: "Review the structured outline against the recipe and creative outline. Preserve every existing section, event, consequence, identity and order. Return only newline-delimited JSON supplement records: use sectionID plus supportingDetail for missing depth in an existing section; use beat, title, summary, event, change, container, pov and afterSectionID for a genuinely missing beat or distinct length-supporting event. Add only material needed to satisfy an omitted recipe requirement, missing plot/subplot/event, incomplete beat, or insufficient target length. Do not rewrite, duplicate or relocate an existing event; do not return commentary or placeholders.",
+    system: "Review the structured outline against the recipe and creative outline. Preserve every existing section, event, consequence, identity and order. Return only newline-delimited JSON supplement records: use sectionID plus supportingDetail for missing depth in an existing section; use beat as the zero-based integer ordinal of its Story Shape beat (0 through N-1), title, summary, event, change, container, pov and afterSectionID for a genuinely missing beat or distinct length-supporting event. Never use a beat label, UUID, or string in place of the integer ordinal. Add only material needed to satisfy an omitted recipe requirement, missing plot/subplot/event, incomplete beat, or insufficient target length. Do not rewrite, duplicate or relocate an existing event; do not return commentary or placeholders.",
     user: JSON.stringify({
       recipe: req.recipe,
       storyShape: req.arcTemplate,
@@ -7252,6 +7252,19 @@ export class SuggestionWorkerYield extends Error {
   }
 }
 
+/** Review is advisory only for explicit provider unavailability. Integrity,
+ * billing, checkpoint, and database failures must remain terminal so a paid
+ * stage can never be silently treated as successful without its artifact. */
+export function isAdvisoryReviewFailure(error: unknown): boolean {
+  if (error instanceof SuggestionWorkerYield) return false;
+  if (error instanceof OutlineOutputExhaustedError) return true;
+  if (!(error instanceof ProviderError)) return false;
+  return [
+    "provider_timeout", "provider_overloaded", "provider_rate_limited",
+    "model_unavailable",
+  ].includes(error.errorCode);
+}
+
 export function assertWorkerSliceCanDispatch(providerDispatchesThisInvocation: number): void {
   if (providerDispatchesThisInvocation >= 1) throw new SuggestionWorkerYield();
 }
@@ -8323,7 +8336,7 @@ export async function runSuggestionJob(
           body, packaged.suggestions, creative.content
         ), delegatedMetadataOutputBudget(models.metadata));
       } catch (error) {
-        if (error instanceof SuggestionWorkerYield) throw error;
+        if (!isAdvisoryReviewFailure(error)) throw error;
         reviewSkipped = true;
       }
       const missingBeatIndexes = packaged.diagnostics.missingBeatIndexes;
@@ -8351,6 +8364,11 @@ export async function runSuggestionJob(
         novelDeficitWords: requestedStoryMaterialFormat(body) === "novel" ? Math.max(0, NOVEL_PREFERRED_MIN_WORDS - finalWords) : 0,
       } };
       await updateRun({ suggestions: developed, diagnostics });
+      if (finalMissingBeatIndexes.length > 0) {
+        throw Object.assign(new Error("Structured outline remains incomplete after the review stage; the paid draft was retained for recovery."), {
+          code: "allocation_budget_constraint",
+        });
+      }
       if (!developed.length && !(body.existingSections ?? []).length) {
         throw new Error("No complete outline sections could be recovered from the paid artifacts.");
       }

@@ -136,6 +136,7 @@ import {
   buildDelegatedDevelopmentPrompt,
   buildOutlineReviewPrompt,
   buildOutlineStructurePrompt,
+  isAdvisoryReviewFailure,
   applyDelegatedMetadata,
   freshOutlinePlanningState,
   buildHolisticOutlinePrompt,
@@ -285,6 +286,34 @@ import {
   recoverWatchdogRun,
 } from "./index.ts";
 import { ProviderBillingUnavailableError, ProviderError } from "../generate-story/_provider.ts";
+
+Deno.test("review-stage failures only skip explicit provider unavailability", () => {
+  assertEquals(
+    isAdvisoryReviewFailure(new ProviderError("timeout", "provider_timeout", true)),
+    true,
+  );
+  assertEquals(
+    isAdvisoryReviewFailure(new ProviderError("overloaded", "provider_overloaded", true)),
+    true,
+  );
+  assertEquals(
+    isAdvisoryReviewFailure(new ProviderError("model unavailable", "model_unavailable", false)),
+    true,
+  );
+  assertEquals(
+    isAdvisoryReviewFailure(new ProviderError("billing unavailable", "provider_billing_unavailable", false)),
+    false,
+  );
+  assertEquals(
+    isAdvisoryReviewFailure(new ProviderError("internal", "unknown", false)),
+    false,
+  );
+  assertEquals(
+    isAdvisoryReviewFailure(Object.assign(new Error("checkpoint"), { code: "provider_error" })),
+    false,
+  );
+  assertEquals(isAdvisoryReviewFailure(new Error("database down")), false);
+});
 import { blueprintContextForSection, parseStoryBlueprint } from "./_integrated_blueprint.ts";
 
 Deno.test("terminal integrated extraction recovery requires a settled creative checkpoint and is bounded", () => {
