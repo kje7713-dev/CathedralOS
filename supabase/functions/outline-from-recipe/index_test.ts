@@ -128,6 +128,7 @@ import {
   DELEGATED_CREATIVE_TIMEOUT_MS,
   applyDelegatedDevelopment,
   recoverDelegatedDevelopmentSections,
+  buildDelegatedDevelopmentPrompt,
   applyDelegatedMetadata,
   freshOutlinePlanningState,
   buildHolisticOutlinePrompt,
@@ -9764,7 +9765,8 @@ Deno.test("empty packaged creative output can be recovered by indexed developmen
   assertEquals(recovered.map((section) => section.storyArcBeatID), ["beat-1", "beat-2"]);
   assertEquals(recovered.map((section) => section.sectionID), [allocationSectionID(0), allocationSectionID(1)]);
 });
-Deno.test("delegated production worker dispatches three checkpointed stage models in order with Grok high reasoning", async () => {
+for (const incompleteCreative of [false, true]) {
+Deno.test(`delegated production worker dispatches three checkpointed models with Grok high reasoning (missing beat: ${incompleteCreative})`, async () => {
   const full = await executableWorkerBody();
   const body = { ...full, planningPath: "legacy_v1", modelID: DELEGATED_CREATIVE_MODEL, reasoningEffort: "high", outline_id: undefined } as any;
   const row = { ...checkpointedWorkerRow(body), story_material: null, planning_state: freshOutlinePlanningState(body) };
@@ -9784,15 +9786,16 @@ Deno.test("delegated production worker dispatches three checkpointed stage model
   const model = (id: string, provider: string) => ({ id, provider, provider_model: id, billing_multiplier: 1, cacheMode: "none" });
   const models = { creative: model(DELEGATED_CREATIVE_MODEL, "xai"), development: model(DELEGATED_DEVELOPMENT_MODEL, "openai"), metadata: model(DELEGATED_METADATA_MODEL, "openai") } as any;
   const actions: string[] = [];
-  const creative = [holisticFixtureRecord(0, "Opening"), holisticFixtureRecord(1, "Ending")].map((r) => JSON.stringify(r)).join("\n");
+  const creative = (incompleteCreative ? [holisticFixtureRecord(1, "Ending")] : [holisticFixtureRecord(0, "Opening"), holisticFixtureRecord(1, "Ending")]).map((r) => JSON.stringify(r)).join("\n");
   const billable = async (req: any) => {
     actions.push(req.action);
     const stage = req.action.split("-").at(-1);
     assertEquals(req.model.id, models[stage].id);
     assertEquals(req.providerOptions.reasoningEffort, stage === "creative" ? "high" : stage === "development" ? "medium" : "low");
     const raw = stage === "creative" ? creative : stage === "development"
-      ? JSON.stringify({ sectionID: allocationSectionID(0), supportingDetail: "A new material event complicates the opening." })
-      : JSON.stringify({ sectionID: allocationSectionID(0), function: "setup", requirements: [] });
+      ? [JSON.stringify({ sectionID: allocationSectionID(0), supportingDetail: "A new material event complicates the story." }),
+        ...(incompleteCreative ? [JSON.stringify(holisticFixtureRecord(0, "Opening"))] : [])].join("\n")
+      : JSON.stringify({ sectionID: allocationSectionID(0), function: incompleteCreative ? "resolution" : "setup", requirements: [] });
     const provider = { content: raw, finishReason: "stop" };
     const result = await req.onProviderSuccess(provider);
     await req.beforeSettlement(result, provider, { attemptKey: req.action, attemptID: req.action });
@@ -9809,6 +9812,44 @@ Deno.test("delegated production worker dispatches three checkpointed stage model
   assertEquals(db.row.status, "completed", db.row.error ?? "no error");
   assertEquals(actions, ["outline-suggestions-delegated-creative", "outline-suggestions-delegated-development", "outline-suggestions-delegated-metadata"]);
   assertEquals(db.row.suggestions.length, 2);
-  assertStringIncludes(db.row.suggestions[0].summary, "A new material event");
-  assertStringIncludes(db.row.suggestions[0].summary, holisticFixtureRecord(0, "Opening").summary);
+  const retained = db.row.suggestions.find((section: any) => section.sectionID === allocationSectionID(0));
+  assertStringIncludes(retained.summary, "A new material event");
+  assertStringIncludes(retained.summary, incompleteCreative ? holisticFixtureRecord(1, "Ending").summary : holisticFixtureRecord(0, "Opening").summary);
+  assertEquals(db.row.diagnostics.delegatedDevelopmentCount, 1);
+  assertEquals(db.row.diagnostics.delegatedRecoveredBeatCount, incompleteCreative ? 1 : 0);
+  assertEquals(db.row.diagnostics.delegatedFinalCoverage.missingBeatIndexes, []);
+  assertEquals(db.row.suggestions.map((section: any) => section.storyArcBeatID), ["beat-1", "beat-2"]);
+  assertEquals(db.row.suggestions.map((section: any) => section.sectionID), incompleteCreative
+    ? [allocationSectionID(1), allocationSectionID(0)] : [allocationSectionID(0), allocationSectionID(1)]);
+});
+}
+
+Deno.test("delegated development can recover real length deficits even when every beat has a section", () => {
+  const req = { ...sparseRequest, requestedFormat: "novel", existingSections: [] } as any;
+  const records = [holisticFixtureRecord(0, "Opening", "chapter"), holisticFixtureRecord(1, "Ending", "chapter")];
+  const original = packageHolisticOutline(records.map((row) => JSON.stringify(row)).join("\n"), req).suggestions;
+  const prompt = JSON.parse(buildDelegatedDevelopmentPrompt(req, original, [], "partial source").user);
+  assertEquals(prompt.minimumAdditionalWords, 106600);
+  assertEquals(prompt.maximumAdditionalWords, 116600);
+  assertEquals(prompt.incompleteCreativeArtifact, "partial source");
+  const recovery = { ...holisticFixtureRecord(0, "New consequence", "setPiece"), afterSectionID: original[0].sectionID };
+  const replay = { ...recovery, title: "Replay" };
+  const misplaced = { ...holisticFixtureRecord(1, "Wrong anchor", "chapter"), afterSectionID: original[0].sectionID };
+  const recovered = recoverDelegatedDevelopmentSections(req, original, [recovery, replay, misplaced].map((row) => JSON.stringify(row)).join("\n"), []);
+  assertEquals(recovered.map((section) => section.title), ["Opening", "New consequence", "Ending"]);
+  assertEquals(recovered.map((section) => section.sectionID), [allocationSectionID(0), allocationSectionID(2), allocationSectionID(1)]);
+  assertEquals(recovered[2].expandedSummary, original[1].expandedSummary);
+  assertEquals(original[1].position, 1);
+  const short = { ...req, requestedFormat: "shortStory" };
+  assertEquals(recoverDelegatedDevelopmentSections(short, original, JSON.stringify(recovery), []).length, 2);
+});
+Deno.test("missing novel beat may contain multiple new developments but never exceeds the word cap", () => {
+  const req = { ...sparseRequest, requestedFormat: "novel", existingSections: [{ targetWords: 116000 }] } as any;
+  const original = packageHolisticOutline(JSON.stringify(holisticFixtureRecord(0, "Opening", "chapter")), req).suggestions;
+  const rows = [holisticFixtureRecord(1, "First consequence", "developedScene"),
+    holisticFixtureRecord(1, "Second consequence", "setPiece"),
+    holisticFixtureRecord(1, "Over budget", "chapter")];
+  const recovered = recoverDelegatedDevelopmentSections(req, original, rows.map((row) => JSON.stringify(row)).join("\n"), [1]);
+  assertEquals(recovered.map((section) => section.title), ["Opening", "First consequence", "Second consequence"]);
+  assertEquals(recovered.reduce((sum, section) => sum + (section.allocatedWordBudget ?? 0), 116000), 124650);
 });
