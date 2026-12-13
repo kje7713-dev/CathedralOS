@@ -8196,12 +8196,11 @@ export async function runSuggestionJob(
       latestProviderCandidate = latestValidSuggestions = packaged.suggestions;
       diagnostics = { ...diagnostics, holisticPackaging: packaged.diagnostics };
       await updateRun({ suggestions: packaged.suggestions, diagnostics });
-      // A partial creative artifact is still useful paid work. Let the
-      // already-planned development stage complete missing beats instead of
-      // surfacing a terminal provider failure to the user.
-      if (!packaged.suggestions.length) {
-        throw Object.assign(new Error("Creative outline produced no usable sections; paid artifact retained for recovery."), { code: "provider_error" });
-      }
+      // A partial creative artifact is still useful paid work. Even when
+      // packaging recovered no complete records, let the already-planned
+      // development stage supply explicitly indexed beat records rather than
+      // surfacing a recoverable planning failure to the user. The downstream
+      // completion guard still rejects an actually empty recovered result.
       const development = await getStage("development", buildDelegatedDevelopmentPrompt(
         body, packaged.suggestions, packaged.diagnostics.missingBeatIndexes
       ), outlineOutputTokenBudget(models.development));

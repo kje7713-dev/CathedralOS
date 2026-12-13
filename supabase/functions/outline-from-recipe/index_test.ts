@@ -9754,6 +9754,16 @@ Deno.test("recoverable creative shortfalls are completed by development without 
   assertEquals(recovered[1].dramaticEvent, "They cross the boundary together.");
   assertEquals(recovered[1].sectionID, allocationSectionID(1));
 });
+Deno.test("empty packaged creative output can be recovered by indexed development records", () => {
+  const req = { ...sparseRequest, requestedFormat: "shortStory", existingSections: [] } as any;
+  const recovered = recoverDelegatedDevelopmentSections(req, [], [
+    JSON.stringify({ beat: 1, title: "Crossing", summary: "The survivors enter the unfamiliar world and choose a dangerous route.", event: "They cross the boundary together.", change: "Their return is no longer simple.", container: "scene", pov: "thirdPersonLimited" }),
+    JSON.stringify({ beat: 0, title: "Opening", summary: "The survivors discover the cost of staying together.", event: "They choose to leave before dawn.", change: "The group becomes committed to the journey.", container: "scene", pov: "thirdPersonLimited" }),
+  ].join("\n"), [0, 1]);
+  assertEquals(recovered.length, 2);
+  assertEquals(recovered.map((section) => section.storyArcBeatID), ["beat-1", "beat-2"]);
+  assertEquals(recovered.map((section) => section.sectionID), [allocationSectionID(0), allocationSectionID(1)]);
+});
 Deno.test("delegated production worker dispatches three checkpointed stage models in order with Grok high reasoning", async () => {
   const full = await executableWorkerBody();
   const body = { ...full, planningPath: "legacy_v1", modelID: DELEGATED_CREATIVE_MODEL, reasoningEffort: "high", outline_id: undefined } as any;
