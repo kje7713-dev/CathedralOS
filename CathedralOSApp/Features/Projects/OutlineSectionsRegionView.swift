@@ -1316,6 +1316,10 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         let stages = isDelegated ? delegatedStages : completedStages
         let completed = Set(completedStages)
         let active = delegatedStageKey(for: run.serverStage)
+        let accessibilityProgress = stages.map { stage in
+            let state = completed.contains(stage) ? "complete" : (active == stage ? "in progress" : "pending")
+            return "\(suggestionStageShortName(stage)): \(state)"
+        }.joined(separator: ", ")
         HStack(spacing: 6) {
             ForEach(stages, id: \.self) { stage in
                 let isComplete = completed.contains(stage)
@@ -1326,7 +1330,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(isDelegated ? "Outline progress: \(delegatedStages.map { suggestionStageShortName($0) }.joined(separator: ", "))" : "Completed stages: \(stages.map { suggestionStageShortName($0) }.joined(separator: ", "))")
+        .accessibilityLabel(isDelegated ? "Outline progress: \(accessibilityProgress)" : "Completed stages: \(accessibilityProgress)")
     }
 
     @ViewBuilder
