@@ -293,6 +293,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
     @State private var recoverableSuggestions: OutlineSuggestionResult?
     @State private var savedPlanScope: [UUID?]?
     @State private var savedPlanIdentity: (key: String, model: String?, reasoning: String?, path: String?)?
+    @State private var savedPlanOutlineID: UUID?
     @State private var recoveryLookupID: UUID?
     @State private var checkedPlanScope: [UUID?]?
     @State private var recoveryStatus: String?
@@ -572,7 +573,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             switch sheet {
             case .suggestions:
                 suggestionReviewContent(
-                    outline: currentOutline,
+                    outline: reviewOutline,
                     suggestions: suggestions,
                     sourceRecipe: suggestionSourceRecipe,
                     storyBlueprint: suggestionBlueprint,
@@ -626,6 +627,24 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 onProjectRefreshed: handleProjectRefreshed,
                 onAcceptAllCompleted: handleAcceptAllCompleted
             )
+        } else {
+            VStack(spacing: CathedralTheme.Spacing.md) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.title2)
+                    .foregroundStyle(CathedralTheme.Colors.accent)
+                Text("Saved plan needs a refresh")
+                    .font(CathedralTheme.Typography.headline(18, weight: .semibold))
+                Text("The plan was recovered, but this device could not load the outline needed to review and accept its sections.")
+                    .font(CathedralTheme.Typography.body(13))
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(CathedralTheme.Colors.secondaryText)
+                Button("Reload saved plan") {
+                    outlineSheet = nil
+                    Task { await loadRecoverableSuggestions() }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding(CathedralTheme.Spacing.lg)
         }
     }
 
@@ -787,6 +806,11 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                !durabilityCoordinator.wasAcceptedSuggestionRun(runID),
                !result.suggestions.isEmpty {
                 let scope = savedPlanScopeKey
+                // The retained completion metadata still carries the server
+                // request. Prefer its persisted outline identity over the
+                // currently selected relationship, which may be stale after
+                // relaunch.
+                savedPlanOutlineID = suggestionRunMetadataForRecovery()?.request.outline_id ?? currentOutline?.id
                 setSavedSuggestions(result, scope: scope)
                 savedPlanIdentity = (completed.idempotencyKey, completed.modelID, completed.reasoningEffort, result.planningPath)
                 checkedPlanScope = scope
@@ -800,6 +824,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 } else if let charged = result.creditCostCharged {
                     suggestionsFeedback = "Plan ready to review. Charged \(String(format: "%.2f", charged)) credits."
                 }
+                presentSavedSuggestionReview(result, scope: scope)
             } else {
                 // A failed empty checkpoint, or an event for a changed
                 // recipe, must be checked by its original server identity.
@@ -924,6 +949,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         checkingSavedPlan = false
         savedPlanScope = nil
         savedPlanIdentity = nil
+        savedPlanOutlineID = nil
         savedPlanSyncPending = false
         recoveryStatus = nil
         recoverableSuggestions = nil
@@ -949,7 +975,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
 
     private func savedPlanCandidateMatches(_ job: OutlineSuggestionJob) -> Bool {
         guard let stored = job.request,
-              let outlineID = currentOutline?.id,
+              let outlineID = stored.outline_id ?? currentOutline?.id,
               let recipeID = recipeSelection?.selectedRecipe?.id,
               let key = scopedSuggestionKey(
                   modelID: stored.modelID,
@@ -1044,6 +1070,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             if !result.suggestions.isEmpty {
                 // Disable review while we verify whether Accept All already
                 // committed. Keep the exact paid draft for a same-identity retry.
+                savedPlanOutlineID = job.request?.outline_id
                 setSavedSuggestions(result, scope: scope)
                 if let stored = job.request {
                     savedPlanIdentity = (job.idempotencyKey ?? stored.idempotencyKey, stored.modelID, stored.reasoningEffort, stored.planningPath)
@@ -1094,6 +1121,10 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                         result: result, failureCode: job.errorCode, failureMessage: job.error
                     )
                 }
+                // A completed paid draft is immediately reviewable. Do not
+                // leave the user at a holding card that requires a second tap
+                // before the Accept Sections screen appears.
+                presentSavedSuggestionReview(result, scope: scope)
             } else if let request = job.request, DataDurabilityCoordinator.hasRecoverableSuggestionCheckpoint(job) {
                 savedPlanScope = scope
                 recoverableSuggestionFailureCode = job.errorCode
@@ -1144,12 +1175,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 recoveryStatus = "The recipe or Story Shape changed. Check for a plan that matches the current build."
                 return
             }
-            suggestions = result.suggestions
-            suggestionSourceRecipe = result.sourceRecipe
-            suggestionBlueprint = result.storyBlueprint
-            suggestionPlanningPath = result.planningPath
-            suggestionRunID = result.runID
-            outlineSheet = .suggestions
+            presentSavedSuggestionReview(result, scope: savedPlanScopeKey)
             return
         }
         guard let runID = recoverableSuggestionRunID,
@@ -1166,6 +1192,60 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         )
         if !suggestionsLoading {
             recoveryStatus = "This checkpoint could not be resumed. Check for saved work again. No new plan was started."
+        }
+    }
+
+    private func presentSavedSuggestionReview(_ result: OutlineSuggestionResult, scope: [UUID?]) {
+        guard !result.suggestions.isEmpty else {
+            recoveryStatus = "The saved plan has no sections to review yet. Check for saved work again."
+            return
+        }
+        suggestions = result.suggestions
+        suggestionSourceRecipe = result.sourceRecipe
+        suggestionBlueprint = result.storyBlueprint
+        suggestionPlanningPath = result.planningPath
+        suggestionRunID = result.runID
+        savedPlanScope = scope
+        guard reviewOutline != nil else {
+            recoveryStatus = "The saved plan was found, but this device could not load its outline. Close and reopen the project, then try again."
+            return
+        }
+        guard outlineSheet == nil else { return }
+        outlineSheet = .suggestions
+    }
+
+    private var reviewOutline: Outline? {
+        let explicitOutlineID = savedPlanOutlineID ??
+            recoverableSuggestionRequest?.outline_id ??
+            suggestionRunMetadataForRecovery()?.request.outline_id
+
+        // A recovered run is bound to the outline recorded in its server
+        // request. Never substitute the currently selected outline if that
+        // exact identity is unavailable or belongs to another lineage.
+        if let explicitOutlineID {
+            let fetched: Outline?
+            do {
+                fetched = try modelContext.fetch(
+                    FetchDescriptor<Outline>(
+                        predicate: #Predicate { $0.id == explicitOutlineID }
+                    )
+                ).first
+            } catch {
+                return nil
+            }
+            guard let fetched,
+                  fetched.project?.stableLineageID == project.stableLineageID else {
+                return nil
+            }
+            return fetched
+        }
+
+        if let currentOutline,
+           currentOutline.project?.stableLineageID == project.stableLineageID {
+            return currentOutline
+        }
+        return (try? modelContext.fetch(FetchDescriptor<Outline>()))?.first { outline in
+            outline.project?.stableLineageID == project.stableLineageID
         }
     }
 
