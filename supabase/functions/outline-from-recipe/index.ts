@@ -7257,7 +7257,6 @@ export class SuggestionWorkerYield extends Error {
  * stage can never be silently treated as successful without its artifact. */
 export function isAdvisoryReviewFailure(error: unknown): boolean {
   if (error instanceof SuggestionWorkerYield) return false;
-  if (error instanceof OutlineOutputExhaustedError) return true;
   if (!(error instanceof ProviderError)) return false;
   return [
     "provider_timeout", "provider_overloaded", "provider_rate_limited",

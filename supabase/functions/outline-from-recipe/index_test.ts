@@ -312,6 +312,10 @@ Deno.test("review-stage failures only skip explicit provider unavailability", ()
     isAdvisoryReviewFailure(Object.assign(new Error("checkpoint"), { code: "provider_error" })),
     false,
   );
+  assertEquals(
+    isAdvisoryReviewFailure(new OutlineOutputExhaustedError()),
+    false,
+  );
   assertEquals(isAdvisoryReviewFailure(new Error("database down")), false);
 });
 import { blueprintContextForSection, parseStoryBlueprint } from "./_integrated_blueprint.ts";
