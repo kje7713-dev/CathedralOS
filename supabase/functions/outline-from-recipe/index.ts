@@ -2070,10 +2070,17 @@ export function recoverDelegatedDevelopmentSections(
     } catch { /* preserve the original partial artifact; do not invent a section */ }
   }
   const order = new Map(req.arcTemplate.beats.map(({ id }, index) => [id, index]));
+  const usedIDs = new Set(existing.map((section) => section.sectionID));
+  let nextID = existing.length;
+  for (const section of recovered) {
+    let id = allocationSectionID(nextID++);
+    while (usedIDs.has(id)) id = allocationSectionID(nextID++);
+    usedIDs.add(id);
+    section.sectionID = id;
+  }
   const combined = [...existing, ...recovered].sort((a, b) => (order.get(a.storyArcBeatID) ?? 0) - (order.get(b.storyArcBeatID) ?? 0));
   combined.forEach((section, position) => {
     section.position = position;
-    section.sectionID = allocationSectionID(position);
     section.plannedWordRange = { minWords: section.allocatedWordBudget ?? 0, maxWords: section.allocatedWordBudget ?? 0,
       targetWords: section.allocatedWordBudget ?? 0 };
   });
@@ -8208,7 +8215,10 @@ export async function runSuggestionJob(
         body, packaged.suggestions, development.content, packaged.diagnostics.missingBeatIndexes
       );
       latestProviderCandidate = latestValidSuggestions = developed;
-      diagnostics = { ...diagnostics, delegatedDevelopmentCount: developed.filter((section, i) => section.expandedSummary !== packaged.suggestions[i].expandedSummary).length,
+      diagnostics = { ...diagnostics, delegatedDevelopmentCount: developed.filter((section) => {
+          const original = packaged.suggestions.find((item) => item.sectionID === section.sectionID);
+          return original !== undefined && section.expandedSummary !== original.expandedSummary;
+        }).length,
         delegatedDevelopmentFinishReason: development.finishReason ?? null,
         delegatedRecoveredBeatCount: Math.max(0, developed.length - packaged.suggestions.length),
         delegatedCreativeShortfall: {
@@ -8216,7 +8226,17 @@ export async function runSuggestionJob(
           projectedWords: packaged.diagnostics.projectedWords,
           outputExhausted: packaged.diagnostics.outputExhausted,
         } };
+      const finalCoverage = new Set([...developed, ...(body.existingSections ?? [])].map((section) => section.storyArcBeatID));
+      const finalMissingBeatIndexes = body.arcTemplate.beats.flatMap((beat, index) => finalCoverage.has(beat.id) ? [] : [index]);
+      const finalWords = projectedExpectedWords(developed) + projectedExpectedWords(body.existingSections ?? []);
+      diagnostics = { ...diagnostics, delegatedFinalCoverage: {
+        missingBeatIndexes: finalMissingBeatIndexes, projectedWords: finalWords,
+        novelDeficitWords: requestedStoryMaterialFormat(body) === "novel" ? Math.max(0, NOVEL_PREFERRED_MIN_WORDS - finalWords) : 0,
+      } };
       await updateRun({ suggestions: developed, diagnostics });
+      if (!developed.length && !(body.existingSections ?? []).length) {
+        throw new Error("No complete outline sections could be recovered from the paid artifacts.");
+      }
       let suggestions = developed;
       let metadataSkipped = false;
       try {
@@ -8227,6 +8247,7 @@ export async function runSuggestionJob(
         // paid narrative when the classifier is unavailable or malformed.
         if (error instanceof SuggestionWorkerYield) throw error;
         metadataSkipped = true;
+        diagnostics = { ...diagnostics, metadataSkipReason: error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500) };
       }
       latestProviderCandidate = latestValidSuggestions = suggestions;
       diagnostics = { ...diagnostics, stage: "delegated_packaged", sectionContractValidated: true,
