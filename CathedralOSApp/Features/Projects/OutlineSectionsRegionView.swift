@@ -13,17 +13,17 @@ enum OutlineSectionsModelCatalog {
     /// Fresh delegated outline contract. Backend tests check these IDs against
     /// the server's actual stage routing; historical runs retain their own IDs.
     static let defaultID = "grok-4.7"
+    static let allocationModelID = "gpt-6-luna"
+    static let technicalModelID = "gpt-6-luna"
     static let developmentModelID = "gpt-6-luna"
-    static let technicalModelID = "gpt-5.4"
     static let preferenceKey = "cathedralos.outline.selectedModelID"
     static let grok47MigrationKey = "cathedralos.outline.grok47PreferenceMigration.v1"
 
     static var freshPipelineDescription: String {
-        "Your selected model designs the complete story. \(displayName(for: developmentModelID)) expands the narrative and fills gaps; \(displayName(for: technicalModelID)) packages it into structured sections, containers, and Story Shape and recipe mappings."
+        "Your selected model designs the complete story. \(displayName(for: allocationModelID)) allocates sections and containers, \(displayName(for: technicalModelID)) converts the locked allocation into app JSON, and \(displayName(for: developmentModelID)) develops supporting events in each section."
     }
 
     private static func displayName(for modelID: String) -> String {
-        if modelID == technicalModelID && modelID == "gpt-5.4" { return "GPT-5.4" }
         return definitions.first(where: { $0.id == modelID })?.name ?? modelID
     }
 
@@ -1422,10 +1422,16 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
 
     @ViewBuilder
     private func suggestionStageProgress(_ run: SuggestionRunMetadata, completedStages: [String]) -> some View {
-        let delegatedStages = ["creative", "development", "metadata"]
-        let isDelegated = run.serverStage?.hasPrefix("delegated_") == true ||
-            completedStages.contains(where: delegatedStages.contains)
-        let stages = isDelegated ? delegatedStages : completedStages
+        let historicalStages = ["creative", "development", "metadata"]
+        let fourStages = ["creative", "allocation", "packaging", "expansion"]
+        let isFourStage = completedStages.contains("allocation") && !completedStages.contains("development") ||
+            completedStages.contains("packaging") ||
+            run.serverStage?.hasPrefix("delegated_allocation") == true ||
+            run.serverStage?.hasPrefix("delegated_packaging") == true ||
+            run.serverStage?.hasPrefix("delegated_expansion") == true
+        let isDelegated = isFourStage || run.serverStage?.hasPrefix("delegated_") == true ||
+            completedStages.contains(where: historicalStages.contains)
+        let stages = isFourStage ? fourStages : isDelegated ? historicalStages : completedStages
         let completed = Set(completedStages)
         let active = delegatedStageKey(for: run.serverStage)
         let recoveringStage = run.serverStage == "delegated_development_recovery" ||
@@ -1522,7 +1528,11 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         case "outline_validated", "obligation_repair_pending", "obligation_repair_generation": return "Outline validated; checking required story obligations…"
         case "expansion_generation", "expansion_checkpoint", "expansion_beat_checkpoint", "expansion_resume": return "Expanding the outline and saving checkpoints…"
         case "delegated_creative": return "Designing the story outline…"
-        case "delegated_creative_received": return "Creative outline complete; preparing development…"
+        case "delegated_creative_received": return "Creative outline complete; preparing the next stage…"
+        case "delegated_allocation": return "Allocating sections and containers…"
+        case "delegated_allocation_received": return "Allocation received; validating novel length…"
+        case "delegated_packaging": return "Converting locked allocation into app structure…"
+        case "delegated_packaging_received": return "App structure received; preparing section development…"
         case "delegated_development": return "Developing the outline…"
         case "delegated_development_received": return "Development complete; preparing finalization…"
         case "delegated_metadata": return "Finalizing the outline structure…"
@@ -1533,7 +1543,11 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         case "delegated_packaged": return "Finalizing the outline…"
         case "reconnecting": return "Reconnecting to the server…"
         case "worker_resumed": return "Continuing outline planning on the server…"
-        default: return "Generating outline suggestions on the server…"
+        default:
+            if run.serverStage?.hasPrefix("delegated_expansion_") == true {
+                return "Developing supporting events in the allocated sections…"
+            }
+            return "Generating outline suggestions on the server…"
         }
     }
 
@@ -1549,8 +1563,9 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         case "metadata": return "Finalization"
         case "enrichment": return "Material"
         case "allocation": return "Allocation"
+        case "packaging": return "Packaging"
         case "outline": return "Outline"
-        case "expansion": return "Expansion"
+        case "expansion": return "Development"
         default: return stage.capitalized
         }
     }
@@ -1558,6 +1573,9 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
     private func delegatedStageKey(for stage: String?) -> String? {
         guard let stage else { return nil }
         if stage.hasPrefix("delegated_creative") { return "creative" }
+        if stage.hasPrefix("delegated_allocation") { return "allocation" }
+        if stage.hasPrefix("delegated_packaging") { return "packaging" }
+        if stage.hasPrefix("delegated_expansion") { return "expansion" }
         if stage.hasPrefix("delegated_development") { return "development" }
         if stage.hasPrefix("delegated_metadata") || stage.hasPrefix("delegated_technical_recovery") { return "metadata" }
         return nil
@@ -2315,6 +2333,7 @@ struct OutlinePlanningModelSheet: View {
 
     private var pickerOptions: [OutlineSectionsModelCatalog.Option] {
         OutlineSectionsModelCatalog.options(catalogModels: generationModels)
+            .filter { !$0.id.hasPrefix("gpt-5.4") }
     }
 
     private var selectedOption: OutlineSectionsModelCatalog.Option? {
@@ -2342,7 +2361,6 @@ struct OutlinePlanningModelSheet: View {
     }
 
     private var reasoningEfforts: [String] {
-        if selectedModelID == "grok-4.7" { return ["high"] }
         return selectedOption?.catalogModel?.reasoningEfforts
             ?? (OutlineSectionsModelCatalog.supportsReasoning(for: selectedModelID)
                 ? OutlineSectionsModelCatalog.reasoningEfforts
@@ -2398,11 +2416,7 @@ struct OutlinePlanningModelSheet: View {
                         .buttonStyle(.bordered)
                 }
 
-                if selectedModelID == "grok-4.7" {
-                    Text("Creative reasoning: High")
-                        .font(CathedralTheme.Typography.caption())
-                        .foregroundStyle(CathedralTheme.Colors.secondaryText)
-                } else if reasoningEfforts.count > 1 {
+                if reasoningEfforts.count > 1 {
                     Picker("Reasoning", selection: $selectedReasoningEffort) {
                         ForEach(reasoningEfforts, id: \.self) { effort in
                             Text(effort.capitalized).tag(Optional(effort))
@@ -2453,10 +2467,6 @@ struct OutlinePlanningModelSheet: View {
     }
 
     private func updateReasoning(for modelID: String, explicitSelection _: Bool = false) {
-        if modelID == "grok-4.7" {
-            selectedReasoningEffort = "high"
-            return
-        }
         let catalogModel = OutlineSectionsModelCatalog.options(catalogModels: generationModels)
             .first(where: { $0.id == modelID })?.catalogModel
         let supported = catalogModel?.reasoningEfforts
@@ -2489,7 +2499,8 @@ struct OutlinePlanningModelSheet: View {
             // even when the provider is temporarily absent; the Continue
             // guard below prevents a paid request until it is verified.
             if !hasUserSelectedModel {
-                selectedModelID = rememberedModelID.isEmpty ? OutlineSectionsModelCatalog.defaultID : rememberedModelID
+                selectedModelID = rememberedModelID.isEmpty || rememberedModelID.hasPrefix("gpt-5.4")
+                    ? OutlineSectionsModelCatalog.defaultID : rememberedModelID
             }
             updateReasoning(for: selectedModelID)
         } catch {
