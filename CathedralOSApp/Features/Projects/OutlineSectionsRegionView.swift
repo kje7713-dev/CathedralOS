@@ -1296,14 +1296,9 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                                 .font(CathedralTheme.Typography.caption(11))
                                 .foregroundStyle(CathedralTheme.Colors.tertiaryText)
                         }
-                        if let completedStages = run.serverCompletedStages, !completedStages.isEmpty {
-                            HStack(spacing: 6) {
-                                ForEach(completedStages, id: \.self) { stage in
-                                    Label(suggestionStageShortName(stage), systemImage: "checkmark.circle.fill")
-                                        .font(CathedralTheme.Typography.caption(10))
-                                        .foregroundStyle(.green)
-                                }
-                            }
+                        if let completedStages = run.serverCompletedStages,
+                           !completedStages.isEmpty || run.serverStage?.hasPrefix("delegated_") == true {
+                            suggestionStageProgress(run, completedStages: completedStages)
                         }
                     }
                 default:
@@ -1311,6 +1306,31 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func suggestionStageProgress(_ run: SuggestionRunMetadata, completedStages: [String]) -> some View {
+        let delegatedStages = ["creative", "development", "metadata"]
+        let isDelegated = run.serverStage?.hasPrefix("delegated_") == true ||
+            completedStages.contains(where: delegatedStages.contains)
+        let stages = isDelegated ? delegatedStages : completedStages
+        let completed = Set(completedStages)
+        let active = delegatedStageKey(for: run.serverStage)
+        let accessibilityProgress = stages.map { stage in
+            let state = completed.contains(stage) ? "complete" : (active == stage ? "in progress" : "pending")
+            return "\(suggestionStageShortName(stage)): \(state)"
+        }.joined(separator: ", ")
+        HStack(spacing: 6) {
+            ForEach(stages, id: \.self) { stage in
+                let isComplete = completed.contains(stage)
+                let isActive = active == stage
+                Label(suggestionStageShortName(stage), systemImage: isComplete ? "checkmark.circle.fill" : (isActive ? "circle.fill" : "circle"))
+                    .font(CathedralTheme.Typography.caption(10))
+                    .foregroundStyle(isComplete ? .green : (isActive ? CathedralTheme.Colors.accent : CathedralTheme.Colors.tertiaryText))
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(isDelegated ? "Outline progress: \(accessibilityProgress)" : "Completed stages: \(accessibilityProgress)")
     }
 
     @ViewBuilder
@@ -1386,6 +1406,12 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         case "outline_generation", "outline_validating": return "Generating and validating outline sections…"
         case "outline_validated", "obligation_repair_pending", "obligation_repair_generation": return "Outline validated; checking required story obligations…"
         case "expansion_generation", "expansion_checkpoint", "expansion_beat_checkpoint", "expansion_resume": return "Expanding the outline and saving checkpoints…"
+        case "delegated_creative": return "Designing the story outline…"
+        case "delegated_creative_received": return "Creative outline complete; structuring the sections…"
+        case "delegated_development": return "Turning the creative outline into structured sections…"
+        case "delegated_development_received": return "JSON outline complete; reviewing and supplementing…"
+        case "delegated_metadata": return "Reviewing and supplementing the outline…"
+        case "delegated_packaged": return "Finalizing the outline…"
         case "reconnecting": return "Reconnecting to the server…"
         case "worker_resumed": return "Continuing outline planning on the server…"
         default: return "Generating outline suggestions on the server…"
@@ -1399,12 +1425,23 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
 
     private func suggestionStageShortName(_ stage: String) -> String {
         switch stage {
+        case "creative": return "Creative outline"
+        case "development": return "JSON structure"
+        case "metadata": return "Review"
         case "enrichment": return "Material"
         case "allocation": return "Allocation"
         case "outline": return "Outline"
         case "expansion": return "Expansion"
         default: return stage.capitalized
         }
+    }
+
+    private func delegatedStageKey(for stage: String?) -> String? {
+        guard let stage else { return nil }
+        if stage.hasPrefix("delegated_creative") { return "creative" }
+        if stage.hasPrefix("delegated_development") { return "development" }
+        if stage.hasPrefix("delegated_metadata") { return "metadata" }
+        return nil
     }
 
     @ViewBuilder
