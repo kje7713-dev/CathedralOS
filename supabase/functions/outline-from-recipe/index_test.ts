@@ -134,6 +134,8 @@ import {
   applyDelegatedDevelopment,
   recoverDelegatedDevelopmentSections,
   buildDelegatedDevelopmentPrompt,
+  buildOutlineReviewPrompt,
+  buildOutlineStructurePrompt,
   applyDelegatedMetadata,
   freshOutlinePlanningState,
   buildHolisticOutlinePrompt,
@@ -9594,9 +9596,22 @@ Deno.test("holistic prompt contains the actual authored package and the app leng
   assertEquals(payload.maximumNewWords, 125000);
   assertEquals(payload.availableOutputTokens, 32000);
   assertEquals(payload.authorInstructions, req.hint);
-  assertStringIncludes(prompt.system, "newline-delimited JSON");
-  assertStringIncludes(prompt.system, "complete prose-writing brief");
-  assertStringIncludes(prompt.system, "Never return database identifiers");
+  assertStringIncludes(prompt.system, "complete creative outline");
+  assertStringIncludes(prompt.system, "Return a readable outline, not JSON");
+  assertEquals(prompt.system.includes("newline-delimited JSON"), false);
+});
+
+Deno.test("three delegated prompts separate creative design, JSON structuring, and review supplementation", () => {
+  const req = { ...sparseRequest, requestedFormat: "novel", existingSections: [] } as any;
+  const creative = "The singer leaves home, discovers the cost of the bargain, and returns with a changed voice.";
+  const structure = buildOutlineStructurePrompt(req, creative, 48000);
+  const review = buildOutlineReviewPrompt(req, packageHolisticOutline(JSON.stringify(holisticFixtureRecord(0, "Opening")), req).suggestions, creative);
+  assertStringIncludes(structure.system, "Convert the supplied creative outline into the canonical outline structure");
+  assertStringIncludes(structure.system, "newline-delimited JSON");
+  assertStringIncludes(JSON.parse(structure.user).creativeOutline, "changed voice");
+  assertStringIncludes(review.system, "Review the structured outline");
+  assertStringIncludes(review.system, "supplement records");
+  assertStringIncludes(JSON.parse(review.user).creativeOutline, "changed voice");
 });
 
 Deno.test("holistic packaging preserves complete narrative, canonical IDs, unique titles and exact word contracts", () => {
@@ -9791,7 +9806,9 @@ Deno.test(`delegated production worker dispatches three checkpointed models with
   const model = (id: string, provider: string) => ({ id, provider, provider_model: id, billing_multiplier: 1, cacheMode: "none" });
   const models = { creative: model(DELEGATED_CREATIVE_MODEL, "xai"), development: model(DELEGATED_DEVELOPMENT_MODEL, "openai"), metadata: model(DELEGATED_METADATA_MODEL, "openai") } as any;
   const actions: string[] = [];
-  const creative = (incompleteCreative ? [holisticFixtureRecord(1, "Ending")] : [holisticFixtureRecord(0, "Opening"), holisticFixtureRecord(1, "Ending")]).map((r) => JSON.stringify(r)).join("\n");
+  const creative = incompleteCreative
+    ? "A complete creative treatment covers the ending beat and leaves the opening to be structurally recovered."
+    : "A complete creative treatment covers the opening, the turning point, and the ending with sufficient supporting events.";
   const billable = async (req: any) => {
     actions.push(req.action);
     const stage = req.action.split("-").at(-1);
@@ -9806,9 +9823,9 @@ Deno.test(`delegated production worker dispatches three checkpointed models with
       assertEquals(prompt.availableOutputTokens, 64000);
     }
     const raw = stage === "creative" ? creative : stage === "development"
-      ? [JSON.stringify({ sectionID: allocationSectionID(0), supportingDetail: "A new material event complicates the story." }),
-        ...(incompleteCreative ? [JSON.stringify(holisticFixtureRecord(0, "Opening"))] : [])].join("\n")
-      : JSON.stringify({ sectionID: allocationSectionID(0), function: incompleteCreative ? "resolution" : "setup", requirements: [] });
+      ? (incompleteCreative ? [holisticFixtureRecord(1, "Ending")] : [holisticFixtureRecord(0, "Opening"), holisticFixtureRecord(1, "Ending")]).map((r) => JSON.stringify(r)).join("\n")
+      : [JSON.stringify({ sectionID: allocationSectionID(0), supportingDetail: "A new material event complicates the story." }),
+        ...(incompleteCreative ? [JSON.stringify(holisticFixtureRecord(0, "Opening"))] : [])].join("\n");
     const provider = { content: raw, finishReason: "stop" };
     const result = await req.onProviderSuccess(provider);
     await req.beforeSettlement(result, provider, { attemptKey: req.action, attemptID: req.action });

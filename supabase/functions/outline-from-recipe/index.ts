@@ -1814,10 +1814,9 @@ export function freshOutlinePlanningState(request: Pick<OutlineFromRecipeRequest
       stageModels: { creative: request.modelID ?? DELEGATED_CREATIVE_MODEL, development: DELEGATED_DEVELOPMENT_MODEL, metadata: DELEGATED_METADATA_MODEL } } : {}) };
 }
 
-/** The model receives the entire canonical authored brief, not a series of
- * summaries or an invented upstream plot. The transport is plain-text JSONL:
- * each completed line is independently recoverable, with no provider schema
- * or technical extraction call. */
+/** Call 1: create the creative outline in narrative form. The model receives
+ * the canonical authored brief, not a series of summaries or an invented
+ * upstream plot. Call 2 converts this result into the app's JSON structure. */
 export function buildHolisticOutlinePrompt(
   req: OutlineFromRecipeRequest,
   model: GenerationModel,
@@ -1831,13 +1830,12 @@ export function buildHolisticOutlinePrompt(
     "You are the novelist designing one complete, compelling story from the author's brief. Invent the entire story as a coherent work before writing its ordered outline.",
     "Treat the recipe, explicit non-negotiables, selected characters, relationships, setting, tone, audience and Story Shape as binding creative direction. Realize the promised events and distinctive premise on the page. Invent freely where the author leaves room. Let the story's own genre and characters drive its choices, discoveries, conflicts, consequences and ending; do not impose a generic moral trajectory or procedural mystery.",
     "Develop substantial new story beyond the premise. Give characters distinct motives and meaningful actions, exploit the unusual implications of the world, escalate and vary events, and pay off the central promises. Build a complete causal story with a developed middle and a decisive, earned ending appropriate to the brief. No repeated event, recycled dramatic function, filler, or second execution of a resolved climax. Each section must change something and have a reason to exist.",
-    "Each section summary is the complete prose-writing brief: describe all material events and supporting developments in chronological and causal order, including character actions, interactions, decisions, revelations, reversals and consequences as relevant. Write concrete narrative, not advice, compliance commentary, technical labels or a promise to invent the actual plot later. The summary must contain enough distinct material to sustain the proposed container.",
+    "Write a complete creative outline in narrative form before it is converted into JSON. Describe all material events and supporting developments in chronological and causal order, including character actions, interactions, decisions, revelations, reversals and consequences. Write concrete story content, not advice, compliance commentary, technical labels or a promise to invent the actual plot later. The outline must contain enough distinct material to sustain the proposed length.",
     isNovel
       ? "Plan a full-length novel: existing accepted words plus the selected container targets should total 115,000–125,000 words. Use as many genuinely distinct sections as needed, not one per beat. Choose containers by dramatic workload, not to inflate the arithmetic. A scene is one focused movement; a developed scene is several connected movements; a set piece is a sustained complex event; a scene sequence is linked movements; a chapter contains multiple substantial movements. Check the total before output. A synopsis is not a novel outline."
       : "Develop the complete requested format with appropriately sized sections; do not apply novel-only length or section-count requirements.",
     "Respect the supplied ordered Story Shape. Each section belongs to one zero-based beat ordinal. Multiple distinct sections may belong to a beat. Cover all outstanding beat work. Continue existing accepted sections without repeating their events or changing their established facts.",
-    "Return only newline-delimited JSON objects, one complete section per line in story order. No markdown fences, wrapper, introduction, or conclusion. Each object uses keys beat, title, summary, event, change, container, pov. Optional function is a dramatic classification only when appropriate; optional requirements lists exact supplied requirement IDs actually realized. Use plain narrative in summary/event/change, not IDs or formatting instructions. Never return database identifiers, section numbers, budgets or a second outline. Escape any internal newlines in the JSON string.",
-    "Use the available output for the whole story, including the ending. Balance detailed summaries with coverage; do not exhaust the response on the opening. Give complex sections more detail than simple ones. The summary should normally contain a few substantial paragraphs for a chapter or sequence, fewer for a focused scene. Keep each summary within the app's 6,000-character expanded-summary editing limit, using complete sentences.",
+    "Return a readable outline, not JSON or implementation metadata. Organize it in story order with clear section or beat headings and complete narrative descriptions. Use the available output for the whole story, including the ending. Balance detailed development with coverage; do not exhaust the response on the opening. Give complex sections more detail than simple ones and keep the total sufficient for the requested format.",
   ].join("\n\n");
   const user = JSON.stringify({
     recipe: req.recipe,
@@ -1856,10 +1854,66 @@ export function buildHolisticOutlinePrompt(
       maximumNewWords: Math.max(0, NOVEL_MAX_WORDS - existingWords) } : {}),
     authoredRequirements: deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>)
       .map(({ id, statement }) => ({ id, statement })),
-    exampleRecordShape: { beat: 0, title: "Section title", summary: "Complete sequence of narrative events.",
-      event: "The primary event.", change: "What is different afterward.", container: "scene", pov: "thirdPersonLimited" },
   });
   return { system, user };
+}
+
+/** Call 2: convert the complete creative outline into the canonical JSONL
+ * section contract. This call structures the story; it must not invent a
+ * replacement story or silently omit the recipe's required material. */
+export function buildOutlineStructurePrompt(
+  req: OutlineFromRecipeRequest,
+  creativeOutline: string,
+  outputBudget: number,
+): { system: string; user: string } {
+  return {
+    system: [
+      "Convert the supplied creative outline into the canonical outline structure.",
+      "Preserve its events, character actions, consequences, order, recipe requirements and ending. Do not replace, shorten into a synopsis, or independently redesign the story.",
+      "Return only newline-delimited JSON objects, one complete section per line in story order. Each object uses beat, title, summary, event, change, container and pov. Optional function is a supported dramatic classification only when accurate; optional requirements contains exact supplied requirement IDs realized by that section.",
+      "Ensure every supplied Story Shape beat is covered, preserve distinct supporting events, and choose containers by narrative workload. Never return database identifiers, budgets or technical commentary. Escape internal newlines in JSON strings.",
+    ].join("\n\n"),
+    user: JSON.stringify({
+      recipe: req.recipe,
+      storyShape: req.arcTemplate,
+      format: requestedStoryMaterialFormat(req),
+      existingSections: req.existingSections ?? [],
+      creativeOutline,
+      availableOutputTokens: outputBudget,
+      containers: NOVEL_CONTAINER_WORD_TARGETS,
+      authoredRequirements: deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>)
+        .map(({ id, statement }) => ({ id, statement })),
+    }),
+  };
+}
+
+/** Call 3: review the structured outline and supplement omissions without
+ * rewriting the structure-owned narrative. */
+export function buildOutlineReviewPrompt(
+  req: OutlineFromRecipeRequest,
+  sections: Suggestion[],
+  creativeOutline: string,
+): { system: string; user: string } {
+  const missingBeatIndexes = req.arcTemplate.beats.flatMap((beat, index) =>
+    sections.some((section) => section.storyArcBeatID === beat.id) ? [] : [index]);
+  const projectedWords = projectedExpectedWords(sections) + projectedExpectedWords(req.existingSections ?? []);
+  return {
+    system: "Review the structured outline against the recipe and creative outline. Preserve every existing section, event, consequence, identity and order. Return only newline-delimited JSON supplement records: use sectionID plus supportingDetail for missing depth in an existing section; use beat, title, summary, event, change, container, pov and afterSectionID for a genuinely missing beat or distinct length-supporting event. Add only material needed to satisfy an omitted recipe requirement, missing plot/subplot/event, incomplete beat, or insufficient target length. Do not rewrite, duplicate or relocate an existing event; do not return commentary or placeholders.",
+    user: JSON.stringify({
+      recipe: req.recipe,
+      storyShape: req.arcTemplate,
+      creativeOutline,
+      sections: sections.map(({ sectionID, title, summary, dramaticEvent, resultingChange, container, allocatedWordBudget, storyArcBeatID }) =>
+        ({ sectionID, title, summary, event: dramaticEvent, change: resultingChange, container, allocatedWordBudget, storyArcBeatID })),
+      missingBeatIndexes,
+      projectedWords,
+      minimumAdditionalWords: requestedStoryMaterialFormat(req) === "novel"
+        ? Math.max(0, NOVEL_PREFERRED_MIN_WORDS - projectedWords) : 0,
+      maximumAdditionalWords: requestedStoryMaterialFormat(req) === "novel"
+        ? Math.max(0, NOVEL_MAX_WORDS - projectedWords) : null,
+      authoredRequirements: deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>),
+    }),
+  };
 }
 
 export interface HolisticPackagingResult {
@@ -8250,7 +8304,10 @@ export async function runSuggestionJob(
       };
       const creativeOutput = delegatedCreativeOutputBudget(models.creative);
       const creative = await getStage("creative", buildHolisticOutlinePrompt(body, models.creative, creativeOutput), creativeOutput);
-      const packaged = packageHolisticOutline(creative.content, body, creative.finishReason);
+      const structure = await getStage("development", buildOutlineStructurePrompt(
+        body, creative.content, delegatedDevelopmentOutputBudget(models.development)
+      ), delegatedDevelopmentOutputBudget(models.development));
+      const packaged = packageHolisticOutline(structure.content, body, structure.finishReason);
       latestProviderCandidate = latestValidSuggestions = packaged.suggestions;
       diagnostics = { ...diagnostics, holisticPackaging: packaged.diagnostics };
       await updateRun({ suggestions: packaged.suggestions, diagnostics });
@@ -8259,22 +8316,30 @@ export async function runSuggestionJob(
       // development stage supply explicitly indexed beat records rather than
       // surfacing a recoverable planning failure to the user. The downstream
       // completion guard still rejects an actually empty recovered result.
-      const development = await getStage("development", buildDelegatedDevelopmentPrompt(
-        body, packaged.suggestions, packaged.diagnostics.missingBeatIndexes,
-        packaged.diagnostics.invalidRecords > 0 || packaged.diagnostics.outputExhausted || !packaged.suggestions.length ? creative.content : undefined
-      ), delegatedDevelopmentOutputBudget(models.development));
-      const developed = recoverDelegatedDevelopmentSections(
-        body, packaged.suggestions, development.content, packaged.diagnostics.missingBeatIndexes
-      );
+      let review: Artifact | undefined;
+      let reviewSkipped = false;
+      try {
+        review = await getStage("metadata", buildOutlineReviewPrompt(
+          body, packaged.suggestions, creative.content
+        ), delegatedMetadataOutputBudget(models.metadata));
+      } catch (error) {
+        if (error instanceof SuggestionWorkerYield) throw error;
+        reviewSkipped = true;
+      }
+      const missingBeatIndexes = packaged.diagnostics.missingBeatIndexes;
+      const developed = review
+        ? recoverDelegatedDevelopmentSections(body, packaged.suggestions, review.content, missingBeatIndexes)
+        : packaged.suggestions;
       latestProviderCandidate = latestValidSuggestions = developed;
       diagnostics = { ...diagnostics, delegatedDevelopmentCount: developed.filter((section) => {
           const original = packaged.suggestions.find((item) => item.sectionID === section.sectionID);
           return original !== undefined && section.expandedSummary !== original.expandedSummary;
         }).length,
-        delegatedDevelopmentFinishReason: development.finishReason ?? null,
+        delegatedDevelopmentFinishReason: structure.finishReason ?? null,
+        delegatedReviewFinishReason: review?.finishReason ?? null,
         delegatedRecoveredBeatCount: Math.max(0, developed.length - packaged.suggestions.length),
         delegatedCreativeShortfall: {
-          missingBeatIndexes: packaged.diagnostics.missingBeatIndexes,
+          missingBeatIndexes,
           projectedWords: packaged.diagnostics.projectedWords,
           outputExhausted: packaged.diagnostics.outputExhausted,
         } };
@@ -8289,23 +8354,12 @@ export async function runSuggestionJob(
       if (!developed.length && !(body.existingSections ?? []).length) {
         throw new Error("No complete outline sections could be recovered from the paid artifacts.");
       }
-      let suggestions = developed;
-      let metadataSkipped = false;
-      try {
-        const metadata = await getStage("metadata", buildDelegatedMetadataPrompt(body, developed), delegatedMetadataOutputBudget(models.metadata));
-        suggestions = applyDelegatedMetadata(body, developed, metadata.content);
-      } catch (error) {
-        // Classification is advisory. Deterministic defaults preserve the
-        // paid narrative when the classifier is unavailable or malformed.
-        if (error instanceof SuggestionWorkerYield) throw error;
-        metadataSkipped = true;
-        diagnostics = { ...diagnostics, metadataSkipReason: error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500) };
-      }
+      const suggestions = developed;
       latestProviderCandidate = latestValidSuggestions = suggestions;
       diagnostics = { ...diagnostics, stage: "delegated_packaged", sectionContractValidated: true,
         dramaticDistinctnessIssues: findDramaticDistinctnessIssues(suggestions),
         storyArcFunctionIssues: validateRequiredStoryArcFunctions(suggestions, body.arcTemplate),
-        semanticAssessment: "not_run", metadataSkipped };
+        semanticAssessment: "not_run", delegatedReviewApplied: !!review, delegatedReviewSkipped: reviewSkipped };
       await updateRun({ suggestions, diagnostics, planning_state: planningState });
       await completeValidatedOutline(suggestions, []);
       return;
