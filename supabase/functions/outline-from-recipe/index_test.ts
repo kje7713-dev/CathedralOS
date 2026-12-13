@@ -29,7 +29,9 @@ Deno.test("fresh iOS outline picker model contract matches server delegated rout
   );
   assertStringIncludes(source, `static let defaultID = "${DELEGATED_CREATIVE_MODEL}"`);
   assertStringIncludes(source, `static let developmentModelID = "${DELEGATED_DEVELOPMENT_MODEL}"`);
-  assertStringIncludes(source, `static let technicalModelID = "${DELEGATED_METADATA_MODEL}"`);
+  assertStringIncludes(source, `static let allocationModelID = "${FOUR_STAGE_ALLOCATION_MODEL}"`);
+  assertStringIncludes(source, `static let technicalModelID = "${FOUR_STAGE_PACKAGING_MODEL}"`);
+  assertStringIncludes(source, `static let developmentModelID = "${FOUR_STAGE_EXPANSION_MODEL}"`);
   assertStringIncludes(source, "Text(OutlineSectionsModelCatalog.freshPipelineDescription)");
 });
 
@@ -137,6 +139,20 @@ import {
   DELEGATED_CREATIVE_MODEL,
   DELEGATED_DEVELOPMENT_MODEL,
   DELEGATED_METADATA_MODEL,
+  FOUR_STAGE_ALLOCATION_MODEL,
+  FOUR_STAGE_PACKAGING_MODEL,
+  FOUR_STAGE_EXPANSION_MODEL,
+  FOUR_STAGE_CONTRACT_VERSION,
+  buildFourStageCreativePrompt,
+  parseFourStageCreative,
+  assertFourStageCreativeCapacity,
+  buildFourStageAllocationPrompt,
+  parseFourStageAllocation,
+  buildFourStagePackagingPrompt,
+  packageFourStageAllocation,
+  buildFourStageExpansionPrompt,
+  applyFourStageExpansion,
+  fourStageCreativeBudget,
   DELEGATED_CREATIVE_TIMEOUT_MS,
   delegatedCreativeOutputBudget,
   delegatedDevelopmentOutputBudget,
@@ -9634,7 +9650,7 @@ const holisticFixtureRecord = (beat: number, title: string, container = "scene")
 Deno.test("new normal app requests persist the delegated model identities; old runs retain their execution contract", () => {
   assertEquals(freshOutlinePlanningState({ planningPath: "legacy_v1", modelID: "grok-4.7", reasoningEffort: "high" }), {
     version: 2, phase: "start", generationMode: DELEGATED_OUTLINE_MODE,
-    stageModels: { creative: "grok-4.7", development: "gpt-6-luna", metadata: "gpt-5.4" }, delegatedContractVersion: 3,
+    stageModels: { creative: "grok-4.7", allocation: "gpt-6-luna", packaging: "gpt-6-luna", expansion: "gpt-6-luna" }, delegatedContractVersion: 4,
   });
   assertEquals((freshOutlinePlanningState({ modelID: "gpt-6-luna" }).stageModels as any).creative, "gpt-6-luna");
   assertEquals(freshOutlinePlanningState({ planningPath: "integrated_blueprint_v1" }), { version: 2, phase: "start" });
@@ -9892,7 +9908,10 @@ for (const incompleteCreative of [false, true]) {
 Deno.test(`delegated production worker dispatches three checkpointed models with Grok high reasoning (missing beat: ${incompleteCreative})`, async () => {
   const full = await executableWorkerBody();
   const body = { ...full, planningPath: "legacy_v1", requestedFormat: "shortStory", modelID: DELEGATED_CREATIVE_MODEL, reasoningEffort: "high", outline_id: undefined } as any;
-  const row = { ...checkpointedWorkerRow(body), story_material: null, planning_state: freshOutlinePlanningState(body) };
+  const row = { ...checkpointedWorkerRow(body), story_material: null, planning_state: {
+    ...freshOutlinePlanningState(body), delegatedContractVersion: 3,
+    stageModels: { creative: DELEGATED_CREATIVE_MODEL, development: DELEGATED_DEVELOPMENT_MODEL, metadata: DELEGATED_METADATA_MODEL },
+  } };
   const ledger = new Map<string, string>();
   class DelegatedDb extends ExecutableRunDb {
     override from(table: string): any {
@@ -9997,3 +10016,117 @@ Deno.test("delegated budgets honor requested stage limits and explicit catalog c
   assertEquals(delegatedMetadataOutputBudget({ ...mini, max_output_tokens: 8000 }), 8000);
   assertEquals(delegatedCreativeOutputBudget(luna), 16000);
 });
+
+
+Deno.test("four stage allocation locks full novel coverage, packaging cannot compress, expansion cannot mutate", () => {
+  const req = { ...sparseRequest, requestedFormat: "novel", existingSections: [] } as any;
+  const required = deriveRecipeObligations(req.recipe).filter((r) => r.required).map((r) => r.id).join(",") || "-";
+  const events = parseFourStageCreative(Array.from({ length: 30 }, (_, i) =>
+    "E" + String(i + 1).padStart(3, "0") + " | Consequential creative event " + i + " | Result " + i).join("\n"));
+  assertFourStageCreativeCapacity(req, events);
+  assertThrows(() => assertFourStageCreativeCapacity(req, events.slice(0, 10)), Error, "cannot support novel-scale");
+  const allocation = events.map((event, i) =>
+    [i < 15 ? 0 : 1, i < 10 ? "sceneSequence" : "chapter", "thirdPersonLimited", "Section " + i, event.id, "-", i === 0 ? required : "-"].join(" | ")).join("\n");
+  const slots = parseFourStageAllocation(req, events, allocation);
+  assertEquals(slots.length, 30);
+  assertThrows(() => parseFourStageAllocation(req, events, allocation.split("\n").slice(1).join("\n")), Error, "preserve every creative event");
+  assertThrows(() => parseFourStageAllocation(req, events, allocation.replaceAll("chapter", "scene").replaceAll("sceneSequence", "scene")), Error, "required 115000");
+  const locked = packageFourStageAllocation(req, events, slots, JSON.stringify(slots));
+  assertEquals(projectedExpectedWords(locked), 122500);
+  assertThrows(() => packageFourStageAllocation(req, events, slots, JSON.stringify(slots.slice(0, 10))), Error, "changed the locked allocation");
+  assertThrows(() => packageFourStageAllocation(req, events, slots, JSON.stringify([{ ...slots[0], container: "scene" }, ...slots.slice(1)])), Error, "changed the locked allocation");
+  const movements = slots.slice(0, 6).map((slot, i) => ({ sectionID: slot.sectionID, movements: Array.from({ length: 4 }, (_, j) => ({
+    beforeEventID: slot.eventIDs[0], event: "Supporting decision " + i + "/" + j, change: "New consequence " + i + "/" + j,
+  })) }));
+  const seen = new Set<string>();
+  const expanded = applyFourStageExpansion(events, slots, locked, 0, JSON.stringify(movements), seen);
+  assertEquals(seen.size, 24);
+  assertEquals(expanded.map(({ summary: _s, expandedSummary: _e, ...rest }) => rest), locked.map(({ summary: _s, expandedSummary: _e, ...rest }) => rest));
+  assertStringIncludes(expanded[0].expandedSummary!, "Supporting decision 0/0");
+  assertStringIncludes(expanded[0].expandedSummary!, locked[0].coreSummary!);
+  assertEquals(expanded[6], locked[6]);
+  assertThrows(() => applyFourStageExpansion(events, slots, locked, 0, JSON.stringify(movements.slice(1))), Error, "cover every target");
+  assertThrows(() => applyFourStageExpansion(events, slots, locked, 0, JSON.stringify([{ ...movements[0], title: "rewrite" }, ...movements.slice(1)])), Error, "invalid or insufficient");
+  assertThrows(() => applyFourStageExpansion(events, slots, locked, 0, JSON.stringify(movements), seen), Error, "duplicate or out-of-bound");
+});
+
+Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", () => {
+  const req = { ...sparseRequest, requestedFormat: "shortStory" } as any;
+  const required = deriveRecipeObligations(req.recipe).filter((r) => r.required).map((r) => r.id).join(",") || "-";
+  const events = parseFourStageCreative("E001 | Opening event | Opening change\nE002 | Ending event | Ending change");
+  const slots = parseFourStageAllocation(req, events,
+    "0 | scene | thirdPersonLimited | Opening | E001 | - | " + required +
+    "\n1 | scene | thirdPersonLimited | Ending | E002 | - | -");
+  const creative = buildFourStageCreativePrompt(req, 32000);
+  const allocation = buildFourStageAllocationPrompt(req, events);
+  const packaging = buildFourStagePackagingPrompt(slots);
+  const locked = packageFourStageAllocation(req, events, slots, JSON.stringify(slots));
+  const expansion = buildFourStageExpansionPrompt(req, events, slots, locked, 0);
+  assertStringIncludes(creative.system, "Structural decisions belong to the next call");
+  assertStringIncludes(allocation.system, "Never invent, rewrite, omit, duplicate or reorder events");
+  assertEquals(JSON.parse(packaging.user).recipe, undefined);
+  assertEquals(JSON.parse(packaging.user).events, undefined);
+  assertStringIncludes(expansion.system, "Develop only the assigned sections");
+  assertEquals(JSON.parse(expansion.user).targets.map((x: any) => x.sectionID), slots.map((x) => x.sectionID));
+  assertEquals(fourStageCreativeBudget({ provider_model: "grok-4.7", max_output_tokens: null } as any), 32000);
+  assertEquals(fourStageCreativeBudget({ provider_model: "grok-4.7", max_output_tokens: 16000 } as any), 16000);
+});
+
+for (const effort of ["low", "medium", "high"] as const) {
+Deno.test("four stage fresh worker executes selected Grok effort and only Luna downstream: " + effort, async () => {
+  const full = await executableWorkerBody();
+  const body = { ...full, planningPath: "legacy_v1", requestedFormat: "shortStory", modelID: DELEGATED_CREATIVE_MODEL,
+    reasoningEffort: effort, outline_id: undefined } as any;
+  const ledger = new Map<string, string>();
+  class FourStageDb extends ExecutableRunDb {
+    override from(table: string): any {
+      if (table !== "generation_provider_attempts") return super.from(table);
+      const filters: Record<string, unknown> = {};
+      const q = { select() { return q; }, eq(key: string, value: unknown) { filters[key] = value; return q; }, limit() { return q; },
+        async maybeSingle() { return { error: null, data: ledger.get(String(filters.attempt_key ?? filters.action)) === filters.action &&
+          filters.user_id === "user-worker" && filters.feature_run_id === "run-worker-fixture"
+          ? { status: "settled", usage_event_id: "usage", settled_charge_credits: 1 } : null }; } };
+      return q;
+    }
+  }
+  const db = new FourStageDb({ ...checkpointedWorkerRow(body), story_material: null, planning_state: freshOutlinePlanningState(body) });
+  const model = (id: string, provider: string) => ({ id, provider, provider_model: id, billing_multiplier: 1, cacheMode: "none" });
+  const models = { creative: model(DELEGATED_CREATIVE_MODEL, "xai"), development: model(FOUR_STAGE_ALLOCATION_MODEL, "openai"),
+    metadata: model(FOUR_STAGE_PACKAGING_MODEL, "openai") } as any;
+  const required = deriveRecipeObligations(body.recipe).filter((r) => r.required).map((r) => r.id).join(",") || "-";
+  const creative = "E001 | Opening event | Opening change\nE002 | Ending event | Ending change";
+  const allocation = "0 | scene | thirdPersonLimited | Opening | E001 | - | " + required +
+    "\n1 | scene | thirdPersonLimited | Ending | E002 | - | -";
+  const slots = parseFourStageAllocation(body, parseFourStageCreative(creative), allocation);
+  const actions: string[] = [];
+  const billable = async (req: any) => {
+    actions.push(req.action);
+    const stage = req.action.replace("outline-suggestions-delegated-", "");
+    assertEquals(req.model.id, stage === "creative" ? DELEGATED_CREATIVE_MODEL : "gpt-6-luna");
+    assertEquals(req.providerOptions.reasoningEffort, stage === "creative" ? effort : stage === "packaging" ? "low" : "medium");
+    assertEquals(req.usageContext.effectiveRequestConfiguration.reasoningEffort, req.providerOptions.reasoningEffort);
+    const raw = stage === "creative" ? creative : stage === "allocation" ? allocation : stage === "packaging" ? JSON.stringify(slots)
+      : JSON.stringify(slots.map((slot, i) => ({ sectionID: slot.sectionID, movements: [{ beforeEventID: slot.eventIDs[0],
+        event: "New supporting event " + i, change: "New supporting change " + i }] })));
+    const provider = { content: raw, finishReason: "stop" };
+    const result = await req.onProviderSuccess(provider);
+    await req.beforeSettlement(result, provider, { attemptKey: req.action, attemptID: req.action });
+    assertEquals(db.row.planning_state["delegatedArtifact_" + stage].content, raw);
+    ledger.set(req.action, req.action);
+    db.row.credit_cost_charged++;
+    return { featureResult: result, providerResult: provider, charged: true, actualCharge: 1, remainingCredits: 99 };
+  };
+  for (let i = 0; i < 6 && db.row.status === "pending"; i++) {
+    await runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", {
+      db, model: models.creative, delegatedModels: models, provider: {}, creditStore: {}, billableLLM: billable as any, scheduleContinuation: async () => {},
+    });
+  }
+  assertEquals(db.row.status, "completed", db.row.error ?? "no error");
+  assertEquals(actions, ["outline-suggestions-delegated-creative", "outline-suggestions-delegated-allocation",
+    "outline-suggestions-delegated-packaging", "outline-suggestions-delegated-expansion_001"]);
+  assertEquals(db.row.suggestions.map((section: any) => section.sectionID), slots.map((slot) => slot.sectionID));
+  assertEquals(db.row.diagnostics.fourStageExpandedSections, 2);
+  assertStringIncludes(db.row.suggestions[0].expandedSummary, "New supporting event 0");
+  assertEquals(db.row.suggestions[0].coreSummary, "Opening event\nOpening change");
+});
+}
