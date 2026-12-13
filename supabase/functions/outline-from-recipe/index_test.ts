@@ -131,7 +131,9 @@ import {
   delegatedCreativeOutputBudget,
   delegatedDevelopmentOutputBudget,
   delegatedMetadataOutputBudget,
+  delegatedLegacyMetadataOutputBudget,
   delegatedNeedsTargetedDevelopment,
+  mergeDelegatedRecoveryPackage,
   applyDelegatedDevelopment,
   recoverDelegatedDevelopmentSections,
   buildDelegatedDevelopmentPrompt,
@@ -9657,6 +9659,24 @@ Deno.test("three delegated prompts separate creative design, JSON structuring, a
   assertStringIncludes(review.system, "Review the structured outline");
   assertStringIncludes(review.system, "supplement records");
   assertStringIncludes(JSON.parse(review.user).creativeOutline, "changed voice");
+});
+
+Deno.test("historical technical budgets and targeted recovery preserve paid sections", () => {
+  const model = { provider_model: "gpt-5.4-mini", max_output_tokens: null } as any;
+  assertEquals(delegatedLegacyMetadataOutputBudget(model), 16000);
+  assertEquals(delegatedMetadataOutputBudget({ provider_model: "gpt-5.4", max_output_tokens: null } as any), 32000);
+  const req = { ...sparseRequest, requestedFormat: "shortStory" } as any;
+  const initial = packageHolisticOutline(JSON.stringify(holisticFixtureRecord(0, "Paid opening")), req).suggestions;
+  const recovered = packageHolisticOutline([
+    JSON.stringify(holisticFixtureRecord(0, "Paid opening")),
+    JSON.stringify(holisticFixtureRecord(1, "New consequence")),
+  ].join("\n"), req).suggestions;
+  const merged = mergeDelegatedRecoveryPackage(initial, recovered);
+  assertEquals(merged.missingInitialSectionIDs, []);
+  assertEquals(merged.suggestions.map((s) => s.title), ["Paid opening", "New consequence"]);
+  const omitted = mergeDelegatedRecoveryPackage(initial, packageHolisticOutline(JSON.stringify(holisticFixtureRecord(1, "Wrong replacement")), req).suggestions);
+  assertEquals(omitted.missingInitialSectionIDs.length, 1);
+  assertEquals(omitted.suggestions[0].title, "Paid opening");
 });
 
 Deno.test("targeted development is conditional on actual deficit or missing coverage", () => {

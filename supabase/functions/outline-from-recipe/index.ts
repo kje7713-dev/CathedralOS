@@ -2029,6 +2029,26 @@ export function packageHolisticOutline(
     projectedWords: projectedExpectedWords(suggestions) + projectedExpectedWords(req.existingSections ?? []) } };
 }
 
+export function mergeDelegatedRecoveryPackage(
+  initial: Suggestion[],
+  recovered: Suggestion[],
+): { suggestions: Suggestion[]; missingInitialSectionIDs: string[] } {
+  const fingerprint = (section: Suggestion) => JSON.stringify([section.dramaticEvent ?? "", section.resultingChange ?? ""]
+    .map((value) => value.replace(/\s+/g, " ").trim().toLowerCase()));
+  const recoveredKeys = new Set(recovered.map(fingerprint));
+  const missingInitialSectionIDs = initial
+    .filter((section) => !recoveredKeys.has(fingerprint(section)))
+    .map((section) => section.sectionID ?? "")
+    .filter(Boolean);
+  if (missingInitialSectionIDs.length > 0) return { suggestions: initial, missingInitialSectionIDs };
+  const initialKeys = new Set(initial.map(fingerprint));
+  const additions = recovered.filter((section) => !initialKeys.has(fingerprint(section)));
+  const suggestions = [...initial, ...additions].map((section, position) => ({
+    ...section, position, sectionID: section.sectionID ?? allocationSectionID(position),
+  }));
+  return { suggestions, missingInitialSectionIDs: [] };
+}
+
 export async function holisticCheckpointSettled(db: any, userID: string, runID: string, attemptKey: string,
   action = "outline-suggestions-holistic"): Promise<boolean> {
   const result = await db.from("generation_provider_attempts").select("status,usage_event_id,settled_charge_credits")
@@ -2054,6 +2074,9 @@ export function delegatedDevelopmentOutputBudget(model: GenerationModel): number
 }
 export function delegatedMetadataOutputBudget(model: GenerationModel): number {
   return cappedDelegatedBudget(model, DELEGATED_METADATA_OUTPUT_TOKENS);
+}
+export function delegatedLegacyMetadataOutputBudget(model: GenerationModel): number {
+  return cappedDelegatedBudget(model, 16_000);
 }
 export function delegatedNeedsTargetedDevelopment(
   req: OutlineFromRecipeRequest,
@@ -8364,7 +8387,7 @@ export async function runSuggestionJob(
         // without reinterpreting them under the new narrative contract.
         const creativeOutput = delegatedCreativeOutputBudget(models.creative);
         const developmentOutput = delegatedDevelopmentOutputBudget(models.development);
-        const metadataOutput = delegatedMetadataOutputBudget(models.metadata);
+        const metadataOutput = delegatedLegacyMetadataOutputBudget(models.metadata);
         const creative = await getStage("creative", models.creative, buildHolisticOutlinePrompt(body, models.creative, creativeOutput), creativeOutput);
         const structure = await getStage("development", models.development, buildOutlineStructurePrompt(body, creative.content, developmentOutput), developmentOutput);
         if (isExhaustedDelegatedArtifact(structure.finishReason)) throw new OutlineOutputExhaustedError();
@@ -8419,7 +8442,14 @@ export async function runSuggestionJob(
           body, creative.content, development.content + "\n\nTARGETED DEVELOPMENT:\n" + recovery.content, technicalOutput
         ), technicalOutput);
         if (isExhaustedDelegatedArtifact(repackaged.finishReason)) throw new OutlineOutputExhaustedError();
-        packaged = packageHolisticOutline(repackaged.content, body, repackaged.finishReason);
+        const repackagedResult = packageHolisticOutline(repackaged.content, body, repackaged.finishReason);
+        const reconciled = mergeDelegatedRecoveryPackage(initialPackaged.suggestions, repackagedResult.suggestions);
+        if (reconciled.missingInitialSectionIDs.length > 0) {
+          throw Object.assign(new Error("Targeted technical packaging omitted paid creative sections; retained checkpoint requires recovery."), { code: "allocation_budget_constraint" });
+        }
+        packaged = { ...repackagedResult, suggestions: reconciled.suggestions, diagnostics: {
+          ...repackagedResult.diagnostics, projectedWords: projectedExpectedWords(reconciled.suggestions) + projectedExpectedWords(body.existingSections ?? []),
+        } };
         latestProviderCandidate = latestValidSuggestions = packaged.suggestions;
       }
       const developed = packaged.suggestions;

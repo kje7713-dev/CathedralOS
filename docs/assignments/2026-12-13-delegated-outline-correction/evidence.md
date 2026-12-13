@@ -12,4 +12,4 @@
 | Telemetry records before/after/final state | `delegatedProjectedWords`, `delegatedSectionsAdded`, `delegatedRequirementCorrections`, `delegatedFinalCoverage` | delegated worker diagnostics assertions |
 | Non-novel formats remain unchanged | novel-only deficit and final length guards | short-format delegated worker test |
 
-Validation on this branch: focused outline suite `388 passed, 0 failed`; `deno check supabase/functions/outline-from-recipe/index.ts` passed; `git diff --check` passed. No live provider calls or deployment were performed.
+Validation on this branch: focused outline suite `391 passed, 0 failed`; `deno check supabase/functions/outline-from-recipe/index.ts` passed; `git diff --check` passed. No live provider calls or deployment were performed.
