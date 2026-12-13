@@ -1211,13 +1211,35 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
     }
 
     private var reviewOutline: Outline? {
-        let outlineID = savedPlanOutlineID ?? recoverableSuggestionRequest?.outline_id ?? suggestionRunMetadataForRecovery()?.request.outline_id
-        if let outlineID,
-           let fetched = try? modelContext.fetch(FetchDescriptor<Outline>(predicate: #Predicate { $0.id == outlineID })).first,
-           fetched?.project?.stableLineageID == project.stableLineageID {
+        let explicitOutlineID = savedPlanOutlineID ??
+            recoverableSuggestionRequest?.outline_id ??
+            suggestionRunMetadataForRecovery()?.request.outline_id
+
+        // A recovered run is bound to the outline recorded in its server
+        // request. Never substitute the currently selected outline if that
+        // exact identity is unavailable or belongs to another lineage.
+        if let explicitOutlineID {
+            let fetched: Outline?
+            do {
+                fetched = try modelContext.fetch(
+                    FetchDescriptor<Outline>(
+                        predicate: #Predicate { $0.id == explicitOutlineID }
+                    )
+                ).first
+            } catch {
+                return nil
+            }
+            guard let fetched,
+                  fetched.project?.stableLineageID == project.stableLineageID else {
+                return nil
+            }
             return fetched
         }
-        if let currentOutline { return currentOutline }
+
+        if let currentOutline,
+           currentOutline.project?.stableLineageID == project.stableLineageID {
+            return currentOutline
+        }
         return (try? modelContext.fetch(FetchDescriptor<Outline>()))?.first { outline in
             outline.project?.stableLineageID == project.stableLineageID
         }
