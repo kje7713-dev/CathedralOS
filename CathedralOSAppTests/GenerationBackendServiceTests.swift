@@ -69,11 +69,24 @@ final class OutlinePlanningModelPickerTests: XCTestCase {
     func testFreshPipelineDescriptionMatchesCurrentDelegatedRoles() {
         XCTAssertEqual(OutlineSectionsModelCatalog.defaultID, "grok-4.7")
         XCTAssertEqual(OutlineSectionsModelCatalog.developmentModelID, "gpt-6-luna")
-        XCTAssertEqual(OutlineSectionsModelCatalog.technicalModelID, "gpt-5.4")
+        XCTAssertEqual(OutlineSectionsModelCatalog.allocationModelID, "gpt-6-luna")
+        XCTAssertEqual(OutlineSectionsModelCatalog.technicalModelID, "gpt-6-luna")
         let description = OutlineSectionsModelCatalog.freshPipelineDescription
-        XCTAssertTrue(description.contains("GPT-6 Luna expands the narrative"))
-        XCTAssertTrue(description.contains("GPT-5.4 packages"))
-        XCTAssertFalse(description.localizedCaseInsensitiveContains("mini"))
+        XCTAssertTrue(description.contains("GPT-6 Luna allocates sections and containers"))
+        XCTAssertTrue(description.contains("GPT-6 Luna converts the locked allocation"))
+        XCTAssertTrue(description.contains("GPT-6 Luna develops supporting events"))
+        XCTAssertFalse(description.localizedCaseInsensitiveContains("5.4"))
+    }
+
+    func testGrok47SupportsAllThreeReasoningChoices() {
+        XCTAssertTrue(OutlineSectionsModelCatalog.supportsReasoning(for: "grok-4.7"))
+        XCTAssertEqual(OutlineSectionsModelCatalog.reasoningEfforts, ["low", "medium", "high"])
+        for effort in OutlineSectionsModelCatalog.reasoningEfforts {
+            XCTAssertEqual(GenerationModelSelectionPolicy.resolvedReasoningEffort(
+                explicit: effort, remembered: "high", catalogDefault: "medium",
+                supported: OutlineSectionsModelCatalog.reasoningEfforts
+            ), effort)
+        }
     }
 
     func testOutlineCatalogExposesEligibleGrokModelsAndKeepsGrok47Default() {
