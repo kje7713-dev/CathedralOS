@@ -52,7 +52,7 @@ final class OutlinePlanningModelPickerTests: XCTestCase {
         )
 
         let options = OutlineSectionsModelCatalog.options(catalogModels: [grok43])
-        XCTAssertEqual(OutlineSectionsModelCatalog.defaultID, "gpt-6-luna")
+        XCTAssertEqual(OutlineSectionsModelCatalog.defaultID, "grok-4.7")
         XCTAssertNotNil(options.first(where: { $0.id == "grok-4.3" })?.catalogModel)
     }
 

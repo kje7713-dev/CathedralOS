@@ -14,11 +14,13 @@ Deno.test("continuation auth keeps user JWT out of apikey and authenticates watc
   });
 });
 
-Deno.test("Suggest Sections preserves selected model and defaults missing selection to GPT-6 Luna", () => {
+Deno.test("Suggest Sections preserves explicit Grok and Luna selections without substitution", () => {
   assertEquals(LEGACY_PLANNING_MODEL_ID, "gpt-6-luna");
   assertEquals(canonicalizeNewPlanningRequest({} as any).modelID, "gpt-6-luna");
+  assertEquals(canonicalizeNewPlanningRequest({ modelID: "grok-4.7" } as any).modelID, "grok-4.7");
   assertEquals(canonicalizeNewPlanningRequest({ modelID: "gpt-5.4-mini" } as any).modelID, "gpt-5.4-mini");
   assertEquals(canonicalizeNewPlanningRequest({ modelID: "gpt-6-luna" } as any).modelID, "gpt-6-luna");
+  assertEquals(canonicalizeNewPlanningRequest({ modelID: "  grok-4.7  " } as any).modelID, "grok-4.7");
 });
 
 Deno.test("production routing defaults new integrated requests to legacy_v1", () => {

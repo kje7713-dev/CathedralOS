@@ -10,7 +10,10 @@ private func formatRunCredits(_ value: Double) -> String {
 /// the general generation picker. Availability is resolved from the server's
 /// eligible catalog response; a missing model is shown, not substituted.
 enum OutlineSectionsModelCatalog {
-    static let defaultID = "gpt-6-luna"
+    /// The production delegated plan uses Grok 4.7 for creative design.
+    /// Luna and Mini remain fixed downstream stages; alternatives remain
+    /// explicitly selectable when the catalog reports them available.
+    static let defaultID = "grok-4.7"
     static let preferenceKey = "cathedralos.outline.selectedModelID"
     static let reasoningPreferenceKey = "cathedralos.outline.selectedReasoningEffort"
     static let reasoningEfforts = ["low", "medium", "high"]
