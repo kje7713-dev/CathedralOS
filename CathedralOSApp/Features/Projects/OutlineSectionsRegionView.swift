@@ -10,11 +10,38 @@ private func formatRunCredits(_ value: Double) -> String {
 /// the general generation picker. Availability is resolved from the server's
 /// eligible catalog response; a missing model is shown, not substituted.
 enum OutlineSectionsModelCatalog {
-    /// The production delegated plan uses Grok 4.7 for creative design.
-    /// Luna and Mini remain fixed downstream stages; alternatives remain
-    /// explicitly selectable when the catalog reports them available.
+    /// Fresh delegated outline contract. Backend tests check these IDs against
+    /// the server's actual stage routing; historical runs retain their own IDs.
     static let defaultID = "grok-4.7"
+    static let developmentModelID = "gpt-6-luna"
+    static let technicalModelID = "gpt-5.4"
     static let preferenceKey = "cathedralos.outline.selectedModelID"
+    static let grok47MigrationKey = "cathedralos.outline.grok47PreferenceMigration.v1"
+
+    static var freshPipelineDescription: String {
+        "Your selected model designs the complete story. \(displayName(for: developmentModelID)) expands the narrative and fills gaps; \(displayName(for: technicalModelID)) packages it into structured sections, containers, and Story Shape and recipe mappings."
+    }
+
+    private static func displayName(for modelID: String) -> String {
+        if modelID == technicalModelID && modelID == "gpt-5.4" { return "GPT-5.4" }
+        return definitions.first(where: { $0.id == modelID })?.name ?? modelID
+    }
+
+    /// Run only when opening a fresh planning picker, never while recovering
+    /// a paid run. Migrate the superseded Grok preference once; later explicit
+    /// selections (including Grok 4.3) and unrelated model choices are kept.
+    @discardableResult
+    static func migrateLegacyCreativePreferenceIfNeeded(defaults: UserDefaults) -> String {
+        let stored = defaults.string(forKey: preferenceKey)
+        if !defaults.bool(forKey: grok47MigrationKey) {
+            if stored == "grok-4.3" {
+                defaults.set(defaultID, forKey: preferenceKey)
+            }
+            defaults.set(true, forKey: grok47MigrationKey)
+        }
+        let current = defaults.string(forKey: preferenceKey)
+        return current.flatMap { $0.isEmpty ? nil : $0 } ?? defaultID
+    }
     static let reasoningPreferenceKey = "cathedralos.outline.selectedReasoningEffort"
     static let reasoningEfforts = ["low", "medium", "high"]
     static let reasoningModelIDs: Set<String> = ["gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra", "grok-4.3", "grok-4.7"]
@@ -544,7 +571,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
             }
         }
         .alert("Start a new plan?", isPresented: $showingStartNewPlanConfirm) {
-            Button("Choose a model") { outlineSheet = .modelPicker }
+            Button("Choose a model") { openFreshOutlineModelPicker() }
             Button("Keep saved plan", role: .cancel) {}
         } message: {
             Text("There is a saved plan that has not been accepted. Starting over uses additional credits and replaces it as the current draft. Continue the saved plan to keep your work.")
@@ -1254,8 +1281,13 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         if hasCurrentSavedPlan {
             showingStartNewPlanConfirm = true
         } else {
-            outlineSheet = .modelPicker
+            openFreshOutlineModelPicker()
         }
+    }
+
+    private func openFreshOutlineModelPicker() {
+        preferredOutlineModelID = OutlineSectionsModelCatalog.migrateLegacyCreativePreferenceIfNeeded(defaults: .standard)
+        outlineSheet = .modelPicker
     }
 
     private func loadSuggestions(modelID: String, reasoningEffort: String? = nil) async {
@@ -1396,14 +1428,17 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         let stages = isDelegated ? delegatedStages : completedStages
         let completed = Set(completedStages)
         let active = delegatedStageKey(for: run.serverStage)
+        let recoveringStage = run.serverStage == "delegated_development_recovery" ||
+            run.serverStage == "delegated_technical_recovery"
         let accessibilityProgress = stages.map { stage in
-            let state = completed.contains(stage) ? "complete" : (active == stage ? "in progress" : "pending")
+            let isRecovering = recoveringStage && active == stage
+            let state = isRecovering ? "in progress" : (completed.contains(stage) ? "complete" : (active == stage ? "in progress" : "pending"))
             return "\(suggestionStageShortName(stage)): \(state)"
         }.joined(separator: ", ")
         HStack(spacing: 6) {
             ForEach(stages, id: \.self) { stage in
-                let isComplete = completed.contains(stage)
                 let isActive = active == stage
+                let isComplete = completed.contains(stage) && !(recoveringStage && isActive)
                 Label(suggestionStageShortName(stage), systemImage: isComplete ? "checkmark.circle.fill" : (isActive ? "circle.fill" : "circle"))
                     .font(CathedralTheme.Typography.caption(10))
                     .foregroundStyle(isComplete ? .green : (isActive ? CathedralTheme.Colors.accent : CathedralTheme.Colors.tertiaryText))
@@ -1487,10 +1522,14 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         case "outline_validated", "obligation_repair_pending", "obligation_repair_generation": return "Outline validated; checking required story obligations…"
         case "expansion_generation", "expansion_checkpoint", "expansion_beat_checkpoint", "expansion_resume": return "Expanding the outline and saving checkpoints…"
         case "delegated_creative": return "Designing the story outline…"
-        case "delegated_creative_received": return "Creative outline complete; structuring the sections…"
-        case "delegated_development": return "Turning the creative outline into structured sections…"
-        case "delegated_development_received": return "JSON outline complete; reviewing and supplementing…"
-        case "delegated_metadata": return "Reviewing and supplementing the outline…"
+        case "delegated_creative_received": return "Creative outline complete; preparing development…"
+        case "delegated_development": return "Developing the outline…"
+        case "delegated_development_received": return "Development complete; preparing finalization…"
+        case "delegated_metadata": return "Finalizing the outline structure…"
+        case "delegated_development_recovery": return "Developing missing narrative and length…"
+        case "delegated_development_recovery_received": return "Additional development complete; preparing packaging…"
+        case "delegated_technical_recovery": return "Packaging the expanded outline…"
+        case "delegated_technical_recovery_received": return "Expanded package received; checking coverage…"
         case "delegated_packaged": return "Finalizing the outline…"
         case "reconnecting": return "Reconnecting to the server…"
         case "worker_resumed": return "Continuing outline planning on the server…"
@@ -1506,8 +1545,8 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
     private func suggestionStageShortName(_ stage: String) -> String {
         switch stage {
         case "creative": return "Creative outline"
-        case "development": return "JSON structure"
-        case "metadata": return "Review"
+        case "development": return "Development"
+        case "metadata": return "Finalization"
         case "enrichment": return "Material"
         case "allocation": return "Allocation"
         case "outline": return "Outline"
@@ -1520,7 +1559,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         guard let stage else { return nil }
         if stage.hasPrefix("delegated_creative") { return "creative" }
         if stage.hasPrefix("delegated_development") { return "development" }
-        if stage.hasPrefix("delegated_metadata") { return "metadata" }
+        if stage.hasPrefix("delegated_metadata") || stage.hasPrefix("delegated_technical_recovery") { return "metadata" }
         return nil
     }
 
@@ -2314,7 +2353,7 @@ struct OutlinePlanningModelSheet: View {
         VStack(alignment: .leading, spacing: CathedralTheme.Spacing.base) {
             Text("Choose creative outline model")
                 .font(CathedralTheme.Typography.headline(20, weight: .semibold))
-            Text("Your selected model designs the story. GPT-6 Luna develops the sections; GPT-5.4 mini classifies the outline.")
+            Text(OutlineSectionsModelCatalog.freshPipelineDescription)
                 .font(CathedralTheme.Typography.body(14))
                 .foregroundStyle(CathedralTheme.Colors.secondaryText)
 
@@ -2450,13 +2489,7 @@ struct OutlinePlanningModelSheet: View {
             // even when the provider is temporarily absent; the Continue
             // guard below prevents a paid request until it is verified.
             if !hasUserSelectedModel {
-                if !rememberedModelID.isEmpty {
-                    selectedModelID = rememberedModelID
-                } else if pickerOptions.contains(where: { $0.id == OutlineSectionsModelCatalog.defaultID && $0.isAvailable }) {
-                    selectedModelID = OutlineSectionsModelCatalog.defaultID
-                } else {
-                    selectedModelID = pickerOptions.first(where: { $0.isAvailable })?.id ?? OutlineSectionsModelCatalog.defaultID
-                }
+                selectedModelID = rememberedModelID.isEmpty ? OutlineSectionsModelCatalog.defaultID : rememberedModelID
             }
             updateReasoning(for: selectedModelID)
         } catch {

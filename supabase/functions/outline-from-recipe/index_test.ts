@@ -23,6 +23,16 @@ Deno.test("Suggest Sections preserves explicit Grok and Luna selections without 
   assertEquals(canonicalizeNewPlanningRequest({ modelID: "  grok-4.7  " } as any).modelID, "grok-4.7");
 });
 
+Deno.test("fresh iOS outline picker model contract matches server delegated routing", async () => {
+  const source = await Deno.readTextFile(
+    "./CathedralOSApp/Features/Projects/OutlineSectionsRegionView.swift",
+  );
+  assertStringIncludes(source, `static let defaultID = "${DELEGATED_CREATIVE_MODEL}"`);
+  assertStringIncludes(source, `static let developmentModelID = "${DELEGATED_DEVELOPMENT_MODEL}"`);
+  assertStringIncludes(source, `static let technicalModelID = "${DELEGATED_METADATA_MODEL}"`);
+  assertStringIncludes(source, "Text(OutlineSectionsModelCatalog.freshPipelineDescription)");
+});
+
 Deno.test("production routing defaults new integrated requests to legacy_v1", () => {
   const env = { get: (name: string) => name === INTEGRATED_PLANNING_ENABLE_ENV ? undefined : undefined };
   assertEquals(integratedPlanningEnabled(env), false);

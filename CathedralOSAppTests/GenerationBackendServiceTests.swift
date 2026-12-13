@@ -33,7 +33,50 @@ final class MockCheckingAuthService: AuthService {
 }
 
 final class OutlinePlanningModelPickerTests: XCTestCase {
-    func testOutlineCatalogExposesEligibleGrokModelsAndKeepsLunaDefault() {
+    func testLegacyGrokPreferenceMigratesOnceAndLaterExplicitChoiceSurvives() {
+        let suite = "outline-picker-migration-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("grok-4.3", forKey: OutlineSectionsModelCatalog.preferenceKey)
+        defaults.set("medium", forKey: OutlineSectionsModelCatalog.reasoningPreferenceKey)
+
+        XCTAssertEqual(OutlineSectionsModelCatalog.migrateLegacyCreativePreferenceIfNeeded(defaults: defaults), "grok-4.7")
+        XCTAssertEqual(defaults.string(forKey: OutlineSectionsModelCatalog.preferenceKey), "grok-4.7")
+        XCTAssertTrue(defaults.bool(forKey: OutlineSectionsModelCatalog.grok47MigrationKey))
+
+        // Grok 4.7's high reasoning is enforced in the picker; other models'
+        // saved effort does not need to be destroyed during migration.
+        XCTAssertEqual(defaults.string(forKey: OutlineSectionsModelCatalog.reasoningPreferenceKey), "medium")
+        defaults.set("grok-4.3", forKey: OutlineSectionsModelCatalog.preferenceKey)
+        XCTAssertEqual(OutlineSectionsModelCatalog.migrateLegacyCreativePreferenceIfNeeded(defaults: defaults), "grok-4.3")
+    }
+
+    func testFreshPreferenceAndUnrelatedExplicitModelsArePreserved() {
+        let suite = "outline-picker-fresh-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertEqual(OutlineSectionsModelCatalog.migrateLegacyCreativePreferenceIfNeeded(defaults: defaults), "grok-4.7")
+        defaults.set("grok-4.3", forKey: OutlineSectionsModelCatalog.preferenceKey)
+        XCTAssertEqual(OutlineSectionsModelCatalog.migrateLegacyCreativePreferenceIfNeeded(defaults: defaults), "grok-4.3")
+
+        defaults.removePersistentDomain(forName: suite)
+        defaults.set("gpt-6-luna", forKey: OutlineSectionsModelCatalog.preferenceKey)
+        XCTAssertEqual(OutlineSectionsModelCatalog.migrateLegacyCreativePreferenceIfNeeded(defaults: defaults), "gpt-6-luna")
+        XCTAssertEqual(defaults.string(forKey: OutlineSectionsModelCatalog.preferenceKey), "gpt-6-luna")
+    }
+
+    func testFreshPipelineDescriptionMatchesCurrentDelegatedRoles() {
+        XCTAssertEqual(OutlineSectionsModelCatalog.defaultID, "grok-4.7")
+        XCTAssertEqual(OutlineSectionsModelCatalog.developmentModelID, "gpt-6-luna")
+        XCTAssertEqual(OutlineSectionsModelCatalog.technicalModelID, "gpt-5.4")
+        let description = OutlineSectionsModelCatalog.freshPipelineDescription
+        XCTAssertTrue(description.contains("GPT-6 Luna expands the narrative"))
+        XCTAssertTrue(description.contains("GPT-5.4 packages"))
+        XCTAssertFalse(description.localizedCaseInsensitiveContains("mini"))
+    }
+
+    func testOutlineCatalogExposesEligibleGrokModelsAndKeepsGrok47Default() {
         let grok43 = GenerationModelOption(
             id: "grok-4.3",
             displayName: "Grok 4.3",
