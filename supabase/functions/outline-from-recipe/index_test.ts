@@ -10102,6 +10102,15 @@ Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", ()
   assertStringIncludes(creative.system, "Creative authority hierarchy");
   assertStringIncludes(creative.system, "not a prescribed sequence of events");
   assertStringIncludes(creative.system, "Give selected characters distinct motives");
+  assertStringIncludes(creative.system, "This assignment is to develop a work of fiction");
+  assertStringIncludes(creative.system, "not factual reporting, real-world advice or advocacy");
+  assertStringIncludes(creative.system, "from authorial endorsement");
+  assertStringIncludes(creative.system, "a character arc need not be a redemption arc");
+  assertStringIncludes(creative.system, "possible narrative outcomes, not mandatory resolutions");
+  assertStringIncludes(creative.system, "within applicable content constraints");
+  assertEquals(allocation.system.includes("a character arc need not be a redemption arc"), false);
+  assertEquals(packaging.system.includes("a character arc need not be a redemption arc"), false);
+  assertEquals(expansion.system.includes("a character arc need not be a redemption arc"), false);
   const creativeInput = JSON.parse(creative.user);
   const expectedStoryShape: Record<string, unknown> = { name: req.arcTemplate.name };
   if (req.arcTemplate.description !== undefined) expectedStoryShape.description = req.arcTemplate.description;
