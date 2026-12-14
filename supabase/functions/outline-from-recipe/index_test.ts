@@ -10099,6 +10099,19 @@ Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", ()
   const locked = packageFourStageAllocation(req, events, slots, JSON.stringify(slots));
   const expansion = buildFourStageExpansionPrompt(req, events, slots, locked, 0);
   assertStringIncludes(creative.system, "Structural decisions belong to the next call");
+  assertStringIncludes(creative.system, "Creative authority hierarchy");
+  assertStringIncludes(creative.system, "not a prescribed sequence of events");
+  assertStringIncludes(creative.system, "Give selected characters distinct motives");
+  const creativeInput = JSON.parse(creative.user);
+  const expectedStoryShape: Record<string, unknown> = { name: req.arcTemplate.name };
+  if (req.arcTemplate.description !== undefined) expectedStoryShape.description = req.arcTemplate.description;
+  assertEquals(creativeInput.storyShape, expectedStoryShape);
+  assertEquals(creativeInput.storyShape.beats, undefined);
+  assertEquals(creativeInput.authoredRequirements, undefined);
+  assertEquals(creativeInput.availableOutputTokens, undefined);
+  assertEquals(JSON.parse(allocation.user).storyShape.length, req.arcTemplate.beats.length);
+  assertEquals(JSON.parse(expansion.user).storyShape.beats, req.arcTemplate.beats);
+  assertStringIncludes(expansion.system, "Favor genre-appropriate character-driven complications");
   assertStringIncludes(allocation.system, "Never invent, rewrite, omit, duplicate or reorder events");
   assertEquals(JSON.parse(packaging.user).recipe, undefined);
   assertEquals(JSON.parse(packaging.user).events, undefined);
@@ -10173,3 +10186,22 @@ Deno.test("four stage fresh worker executes selected Grok effort and only Luna d
   assertEquals(db.row.suggestions[0].coreSummary, "Opening event\nOpening change");
 });
 }
+
+Deno.test("four stage creative view preserves populated author facts and omits empty placeholders", () => {
+  const req = { ...sparseRequest, recipe: { ...sparseRequest.recipe,
+    project: { ...sparseRequest.recipe.project, summary: "A fictional musician discovers a hidden city", audienceNotes: "" },
+    storyNonNegotiables: ["A hidden city is discovered"],
+    selectedCharacters: [{ name: "Rin", goals: ["find the city"], notes: "", flaws: [] }],
+    emptyTest: {}, enabledTest: false, numericTest: 0,
+  } } as any;
+  const snapshot = JSON.stringify(req.recipe);
+  const input = JSON.parse(buildFourStageCreativePrompt(req, 16000).user);
+  assertEquals(input.recipe.project.summary, req.recipe.project.summary);
+  assertEquals(input.recipe.project.audienceNotes, undefined);
+  assertEquals(input.recipe.storyNonNegotiables, req.recipe.storyNonNegotiables);
+  assertEquals(input.recipe.selectedCharacters, [{ name: "Rin", goals: ["find the city"] }]);
+  assertEquals(input.recipe.emptyTest, undefined);
+  assertEquals(input.recipe.enabledTest, false);
+  assertEquals(input.recipe.numericTest, 0);
+  assertEquals(JSON.stringify(req.recipe), snapshot);
+});

@@ -675,6 +675,13 @@ export class OpenAIProvider implements LLMProvider {
           : options.responseFormat,
       };
     }
+    // Responses uses the nested reasoning object, not Chat Completions'
+    // reasoning_effort field. Preserve default behavior for callers that
+    // did not explicitly select an effort or whose model is unsupported.
+    if (options?.reasoningEffort) {
+      const effort = reasoningEffortForModel(resolvedModel, options.reasoningEffort);
+      if (effort) body.reasoning = { effort };
+    }
     if (options?.serviceTier) body.service_tier = options.serviceTier;
     if (options?.promptCacheKey) {
       body.prompt_cache_key = options.promptCacheKey;

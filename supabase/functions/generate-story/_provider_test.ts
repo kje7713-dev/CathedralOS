@@ -1139,3 +1139,27 @@ Deno.test("OpenAIProvider: no response before deadline becomes provider_timeout"
     globalThis.fetch = originalFetch as typeof fetch;
   }
 });
+
+Deno.test("OpenAIProvider: selected Luna reasoning effort reaches plain-text Responses request", async () => {
+  installFetchStub(responsesApiResponse("ok"));
+  try {
+    const provider = new OpenAIProvider("test-key", "gpt-6-luna", PROVIDER_TIMEOUT_MS);
+    for (const effort of ["low", "medium", "high"] as const) {
+      await provider.complete([{ role: "user", content: "outline" }], 16000, "gpt-6-luna", {
+        serviceTier: "fast", enforceOutputLimit: true, reasoningEffort: effort,
+      });
+      assertExists(lastRequest);
+      assertStringIncludes(lastRequest.url, "/v1/responses");
+      assertEquals(lastRequest.body.reasoning, { effort });
+      assertEquals(lastRequest.body.reasoning_effort, undefined);
+      assertEquals(lastRequest.body.max_output_tokens, 16000);
+      assertEquals(lastRequest.body.service_tier, "fast");
+    }
+    await provider.complete([{ role: "user", content: "outline" }], 16000, "gpt-6-luna");
+    assertEquals(lastRequest?.body.reasoning, undefined);
+    await provider.complete([{ role: "user", content: "outline" }], 16000, "gpt-4o-mini", { reasoningEffort: "high" });
+    assertEquals(lastRequest?.body.reasoning, undefined);
+  } finally {
+    uninstallFetchStub();
+  }
+});
