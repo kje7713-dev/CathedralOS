@@ -1951,7 +1951,7 @@ export function buildFreeformAllocationPrompt(req: OutlineFromRecipeRequest, tre
   };
 }
 
-export function organizeFreeformAllocation(req: OutlineFromRecipeRequest, treatment: string, content: string): {
+export function organizeFreeformAllocation(req: OutlineFromRecipeRequest, treatment: string, content: string, finishReason?: string): {
   events: FourStageEvent[]; slots: FourStageSlot[]; usedTreatmentFallback: boolean;
 } {
   type Draft = { beat?: number; container?: FourStageSlot["container"]; pov?: string; title: string; events: Array<{event:string;change:string}> };
@@ -1983,7 +1983,9 @@ export function organizeFreeformAllocation(req: OutlineFromRecipeRequest, treatm
       else current.events.push({ event: line, change: "" });
     }
   }
-  let sections = drafts.filter(d => d.events.length > 0);
+  // An exhausted allocation may contain only the opening of the story. Do not
+  // mistake that partial structure for the full creative treatment.
+  let sections = isExhaustedDelegatedArtifact(finishReason) ? [] : drafts.filter(d => d.events.length > 0);
   const usedTreatmentFallback = !sections.length;
   if (usedTreatmentFallback) {
     // No usable allocation layout: retain the original narrative verbatim in
@@ -8993,9 +8995,12 @@ export async function runSuggestionJob(
           cappedDelegatedBudget(models.development, 12_000),
           freeform ? undefined : (content, finish) => { checkComplete(finish); parseFourStageAllocation(body, legacyEvents, content); });
         const metadataDiagnostics: FourStageMetadataDiagnostics = { normalizedRows: [], unmappedRequirementIDs: [] };
-        const organized = freeform ? organizeFreeformAllocation(body, creative.content, allocated.content) : undefined;
+        const organized = freeform ? organizeFreeformAllocation(body, creative.content, allocated.content, allocated.finishReason) : undefined;
         const events = organized?.events ?? legacyEvents;
         const slots = organized?.slots ?? parseFourStageAllocation(body, events, allocated.content, metadataDiagnostics);
+        // An actual absence of narrative is an execution blocker, not a valid
+        // completed novel. Never publish a blank outline as successful.
+        if (freeform && !slots.length) throw Object.assign(new Error("The provider returned no usable narrative."), { code: "provider_error" });
         if (freeform) diagnostics = { ...diagnostics, fourStageAllocationUsedTreatmentFallback: organized?.usedTreatmentFallback,
           fourStageCreativeFinishReason: creative.finishReason ?? null, fourStageAllocationFinishReason: allocated.finishReason ?? null };
         diagnostics = { ...diagnostics, fourStageAllocationMetadata: metadataDiagnostics,
@@ -9036,9 +9041,22 @@ export async function runSuggestionJob(
           const batch = "expansion_" + String(Math.floor(offset / FOUR_STAGE_EXPANSION_BATCH_SIZE) + 1).padStart(3, "0");
           const artifact = await getStage(batch, models.development,
             buildFourStageExpansionPrompt(body, events, slots, expanded, offset, continuity, usedSupportingEvents), cappedDelegatedBudget(models.development, 8_000),
-            (content) => { applyFourStageExpansion(events, slots, expanded, offset, content, new Set(usedSupportingEvents), continuity.clone()); });
+            freeform ? undefined : (content) => { applyFourStageExpansion(events, slots, expanded, offset, content, new Set(usedSupportingEvents), continuity.clone()); });
           expansionArtifacts.push({offset,content:artifact.content});
-          expanded = applyFourStageExpansion(events, slots, expanded, offset, artifact.content, usedSupportingEvents, continuity);
+          // Model output is optional enrichment of the already usable draft.
+          // Apply it atomically in memory; a content-processing defect must
+          // leave the previous sections and continuity intact.
+          if (freeform) {
+            try {
+              const nextContinuity = continuity.clone();
+              const nextUsed = new Set(usedSupportingEvents);
+              const next = applyFourStageExpansion(events, slots, expanded, offset, artifact.content, nextUsed, nextContinuity);
+              expanded = next; continuity = nextContinuity; usedSupportingEvents = nextUsed;
+            } catch (error) {
+              const prior = Array.isArray(diagnostics.fourStageExpansionNormalization) ? diagnostics.fourStageExpansionNormalization : [];
+              diagnostics = { ...diagnostics, fourStageExpansionNormalization: [...prior, { batch, reason: error instanceof Error ? error.message.slice(0, 300) : "unusable development response" }] };
+            }
+          } else expanded = applyFourStageExpansion(events, slots, expanded, offset, artifact.content, usedSupportingEvents, continuity);
           diagnostics = { ...diagnostics, fourStageExpandedSections: Math.min(offset + FOUR_STAGE_EXPANSION_BATCH_SIZE, slots.length),
             fourStageExpansionBatches: Math.ceil(slots.length / FOUR_STAGE_EXPANSION_BATCH_SIZE) };
           await preserveProgress(expanded);
