@@ -1354,6 +1354,19 @@ final class DataDurabilityCoordinator: ObservableObject {
             "provider_outage", "provider_error", "failed_expansion",
         ])
         if job.errorCode == "insufficient_credits" { return true }
+        // A v4 allocation validation error must not discard the paid creative
+        // ledger. Only the original checkpoint can be resumed by the server.
+        if job.errorCode == "allocation_budget_constraint" {
+            if case let .number(attempts)? = job.diagnostics?["planningRecoveryAttempts"], attempts >= 1 {
+                return false
+            }
+            guard case .number(4)? = planningState["delegatedContractVersion"],
+                  case .string("delegated_v1")? = planningState["generationMode"],
+                  case .string("delegated_allocation")? = planningState["phase"],
+                  case .object? = planningState["delegatedArtifact_creative"],
+                  planningState["delegatedArtifact_allocation"] == nil else { return false }
+            return nextAction == "outline-suggestions"
+        }
         let planningAction = ["outline-plan", "outline-plan-retry", "outline-suggestions"].contains(nextAction) ||
             nextAction.hasPrefix("outline-expansion")
         return recoverableCodes.contains(job.errorCode ?? "") && planningAction
