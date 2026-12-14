@@ -1915,7 +1915,7 @@ export function buildFourStageAllocationPrompt(req: OutlineFromRecipeRequest, ev
     system: [
       "You are the structural allocator, not the novelist or JSON editor. Organize the immutable creative event ledger into appropriately sized sections. Assign every event exactly once, in original order, to a section and ordered Story Shape beat. Never invent, rewrite, omit, duplicate or reorder events. A beat may have many sections; never default to one section per beat.",
       "Choose each container based on its dramatic workload and later local development needs. For a novel, the exact canonical container targets plus existing accepted words must total 115,000–125,000. Use distinct sections and a natural mix of containers, not inflated labels or arbitrary quotas. Check the arithmetic before returning.",
-      "Return only plain-text allocation rows, one per section: beat ordinal | container | pov | distinct section title | comma-separated event IDs | dramatic function or - | comma-separated realized recipe requirement IDs or -. No JSON, prose expansion, new events or commentary. Use only supplied container names, POV values, beat ordinals, event IDs, allowed functions and requirement IDs. Every unfulfilled beat must receive coverage.",
+      "Return only plain-text allocation rows, one per section: beat ordinal | container | pov | distinct section title | comma-separated event IDs | dramatic function or - | comma-separated realized recipe requirement IDs or -. No JSON, prose expansion, new events or commentary. Use only supplied container names, POV values, beat ordinals and event IDs. Dramatic function and recipe requirement tags are advisory: use - when uncertain; do not guess IDs or claim unsupported coverage. Every unfulfilled beat must receive coverage.",
     ].join("\n\n"),
     user: JSON.stringify({ events, storyShape: req.arcTemplate.beats.map((beat, index) => ({
       beat: index, label: beat.label, description: beat.description,
@@ -1928,28 +1928,36 @@ export function buildFourStageAllocationPrompt(req: OutlineFromRecipeRequest, ev
       authoredRequirements: deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>) }),
   };
 }
-export function parseFourStageAllocation(req: OutlineFromRecipeRequest, events: FourStageEvent[], content: string): FourStageSlot[] {
+export interface FourStageMetadataDiagnostics {
+  normalizedRows: number[];
+  unmappedRequirementIDs: string[];
+}
+export function parseFourStageAllocation(req: OutlineFromRecipeRequest, events: FourStageEvent[], content: string,
+  metadataDiagnostics?: FourStageMetadataDiagnostics): FourStageSlot[] {
   const authoredRequirements = deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>);
   const requirements = new Set(authoredRequirements.map((r) => r.id));
   const titles = new Set<string>();
   const slots = fourStageLines(content).map((line, index): FourStageSlot => {
     const fields = line.split("|").map((field) => field.trim());
-    const [beatText, container, pov, title, ids, fn, reqIDs] = fields;
+    const [beatText, container, pov, title, ids, fn = "-", reqIDs = "-"] = fields;
     const beat = Number(beatText);
-    if (fields.length !== 7 || !/^\d+$/.test(beatText) || !Number.isInteger(beat) || !req.arcTemplate.beats[beat] ||
+    if (fields.length < 5 || fields.length > 7 || !/^\d+$/.test(beatText) || !Number.isInteger(beat) || !req.arcTemplate.beats[beat] ||
       !(NOVEL_LEAF_CONTAINERS as readonly string[]).includes(container) || !ALLOWED_POVS.has(pov) ||
-      !title || title.length > 200 || titles.has(fourStageTextKey(title)) || !ids || !fn || !reqIDs) {
+      !title || title.length > 200 || titles.has(fourStageTextKey(title)) || !ids) {
       fourStageError("invalid allocation row " + (index + 1));
     }
     titles.add(fourStageTextKey(title));
     const eventIDs = ids.split(",").map((id) => id.trim());
-    const mappedRequirements = reqIDs === "-" ? [] : reqIDs.split(",").map((id) => id.trim());
-    if (mappedRequirements.some((id) => !requirements.has(id)) || new Set(mappedRequirements).size !== mappedRequirements.length ||
-      (fn !== "-" && !arcRoleContract(req.arcTemplate.beats[beat], req.arcTemplate.name).allowedFunctions.includes(fn as DramaticFunction))) {
-      fourStageError("invalid allocation metadata at row " + (index + 1));
+    // Descriptive labels are advisory. They must not reject a structurally
+    // valid allocation or manufacture evidence for an authored obligation.
+    const rawRequirements = reqIDs && reqIDs !== "-" ? reqIDs.split(",").map((id) => id.trim()) : [];
+    const mappedRequirements = [...new Set(rawRequirements.filter((id) => requirements.has(id)))];
+    const normalizedFunction = arcRoleContract(req.arcTemplate.beats[beat], req.arcTemplate.name).allowedFunctions.includes(fn as DramaticFunction) ? fn : "";
+    if (rawRequirements.length !== mappedRequirements.length || (fn && fn !== "-" && !normalizedFunction)) {
+      metadataDiagnostics?.normalizedRows.push(index + 1);
     }
     return { sectionID: allocationSectionID(index), beat, container: container as FourStageSlot["container"], pov,
-      title, eventIDs, function: fn === "-" ? "" : fn, requirements: mappedRequirements };
+      title, eventIDs, function: normalizedFunction, requirements: mappedRequirements };
   });
   if (!slots.length || slots.length > MAX_PLANNED_SECTIONS || slots.some((slot, i) => i > 0 && slot.beat < slots[i - 1].beat)) {
     fourStageError("invalid section count or beat ordering");
@@ -1963,9 +1971,9 @@ export function parseFourStageAllocation(req: OutlineFromRecipeRequest, events: 
   // Existing accepted sections may already realize an obligation. For a
   // fresh outline require explicit coverage; a continuation cannot prove
   // missing coverage from the reduced existing-section wire representation.
-  if (!(req.existingSections ?? []).length &&
-    authoredRequirements.some((requirement) => requirement.required && !mapped.has(requirement.id))) {
-    fourStageError("allocation omitted a required recipe mapping");
+  if (!(req.existingSections ?? []).length && metadataDiagnostics) {
+    metadataDiagnostics.unmappedRequirementIDs = authoredRequirements.filter((requirement) =>
+      requirement.required && !mapped.has(requirement.id)).map((requirement) => requirement.id);
   }
   const words = projectedExpectedWords(req.existingSections ?? []) + slots.reduce((n, slot) => n + NOVEL_CONTAINER_WORD_TARGETS[slot.container], 0);
   if (requestedStoryMaterialFormat(req) === "novel" && (words < NOVEL_PREFERRED_MIN_WORDS || words > NOVEL_MAX_WORDS)) {
@@ -7194,13 +7202,17 @@ export function isRetryablePlanningCheckpointFailure(run: {
   diagnostics?: any;
 }): boolean {
   if (run.status !== "failed" || !(Number(run.credit_cost_charged ?? 0) > 0)) return false;
-  if (![
+  const state = run.planning_state;
+  const recoverableFourStageAllocation = run.error_code === "allocation_budget_constraint" &&
+    state?.delegatedContractVersion === FOUR_STAGE_CONTRACT_VERSION &&
+    state?.phase === "delegated_allocation" && !!state?.delegatedArtifact_creative &&
+    !state?.delegatedArtifact_allocation;
+  if (!recoverableFourStageAllocation && ![
     "provider_output_exhausted",
     "provider_timeout",
     "provider_outage",
     "provider_error",
   ].includes(String(run.error_code ?? ""))) return false;
-  const state = run.planning_state;
   if (!state || typeof state !== "object" || Array.isArray(state)) return false;
   const phase = String(state.phase ?? "");
   const nextAction = String(state.nextAction ?? "");
@@ -8628,7 +8640,16 @@ export async function runSuggestionJob(
               finishReason: providerResult.finishReason, modelID: stageModel.id };
             planningState = { ...planningState, [field]: artifact, phase: "delegated_" + stage + "_received" };
             await updateRun({ planning_state: planningState, diagnostics });
-          });
+          }, fourStage ? async (providerResult, context) => {
+            // Capture the actual response even if the feature validator later
+            // rejects it. Keep it distinct from the validated paid artifact.
+            const raw: Artifact = { content: providerResult.content, hash: await sha256Hex(providerResult.content),
+              attemptKey: context.attemptKey, finishReason: providerResult.finishReason, modelID: stageModel.id };
+            const rawField = "delegatedRawArtifact_" + stage;
+            const priorRaw = planningState[rawField] as Artifact[] | undefined;
+            planningState = { ...planningState, [rawField]: [...(priorRaw ?? []).filter((item) => item.attemptKey !== raw.attemptKey), raw] };
+            await updateRun({ planning_state: planningState, diagnostics });
+          } : undefined);
         const received = planningState[field] as Artifact | undefined;
         if (!received) throw new Error("Delegated response was not checkpointed");
         diagnostics = markMeaningfulProgress(markCompletedStage(diagnostics, stage), "delegated:" + stage + ":" + received.hash);
@@ -8645,8 +8666,10 @@ export async function runSuggestionJob(
         const events = parseFourStageCreative(creative.content);
         const allocated = await getStage("allocation", models.development, buildFourStageAllocationPrompt(body, events), cappedDelegatedBudget(models.development, 12_000),
           (content, finish) => { checkComplete(finish); parseFourStageAllocation(body, events, content); });
-        const slots = parseFourStageAllocation(body, events, allocated.content);
-        diagnostics = { ...diagnostics, fourStageCreativeEvents: events.length, fourStageLockedSections: slots.length,
+        const metadataDiagnostics: FourStageMetadataDiagnostics = { normalizedRows: [], unmappedRequirementIDs: [] };
+        const slots = parseFourStageAllocation(body, events, allocated.content, metadataDiagnostics);
+        diagnostics = { ...diagnostics, fourStageAllocationMetadata: metadataDiagnostics,
+          fourStageCreativeEvents: events.length, fourStageLockedSections: slots.length,
           fourStageLockedWords: projectedExpectedWords(body.existingSections ?? []) + slots.reduce((n, slot) => n + NOVEL_CONTAINER_WORD_TARGETS[slot.container], 0) };
         await updateRun({ diagnostics });
         const packaged = await getStage("packaging", models.metadata, buildFourStagePackagingPrompt(slots), cappedDelegatedBudget(models.metadata, 16_000),
@@ -10446,7 +10469,7 @@ export async function handleOutlineSuggestionRequest(
         run = (result.data ?? []).find((candidate: any) => {
           const candidateLineage = String(candidate.request_json?.project_lineage_id ?? "").toLowerCase();
           return Number(candidate.credit_cost_charged ?? 0) > 0 &&
-            recoverableCodes.has(candidate.error_code) &&
+            (recoverableCodes.has(candidate.error_code) || isRetryablePlanningCheckpointFailure(candidate)) &&
             recoverableActions(candidate.planning_state) &&
             (!projectLineageID || candidateLineage === projectLineageID);
         }) ?? null;
