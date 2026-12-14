@@ -154,6 +154,7 @@ import {
   buildFourStageExpansionPrompt,
   applyFourStageExpansion,
   fourStageCreativeBudget,
+  fourStageCreativePreflightUsage,
   DELEGATED_CREATIVE_TIMEOUT_MS,
   delegatedCreativeOutputBudget,
   delegatedDevelopmentOutputBudget,
@@ -10108,6 +10109,23 @@ Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", ()
   assertEquals(fourStageCreativeBudget({ provider_model: "grok-4.7", max_output_tokens: null } as any), 32000);
   assertEquals(fourStageCreativeBudget({ provider_model: "grok-4.7", max_output_tokens: 16000 } as any), 16000);
 });
+Deno.test("Grok four-stage preflight uses an effort-aware estimate without changing creative capacity", () => {
+  const model = { provider: "xai", provider_model: "grok-4.7", max_output_tokens: null } as any;
+  const messages = [{ role: "user", content: "A novel recipe" }] as any;
+  const limit = fourStageCreativeBudget(model);
+  assertEquals(limit, 32000);
+  for (const [effort, tokens] of [["low", 6000], ["medium", 14000], ["high", 24000]] as const) {
+    const usage = fourStageCreativePreflightUsage(model, effort, limit, messages)!;
+    assertEquals(usage.outputTokens, tokens);
+    assertEquals(usage.uncachedInputTokens, 5000);
+    assertEquals(usage.cachedInputTokens, 0);
+    assertEquals(fourStageCreativeBudget(model), 32000);
+  }
+  assertEquals(fourStageCreativePreflightUsage(model, "medium", 8000, messages)?.outputTokens, 8000);
+  assertEquals(fourStageCreativePreflightUsage(model, "medium", limit, [{ role:"user", content:"x".repeat(40000) }] as any)!.uncachedInputTokens >= 10000,true);
+  assertEquals(fourStageCreativePreflightUsage({provider:"openai",provider_model:"gpt-6-luna"} as any,"medium",limit,messages),undefined);
+  assertEquals(fourStageCreativePreflightUsage({provider:"xai",provider_model:"grok-4.3"} as any,"medium",limit,messages),undefined);
+});
 
 for (const scenario of ["clean","unavailable","success","crash_before_dispatch","charged_without_artifact","malformed","settled_resume"] as const) {
 const effort = scenario==="clean"?"low":scenario==="unavailable"?"medium":"high";
@@ -10144,6 +10162,13 @@ Deno.test("four stage durable correction: " + scenario, async () => {
     assertEquals(req.model.id, stage === "creative" ? DELEGATED_CREATIVE_MODEL : "gpt-6-luna");
     assertEquals(req.providerOptions.reasoningEffort, stage === "creative" ? effort : stage === "packaging" ? "low" : "medium");
     assertEquals(req.usageContext.effectiveRequestConfiguration.reasoningEffort, req.providerOptions.reasoningEffort);
+    if (stage === "creative") {
+      assertEquals(req.maxOutputTokens, 32000);
+      assertEquals(req.usageContext.outputBudget, 32000);
+      assertEquals(req.usageContext.effectiveRequestConfiguration.outputLimit, 32000);
+      assertEquals(req.preflightUsageOverride.outputTokens, effort === "low" ? 6000 : effort === "medium" ? 14000 : 24000);
+      assertEquals(req.usageContext.effectiveRequestConfiguration.preflightEstimatedOutputTokens, req.preflightUsageOverride.outputTokens);
+    } else assertEquals(req.preflightUsageOverride, undefined);
     if (stage === "continuity_correction" && scenario === "unavailable") throw new Error("fixture correction unavailable");
     const raw = stage === "creative" ? creative : stage === "allocation" ? allocation : stage === "packaging" ? (effort === "low" ? JSON.stringify(slots.slice(0, 1)) : JSON.stringify({allocation:slots,facts:[fact],coreIssues:[]}))
       : stage === "continuity_correction" ? (scenario==="malformed"?"not json":JSON.stringify({corePatches:[],replacements:[{id:slots[0].sectionID+":0",beforeEventID:"E001",event:"New supporting event 0",change:"New supporting change 0",claims:[],stateChanges:[]}]}))

@@ -1879,6 +1879,24 @@ export function fourStageCreativeBudget(model: GenerationModel): number {
   return model.provider_model === DELEGATED_CREATIVE_MODEL
     ? cappedDelegatedBudget(model, 32_000) : delegatedCreativeOutputBudget(model);
 }
+/** Billing admission estimate only. Never use this to set the provider output
+ * limit, the creative prompt budget, or actual-usage settlement.
+ * Low/medium estimates leave headroom above observed 3,391/11,082-token
+ * creative responses. High is provisional until enough runs are observed.
+ * No assumed cache discount; large input prompts retain their measured cost.
+ */
+export function fourStageCreativePreflightUsage(
+  model: GenerationModel, effort: string | undefined, maxOutputTokens: number,
+  messages: LLMMessage[],
+) {
+  if (model.provider !== "xai" || model.provider_model !== DELEGATED_CREATIVE_MODEL) return undefined;
+  const estimatedOutput = effort === "low" ? 6_000 : effort === "medium" || effort == null ? 14_000 : effort === "high" ? 24_000 : maxOutputTokens;
+  return {
+    uncachedInputTokens: Math.max(5_000, estimateTokensFromMessages(messages)),
+    cachedInputTokens: 0, cacheWriteInputTokens: 0,
+    outputTokens: Math.min(maxOutputTokens, estimatedOutput), toolCostUsd: 0,
+  };
+}
 export function buildFourStageCreativePrompt(req: OutlineFromRecipeRequest, output: number) {
   const novel = requestedStoryMaterialFormat(req) === "novel";
   const existingWords = projectedExpectedWords(req.existingSections ?? []);
@@ -8361,6 +8379,9 @@ export async function runSuggestionJob(
       try {
         const stageServiceTier = stageConfig.serviceTier;
         const stageBillableModel = stageConfig.billingModel;
+        const preflightUsageOverride = delegatedV4 && action === "outline-suggestions-delegated-creative"
+          ? fourStageCreativePreflightUsage(stageModel, stageReasoning, executionMaxOutputTokens, messages)
+          : undefined;
         result = await billableLLM({
         userID: userId,
         purpose: "outline-suggestion",
@@ -8368,6 +8389,7 @@ export async function runSuggestionJob(
         model: stageBillableModel,
         messages,
         maxOutputTokens: executionMaxOutputTokens,
+        ...(preflightUsageOverride ? { preflightUsageOverride } : {}),
         providerOptions: {
           responseFormat,
           ...(supportsCustomTemperature(stageModel) ? { temperature: 0.7 } : {}),
@@ -8400,6 +8422,7 @@ export async function runSuggestionJob(
             sendsCompletionLimit: action.startsWith("outline-suggestions-delegated-") || stageServiceTier !== "fast",
             outputLimit: executionMaxOutputTokens,
             billingOutputBudget: executionMaxOutputTokens,
+            ...(preflightUsageOverride ? { preflightEstimatedInputTokens: preflightUsageOverride.uncachedInputTokens, preflightEstimatedOutputTokens: preflightUsageOverride.outputTokens } : {}),
             ...(action.startsWith("outline-suggestions-delegated-") ? { reasoningEffort: stageReasoning, timeoutMs: action === "outline-suggestions-delegated-creative" && stageModel.id === DELEGATED_CREATIVE_MODEL ? DELEGATED_CREATIVE_TIMEOUT_MS : OUTLINE_PROVIDER_TIMEOUT_MS } : {}),
           },
         },
