@@ -10103,7 +10103,9 @@ Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", ()
   assertStringIncludes(creative.system, "not a prescribed sequence of events");
   assertStringIncludes(creative.system, "Give selected characters distinct motives");
   const creativeInput = JSON.parse(creative.user);
-  assertEquals(creativeInput.storyShape, { name: req.arcTemplate.name, description: req.arcTemplate.description });
+  const expectedStoryShape: Record<string, unknown> = { name: req.arcTemplate.name };
+  if (req.arcTemplate.description !== undefined) expectedStoryShape.description = req.arcTemplate.description;
+  assertEquals(creativeInput.storyShape, expectedStoryShape);
   assertEquals(creativeInput.storyShape.beats, undefined);
   assertEquals(creativeInput.authoredRequirements, undefined);
   assertEquals(creativeInput.availableOutputTokens, undefined);
