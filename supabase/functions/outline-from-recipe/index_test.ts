@@ -144,6 +144,9 @@ import {
   FOUR_STAGE_EXPANSION_MODEL,
   FOUR_STAGE_CONTRACT_VERSION,
   buildFourStageCreativePrompt,
+  fourStageCreativePrefix,
+  buildFourStageCreativeContinuationPrompt,
+  joinFourStageCreativeContinuation,
   parseFourStageCreative,
   assertFourStageCreativeCapacity,
   buildFourStageAllocationPrompt,
@@ -10147,12 +10150,54 @@ Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", ()
   assertEquals(JSON.parse(expansion.user).targets.map((x: any) => x.sectionID), slots.map((x) => x.sectionID));
   assertEquals(fourStageCreativeBudget({ provider_model: "grok-4.7", max_output_tokens: null } as any), 32000);
   assertEquals(fourStageCreativeBudget({ provider_model: "grok-4.7", max_output_tokens: 16000 } as any), 16000);
+  assertEquals(fourStageCreativeBudget({ provider_model: "gpt-6-luna", max_output_tokens: null } as any), 32000);
+  assertEquals(fourStageCreativeBudget({ provider_model: "gpt-6-luna", max_output_tokens: 24000 } as any), 24000);
+  assertEquals(fourStageCreativeBudget({ provider_model: "gpt-5.4-mini", max_output_tokens: null } as any), 16000);
 });
 
-for (const effort of ["low", "medium", "high"] as const) {
-Deno.test("four stage fresh worker executes selected Grok effort and only Luna downstream: " + effort, async () => {
+Deno.test("four-stage creative continuation preserves complete records and repairs the unfinished event only", () => {
+  const opening = Array.from({ length: 37 }, (_, index) =>
+    "E" + String(index + 1).padStart(3, "0") + " | Event " + index + " | Change " + index).join("\n");
+  const raw = opening + "\nE038 | An unfinished event";
+  const prefix = fourStageCreativePrefix(raw);
+  assertEquals(prefix.completed, opening);
+  assertEquals(prefix.unfinished, "E038 | An unfinished event");
+  assertEquals(fourStageCreativePrefix(opening + "\n"), { completed: opening, unfinished: "" });
+  const prompt = buildFourStageCreativeContinuationPrompt(sparseRequest as any, 32000, prefix);
+  assertStringIncludes(prompt.system, "Start at E038");
+  assertEquals(JSON.parse(prompt.user).completedEvents, opening);
+  assertEquals(JSON.parse(prompt.user).unfinishedEventFragment, prefix.unfinished);
+  assertEquals(JSON.parse(prompt.user).creativeBrief.storyShape.beats, undefined);
+  const completed = joinFourStageCreativeContinuation(prefix, "E038 | Completed event | Final change");
+  assertEquals(parseFourStageCreative(completed).length, 38);
+  assertEquals(completed.startsWith(opening + "\n"), true);
+  assertThrows(() => parseFourStageCreative(joinFourStageCreativeContinuation(prefix, "E001 | Duplicate opening | Bad change")));
+});
+
+Deno.test("paid V4 length-truncated raw creative is eligible for explicit reconnect only", () => {
+  const partial = { content: "E001 | Event | Change\nE002 | Partial", hash: "hash", attemptKey: "paid-attempt", finishReason: "length" };
+  const row = { status: "failed", error_code: "provider_output_exhausted", credit_cost_charged: 1.31,
+    planning_state: { phase: "delegated_creative", nextAction: "outline-suggestions",
+      generationMode: DELEGATED_OUTLINE_MODE, delegatedContractVersion: FOUR_STAGE_CONTRACT_VERSION,
+      delegatedRawArtifact_creative: [partial] } };
+  assertEquals(isRetryablePlanningCheckpointFailure(row), true);
+  assertEquals(isRetryablePlanningCheckpointFailure({ ...row, credit_cost_charged: 0 }), false);
+  assertEquals(isRetryablePlanningCheckpointFailure({ ...row, planning_state: { ...row.planning_state,
+    delegatedRawArtifact_creative: [{ ...partial, finishReason: "stop" }] } }), false);
+});
+
+for (const testCase of [
+  { effort: "low", creativeID: DELEGATED_CREATIVE_MODEL, truncated: false, legacy: false },
+  { effort: "medium", creativeID: DELEGATED_CREATIVE_MODEL, truncated: false, legacy: false },
+  { effort: "high", creativeID: DELEGATED_CREATIVE_MODEL, truncated: false, legacy: false },
+  { effort: "high", creativeID: "gpt-6-luna", truncated: false, legacy: false },
+  { effort: "high", creativeID: "gpt-6-luna", truncated: true, legacy: false },
+  { effort: "high", creativeID: "gpt-6-luna", truncated: true, legacy: true },
+] as const) {
+Deno.test("four stage worker preserves creative contract: " + JSON.stringify(testCase), async () => {
+  const { effort, creativeID, truncated, legacy } = testCase;
   const full = await executableWorkerBody();
-  const body = { ...full, planningPath: "legacy_v1", requestedFormat: "shortStory", modelID: DELEGATED_CREATIVE_MODEL,
+  const body = { ...full, planningPath: "legacy_v1", requestedFormat: "shortStory", modelID: creativeID,
     reasoningEffort: effort, outline_id: undefined } as any;
   const ledger = new Map<string, string>();
   class FourStageDb extends ExecutableRunDb {
@@ -10162,16 +10207,28 @@ Deno.test("four stage fresh worker executes selected Grok effort and only Luna d
       const q = { select() { return q; }, eq(key: string, value: unknown) { filters[key] = value; return q; }, limit() { return q; },
         async maybeSingle() { return { error: null, data: ledger.get(String(filters.attempt_key ?? filters.action)) === filters.action &&
           filters.user_id === "user-worker" && filters.feature_run_id === "run-worker-fixture"
-          ? { status: "settled", usage_event_id: "usage", settled_charge_credits: 1 } : null }; } };
+          ? { status: legacy && filters.action === "outline-suggestions-delegated-creative" ? "feature_validation_failed" : "settled",
+            usage_event_id: "usage", settled_charge_credits: 1 } : null }; } };
       return q;
     }
   }
   const db = new FourStageDb({ ...checkpointedWorkerRow(body), story_material: null, planning_state: freshOutlinePlanningState(body) });
   const model = (id: string, provider: string) => ({ id, provider, provider_model: id, billing_multiplier: 1, cacheMode: "none" });
-  const models = { creative: model(DELEGATED_CREATIVE_MODEL, "xai"), development: model(FOUR_STAGE_ALLOCATION_MODEL, "openai"),
+  const models = { creative: model(creativeID, creativeID === DELEGATED_CREATIVE_MODEL ? "xai" : "openai"),
+    development: model(FOUR_STAGE_ALLOCATION_MODEL, "openai"),
     metadata: model(FOUR_STAGE_PACKAGING_MODEL, "openai") } as any;
   const required = deriveRecipeObligations(body.recipe).filter((r) => r.required).map((r) => r.id).join(",") || "-";
   const creative = "E001 | Opening event | Opening change\nE002 | Ending event | Ending change";
+  const partial = "E001 | Opening event | Opening change\nE002 | Ending";
+  if (legacy) {
+    const action = "outline-suggestions-delegated-creative";
+    const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(partial))),
+      (byte) => byte.toString(16).padStart(2, "0")).join("");
+    db.row.planning_state = { ...db.row.planning_state, phase: "delegated_creative", nextAction: "outline-suggestions",
+      delegatedRawArtifact_creative: [{ content: partial, hash, attemptKey: action, finishReason: "length", modelID: creativeID }] };
+    ledger.set(action, action);
+    db.row.credit_cost_charged = 1;
+  }
   const allocation = "0 | scene | thirdPersonLimited | Opening | E001 | - | " + required +
     "\n1 | scene | thirdPersonLimited | Ending | E002 | - | -";
   const slots = parseFourStageAllocation(body, parseFourStageCreative(creative), allocation);
@@ -10179,13 +10236,29 @@ Deno.test("four stage fresh worker executes selected Grok effort and only Luna d
   const billable = async (req: any) => {
     actions.push(req.action);
     const stage = req.action.replace("outline-suggestions-delegated-", "");
-    assertEquals(req.model.id, stage === "creative" ? DELEGATED_CREATIVE_MODEL : "gpt-6-luna");
-    assertEquals(req.providerOptions.reasoningEffort, stage === "creative" ? effort : stage === "packaging" ? "low" : "medium");
+    const creativeStage = stage === "creative" || stage === "creative_continuation_001";
+    assertEquals(req.model.id, creativeStage ? creativeID : "gpt-6-luna");
+    assertEquals(req.providerOptions.reasoningEffort, creativeStage ? effort : stage === "packaging" ? "low" : "medium");
     assertEquals(req.usageContext.effectiveRequestConfiguration.reasoningEffort, req.providerOptions.reasoningEffort);
-    const raw = stage === "creative" ? creative : stage === "allocation" ? allocation : stage === "packaging" ? (effort === "low" ? JSON.stringify(slots.slice(0, 1)) : JSON.stringify(slots))
+    if (creativeStage) {
+      assertEquals(req.maxOutputTokens, 32000);
+      assertEquals(req.usageContext.outputBudget, 32000);
+      assertEquals(req.usageContext.effectiveRequestConfiguration.outputLimit, 32000);
+      assertEquals(req.usageContext.effectiveRequestConfiguration.billingOutputBudget, 32000);
+      assertEquals(req.providerOptions.responseFormat, undefined);
+    }
+    if (stage === "creative_continuation_001") {
+      const input = JSON.parse(req.messages[1].content);
+      assertEquals(input.completedEvents, "E001 | Opening event | Opening change");
+      assertEquals(input.unfinishedEventFragment, "E002 | Ending");
+    }
+    if (stage === "allocation") assertEquals(JSON.parse(req.messages[1].content).events, parseFourStageCreative(creative));
+    const raw = stage === "creative" ? (truncated ? partial : creative)
+      : stage === "creative_continuation_001" ? "E002 | Ending event | Ending change"
+      : stage === "allocation" ? allocation : stage === "packaging" ? (effort === "low" ? JSON.stringify(slots.slice(0, 1)) : JSON.stringify(slots))
       : JSON.stringify(slots.map((slot, i) => ({ sectionID: slot.sectionID, movements: [{ beforeEventID: slot.eventIDs[0],
         event: "New supporting event " + i, change: "New supporting change " + i }] })));
-    const provider = { content: raw, finishReason: "stop" };
+    const provider = { content: raw, finishReason: stage === "creative" && truncated ? "length" : "stop" };
     await req.beforeValidation(provider, { attemptKey: req.action, attemptID: req.action });
     assertEquals(db.row.planning_state["delegatedRawArtifact_" + stage][0].content, raw);
     assertEquals(db.row.planning_state["delegatedArtifact_" + stage], undefined);
@@ -10202,8 +10275,14 @@ Deno.test("four stage fresh worker executes selected Grok effort and only Luna d
     });
   }
   assertEquals(db.row.status, "completed", db.row.error ?? "no error");
-  assertEquals(actions, ["outline-suggestions-delegated-creative", "outline-suggestions-delegated-allocation",
-    "outline-suggestions-delegated-packaging", "outline-suggestions-delegated-expansion_001"]);
+  assertEquals(actions, [
+    ...(legacy ? [] : ["outline-suggestions-delegated-creative"]),
+    ...(truncated ? ["outline-suggestions-delegated-creative_continuation_001"] : []),
+    "outline-suggestions-delegated-allocation", "outline-suggestions-delegated-packaging", "outline-suggestions-delegated-expansion_001"]);
+  if (truncated) {
+    assertEquals(db.row.diagnostics.fourStageCreativeContinuation, true);
+    assertEquals(db.row.planning_state.delegatedRawArtifact_creative[0].content, partial);
+  }
   assertEquals(db.row.suggestions.map((section: any) => section.sectionID), slots.map((slot) => slot.sectionID));
   assertEquals(db.row.diagnostics.fourStageExpandedSections, 2);
   if (effort === "low") {

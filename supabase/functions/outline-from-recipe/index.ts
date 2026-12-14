@@ -1295,10 +1295,16 @@ export function estimateOutlinePlanningCost(
       const lunaBilling = integratedStageExecutionConfig(delegated.development).billingModel;
       // A projection, not a reservation: account for the complete creative ledger
       // and locked context reused by each expected expansion batch.
+      // Allow one optional creative continuation in the affordability
+      // projection; only actual dispatched/settled usage is charged.
+      const continuationPrompt = buildFourStageCreativeContinuationPrompt(request, creativeOutput, { completed: "", unfinished: "" });
+      const continuationInput = estimateTokensFromMessages([{ content: continuationPrompt.system }, { content: continuationPrompt.user }]);
+      const creativeInventoryUpper = creativeOutput * 2;
       const costs = (upper: boolean) => stage(creativeBilling, creativeInput, upper ? creativeOutput : 0)
-        + stage(lunaBilling, inputTokens + (upper ? creativeOutput : 0), upper ? allocationOutput : 0)
+        + (upper ? stage(creativeBilling, continuationInput + creativeOutput, creativeOutput) : 0)
+        + stage(lunaBilling, inputTokens + (upper ? creativeInventoryUpper : 0), upper ? allocationOutput : 0)
         + stage(lunaBilling, inputTokens + (upper ? allocationOutput : 0), upper ? packagingOutput : 0)
-        + batches * stage(lunaBilling, inputTokens + (upper ? creativeOutput + allocationOutput + expansionOutput : 0), upper ? expansionOutput : 0);
+        + batches * stage(lunaBilling, inputTokens + (upper ? creativeInventoryUpper + allocationOutput + expansionOutput : 0), upper ? expansionOutput : 0);
       const lowerBoundCredits = costs(false), upperBoundCredits = costs(true), available = availableCredits(entitlement);
       return { estimatedCredits: upperBoundCredits, lowerBoundCredits, upperBoundCredits,
         availableCredits: available, projectedBalance: available - upperBoundCredits, allowed: available >= upperBoundCredits,
@@ -1779,7 +1785,7 @@ export class OutlineOutputExhaustedError extends Error {
   readonly code = "provider_output_exhausted";
 
   constructor() {
-    super("outline provider output exhausted the configured completion limit before a complete JSON response was returned");
+    super("outline provider output exhausted the configured completion limit before a complete response was returned");
     this.name = "OutlineOutputExhaustedError";
   }
 }
@@ -1874,8 +1880,37 @@ export function assertFourStageCreativeCapacity(req: OutlineFromRecipeRequest, e
   }
 }
 export function fourStageCreativeBudget(model: GenerationModel): number {
-  return model.provider_model === DELEGATED_CREATIVE_MODEL
+  // The schema-free novelist needs room for both reasoning and visible story
+  // text. Do not inherit the legacy GPT-5.4 Mini structured-response default.
+  return model.provider_model === DELEGATED_CREATIVE_MODEL || model.provider_model === "gpt-6-luna"
     ? cappedDelegatedBudget(model, 32_000) : delegatedCreativeOutputBudget(model);
+}
+
+/** A length-truncated last record is not canonical. Keep every preceding
+ * complete record verbatim and give the unfinished fragment to the novelist. */
+export function fourStageCreativePrefix(content: string): { completed: string; unfinished: string } {
+  const lines = fourStageLines(content);
+  const tailFields = lines.at(-1)?.split("|").map((field) => field.trim()) ?? [];
+  const endedAtBoundary = /\r?\n\s*$/.test(content) &&
+    tailFields.length === 3 && tailFields.every(Boolean);
+  const unfinished = lines.length && !endedAtBoundary ? lines.pop()! : "";
+  const completed = lines.join("\n");
+  if (completed) parseFourStageCreative(completed);
+  return { completed, unfinished };
+}
+
+export function buildFourStageCreativeContinuationPrompt(req: OutlineFromRecipeRequest, output: number,
+  prefix: ReturnType<typeof fourStageCreativePrefix>) {
+  const base = buildFourStageCreativePrompt(req, output);
+  const nextID = "E" + String(fourStageLines(prefix.completed).length + 1).padStart(3, "0");
+  return {
+    system: base.system + "\n\nThe previous creative response hit its output limit. Continue the same story, not a new outline. The completed event records are immutable. Start at " + nextID + "; complete or reconstruct the unfinished record if present. Return only the remaining sequential event records, ending with the actual conclusion of the story. Do not repeat the completed prefix.",
+    user: JSON.stringify({ creativeBrief: JSON.parse(base.user), completedEvents: prefix.completed, unfinishedEventFragment: prefix.unfinished }),
+  };
+}
+
+export function joinFourStageCreativeContinuation(prefix: ReturnType<typeof fourStageCreativePrefix>, suffix: string): string {
+  return [prefix.completed, suffix.trim()].filter(Boolean).join("\n");
 }
 // Keep all supplied creative facts; omit only empty form placeholders from this
 // stage's view. The persisted recipe and downstream structural inputs are unchanged.
@@ -2319,11 +2354,12 @@ export function mergeDelegatedRecoveryPackage(
 }
 
 export async function holisticCheckpointSettled(db: any, userID: string, runID: string, attemptKey: string,
-  action = "outline-suggestions-holistic"): Promise<boolean> {
+  action = "outline-suggestions-holistic", allowPaidValidationFailure = false): Promise<boolean> {
   const result = await db.from("generation_provider_attempts").select("status,usage_event_id,settled_charge_credits")
     .eq("attempt_key", attemptKey).eq("feature_run_id", runID).eq("user_id", userID)
     .eq("purpose", "outline-suggestion").eq("action", action).maybeSingle();
-  return !result.error && !!result.data && result.data.status === "settled" &&
+  return !result.error && !!result.data &&
+    (result.data.status === "settled" || (allowPaidValidationFailure && result.data.status === "feature_validation_failed")) &&
     (typeof result.data.usage_event_id === "string" || Number(result.data.settled_charge_credits ?? 0) > 0);
 }
 
@@ -7237,13 +7273,23 @@ export function isRetryablePlanningCheckpointFailure(run: {
   if (!state || typeof state !== "object" || Array.isArray(state)) return false;
   const phase = String(state.phase ?? "");
   const nextAction = String(state.nextAction ?? "");
+  // Earlier V4 releases billed a length-truncated creative response as a
+  // validation failure. Reconnect may reuse it after verifying its exact
+  // artifact hash, run/owner/action identity and paid settlement in the worker.
+  const recoverableCreativeRaw = state.delegatedContractVersion === FOUR_STAGE_CONTRACT_VERSION &&
+    phase.startsWith("delegated_creative") &&
+    Array.isArray(state.delegatedRawArtifact_creative) &&
+    state.delegatedRawArtifact_creative.some((artifact: any) =>
+      typeof artifact?.content === "string" && artifact.content.trim() &&
+      typeof artifact.hash === "string" && typeof artifact.attemptKey === "string" &&
+      isExhaustedDelegatedArtifact(artifact.finishReason));
   const hasSettledPlanningCheckpoint = phase === "causal_architecture_complete" ||
     phase === "allocation_in_progress" ||
     phase === "allocation_response_received" ||
     phase === "allocation_retry_pending" ||
     Boolean(state.causalArchitectureProviderCheckpoint || state.causalArchitecture || state.allocationProviderCheckpoint ||
       (state.generationMode === HOLISTIC_OUTLINE_MODE && state.holisticArtifact) ||
-      (state.generationMode === DELEGATED_OUTLINE_MODE && state.delegatedArtifact_creative));
+      (state.generationMode === DELEGATED_OUTLINE_MODE && (state.delegatedArtifact_creative || recoverableCreativeRaw)));
   if (!hasSettledPlanningCheckpoint || !["outline-plan", "outline-plan-retry", "outline-suggestions"].includes(nextAction)) return false;
   return Number(run.diagnostics?.planningRecoveryAttempts ?? 0) < 1;
 }
@@ -8305,7 +8351,9 @@ export async function runSuggestionJob(
         ? stageConfig.outputLimit
         : maxOutputTokens;
       const delegatedV4 = planningState.delegatedContractVersion === FOUR_STAGE_CONTRACT_VERSION;
-      const stageReasoning = action === "outline-suggestions-delegated-creative"
+      const isDelegatedCreativeStage = action === "outline-suggestions-delegated-creative" ||
+        (delegatedV4 && action.startsWith("outline-suggestions-delegated-creative_continuation_"));
+      const stageReasoning = isDelegatedCreativeStage
         ? (delegatedV4 ? body.reasoningEffort ?? "medium" : stageModel.id === DELEGATED_CREATIVE_MODEL ? "high" : body.reasoningEffort)
         : delegatedV4 && action.startsWith("outline-suggestions-delegated-")
         ? (action === "outline-suggestions-delegated-packaging" ? "low" : "medium")
@@ -8673,7 +8721,9 @@ export async function runSuggestionJob(
           } : undefined);
         const received = planningState[field] as Artifact | undefined;
         if (!received) throw new Error("Delegated response was not checkpointed");
-        diagnostics = markMeaningfulProgress(markCompletedStage(diagnostics, stage), "delegated:" + stage + ":" + received.hash);
+        const partialCreative = fourStage && (stage === "creative" || stage.startsWith("creative_continuation_")) &&
+          isExhaustedDelegatedArtifact(received.finishReason);
+        diagnostics = markMeaningfulProgress(partialCreative ? diagnostics : markCompletedStage(diagnostics, stage), "delegated:" + stage + ":" + received.hash);
         await updateRun({ diagnostics });
         return received;
       };
@@ -8682,9 +8732,38 @@ export async function runSuggestionJob(
         const checkComplete = (finishReason?: string) => {
           if (isExhaustedDelegatedArtifact(finishReason)) throw new OutlineOutputExhaustedError();
         };
-        const creative = await getStage("creative", models.creative, buildFourStageCreativePrompt(body, creativeOutput), creativeOutput,
-          (content, finish) => { checkComplete(finish); assertFourStageCreativeCapacity(body, parseFourStageCreative(content)); });
-        const events = parseFourStageCreative(creative.content);
+        // Read the old, paid raw artifact before considering a new initial
+        // dispatch. Never purchase the already-paid opening a second time.
+        const rawCreative = planningState.delegatedRawArtifact_creative as Artifact[] | undefined;
+        const legacyPartial = !planningState.delegatedArtifact_creative && Array.isArray(rawCreative)
+          ? rawCreative.slice().reverse().find((item) => isExhaustedDelegatedArtifact(item.finishReason))
+          : undefined;
+        if (legacyPartial && (legacyPartial.modelID !== models.creative.id ||
+            typeof legacyPartial.content !== "string" || legacyPartial.hash !== await sha256Hex(legacyPartial.content) ||
+            !await holisticCheckpointSettled(db, userId, runId, legacyPartial.attemptKey, "outline-suggestions-delegated-creative", true))) {
+          throw Object.assign(new Error("Creative partial checkpoint settlement or identity unresolved; no duplicate dispatch."), { code: "provider_error" });
+        }
+        const creative = legacyPartial ?? await getStage("creative", models.creative, buildFourStageCreativePrompt(body, creativeOutput), creativeOutput,
+          (content, finish) => {
+            if (isExhaustedDelegatedArtifact(finish)) { fourStageCreativePrefix(content); return; }
+            assertFourStageCreativeCapacity(body, parseFourStageCreative(content));
+          });
+        let creativeContent = creative.content;
+        if (isExhaustedDelegatedArtifact(creative.finishReason)) {
+          const prefix = fourStageCreativePrefix(creative.content);
+          const continuation = await getStage("creative_continuation_001", models.creative,
+            buildFourStageCreativeContinuationPrompt(body, creativeOutput, prefix), creativeOutput,
+            (content, finish) => {
+              const joined = joinFourStageCreativeContinuation(prefix, content);
+              if (isExhaustedDelegatedArtifact(finish)) { fourStageCreativePrefix(joined); return; }
+              assertFourStageCreativeCapacity(body, parseFourStageCreative(joined));
+            });
+          checkComplete(continuation.finishReason);
+          creativeContent = joinFourStageCreativeContinuation(prefix, continuation.content);
+          diagnostics = markCompletedStage({ ...diagnostics, fourStageCreativeContinuation: true }, "creative");
+          await updateRun({ diagnostics });
+        }
+        const events = parseFourStageCreative(creativeContent);
         const allocated = await getStage("allocation", models.development, buildFourStageAllocationPrompt(body, events), cappedDelegatedBudget(models.development, 12_000),
           (content, finish) => { checkComplete(finish); parseFourStageAllocation(body, events, content); });
         const metadataDiagnostics: FourStageMetadataDiagnostics = { normalizedRows: [], unmappedRequirementIDs: [] };
@@ -10180,7 +10259,7 @@ export async function runSuggestionJob(
     const publicErrorBase = providerBillingUnavailable
       ? "Temporarily unavailable — try again later."
       : outputExhausted
-      ? "The outline provider exhausted its completion limit before returning complete JSON; this run was billed for the provider attempt and requires a separate retry or output-budget change."
+      ? "The outline provider exhausted its completion limit before returning a complete response; paid response checkpoints, where available, are retained."
       : requestParameterFailure
       ? "StoryDonkey encountered an internal generation request error."
       : authenticationFailure
