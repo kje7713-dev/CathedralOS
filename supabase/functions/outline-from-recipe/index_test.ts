@@ -146,6 +146,8 @@ import {
   FOUR_STAGE_EXPANSION_MODEL,
   FOUR_STAGE_CONTRACT_VERSION,
   buildFourStageCreativePrompt,
+  buildFreeformAllocationPrompt,
+  organizeFreeformAllocation,
   parseFourStageCreative,
   assertFourStageCreativeCapacity,
   buildFourStageAllocationPrompt,
@@ -9653,7 +9655,7 @@ const holisticFixtureRecord = (beat: number, title: string, container = "scene")
 Deno.test("new normal app requests persist the delegated model identities; old runs retain their execution contract", () => {
   assertEquals(freshOutlinePlanningState({ planningPath: "legacy_v1", modelID: "grok-4.7", reasoningEffort: "high" }), {
     version: 2, phase: "start", generationMode: DELEGATED_OUTLINE_MODE,
-    stageModels: { creative: "grok-4.7", allocation: "gpt-6-luna", packaging: "gpt-6-luna", expansion: "gpt-6-luna" }, delegatedContractVersion: 4,
+    stageModels: { creative: "grok-4.7", allocation: "gpt-6-luna", packaging: "gpt-6-luna", expansion: "gpt-6-luna" }, delegatedContractVersion: 4, fourStageFreeformCreative: true,
   });
   assertEquals((freshOutlinePlanningState({ modelID: "gpt-6-luna" }).stageModels as any).creative, "gpt-6-luna");
   assertEquals(freshOutlinePlanningState({ planningPath: "integrated_blueprint_v1" }), { version: 2, phase: "start" });
@@ -10128,7 +10130,7 @@ Deno.test("Grok four-stage preflight uses an effort-aware estimate without chang
   assertEquals(fourStageCreativePreflightUsage({provider:"xai",provider_model:"grok-4.3"} as any,"medium",limit,messages),undefined);
 });
 
-for (const scenario of ["clean","unavailable","success","crash_before_dispatch","charged_without_artifact","malformed","settled_resume","credit_pause_after","credit_pause_before"] as const) {
+for (const scenario of ["clean","unavailable","success","crash_before_dispatch","charged_without_artifact","malformed","settled_resume","credit_pause_after","credit_pause_before","freeform"] as const) {
 const creditScenario=scenario==="credit_pause_after"||scenario==="credit_pause_before";
 const effort = scenario==="clean"?"low":scenario==="unavailable"||creditScenario?"medium":"high";
 Deno.test("four stage durable correction: " + scenario, async () => {
@@ -10156,7 +10158,7 @@ Deno.test("four stage durable correction: " + scenario, async () => {
       return q;
     }
   }
-  const db = new FourStageDb({ ...checkpointedWorkerRow(body), story_material: null, planning_state: freshOutlinePlanningState(body) });
+  const db = new FourStageDb({ ...checkpointedWorkerRow(body), story_material: null, planning_state: { ...freshOutlinePlanningState(body), fourStageFreeformCreative: scenario === "freeform" } });
   db.rpc=async(name,args)=>{
     if(name==="settle_outline_provider_attempt"){
       const row=attemptRows.get(String(args.p_attempt_key));
@@ -10174,11 +10176,11 @@ Deno.test("four stage durable correction: " + scenario, async () => {
   const models = { creative: model(DELEGATED_CREATIVE_MODEL, "xai"), development: model(FOUR_STAGE_ALLOCATION_MODEL, "openai"),
     metadata: model(FOUR_STAGE_PACKAGING_MODEL, "openai") } as any;
   const required = deriveRecipeObligations(body.recipe).filter((r) => r.required).map((r) => r.id).join(",") || "-";
-  const creative = "E001 | Opening event | Opening change\nE002 | The cabal burns Helen\'s hands. | Ending change";
+  const creative = scenario === "freeform" ? "# A story\n\nOpening event. Opening change.\n\nThe cabal burns Helen\'s hands. Ending change." : "E001 | Opening event | Opening change\nE002 | The cabal burns Helen\'s hands. | Ending change";
   const fact = {eventID:"E002",reference:"character:helen:injuries:hands",fact:"burned",evidence:"burns Helen\'s hands"};
-  const allocation = "0 | scene | thirdPersonLimited | Opening | E001 | - | " + required +
+  const allocation = scenario === "freeform" ? "SECTION | 0 | scene | thirdPersonLimited | Opening\nEVENT | Opening event | Opening change\nSECTION | 1 | scene | thirdPersonLimited | Ending\nEVENT | The cabal burns Helen\'s hands. | Ending change" : "0 | scene | thirdPersonLimited | Opening | E001 | - | " + required +
     "\n1 | scene | thirdPersonLimited | Ending | E002 | - | -";
-  const slots = parseFourStageAllocation(body, parseFourStageCreative(creative), allocation);
+  const slots = scenario === "freeform" ? organizeFreeformAllocation(body, creative, allocation).slots : parseFourStageAllocation(body, parseFourStageCreative(creative), allocation);
   const actions: string[] = [];
   const billable = async (req: any) => {
     const stage = req.action.replace("outline-suggestions-delegated-", "");
@@ -10198,8 +10200,8 @@ Deno.test("four stage durable correction: " + scenario, async () => {
     const raw = stage === "creative" ? creative : stage === "allocation" ? allocation : stage === "packaging" ? (effort === "low" ? JSON.stringify(slots.slice(0, 1)) : JSON.stringify({allocation:slots,facts:[fact],coreIssues:[]}))
       : stage === "continuity_correction" ? (scenario==="malformed"?"not json":JSON.stringify({corePatches:[],replacements:[{id:slots[0].sectionID+":0",beforeEventID:"E001",event:"New supporting event 0",change:"New supporting change 0",claims:[],stateChanges:[]}]}))
       : JSON.stringify(slots.map((slot, i) => ({ sectionID: slot.sectionID, movements: [{ beforeEventID: slot.eventIDs[0],
-        event: !creditScenario && effort !== "low" && i === 0 ? "Helen dresses her burned hands." : "New supporting event " + i, change: "New supporting change " + i,
-        claims: !creditScenario && effort !== "low" && i === 0 ? [{reference:fact.reference,fact:fact.fact}] : [],stateChanges:[] }] })));
+        event: !creditScenario && scenario !== "freeform" && effort !== "low" && i === 0 ? "Helen dresses her burned hands." : "New supporting event " + i, change: "New supporting change " + i,
+        claims: !creditScenario && scenario !== "freeform" && effort !== "low" && i === 0 ? [{reference:fact.reference,fact:fact.fact}] : [],stateChanges:[] }] })));
     const provider = { content: raw, finishReason: "stop" };
     const charge=scenario==="credit_pause_after"&&stage==="creative"?10:1;
     const attempt={id:req.action,attempt_key:req.action,status:"provider_succeeded",metadata:{},model_name:req.model.provider_model,
@@ -10251,7 +10253,7 @@ Deno.test("four stage durable correction: " + scenario, async () => {
   }
   assertEquals(db.row.status, "completed", db.row.error ?? "no error");
   assertEquals(actions, ["outline-suggestions-delegated-creative", "outline-suggestions-delegated-allocation",
-    "outline-suggestions-delegated-packaging", "outline-suggestions-delegated-expansion_001", ...(scenario==="clean"||scenario==="charged_without_artifact"||creditScenario?[]:[correctionAction])]);
+    "outline-suggestions-delegated-packaging", "outline-suggestions-delegated-expansion_001", ...(scenario==="clean"||scenario==="charged_without_artifact"||scenario==="freeform"||creditScenario?[]:[correctionAction])]);
   if(creditScenario){assertEquals(pauses,scenario==="credit_pause_after"?2:1);assertEquals(replayDebits,scenario==="credit_pause_after"?1:0);assertEquals(db.row.credit_cost_charged,scenario==="credit_pause_after"?13:4);}
   assertEquals(db.row.suggestions.map((section: any) => section.sectionID), slots.map((slot) => slot.sectionID));
   assertEquals(db.row.diagnostics.fourStageExpandedSections, 2);
@@ -10385,4 +10387,34 @@ Deno.test("out-of-order supporting movements normalize at their owned anchors an
   assertEquals(result[0].coreSummary,locked[0].coreSummary);
   assertStringIncludes(result[0].expandedSummary!,"Helen searches the room.");
   assertStringIncludes(result[0].expandedSummary!,"Helen checks the lock.");
+});
+
+Deno.test("freeform creative treatment is opaque and allocation derives event ownership", () => {
+  const req = { ...sparseRequest, requestedFormat: "shortStory" } as any;
+  const treatment = "# The opening\n\nHelen finds a key | but loses her map.\n\nInk escapes. The gate closes.";
+  const creative = buildFourStageCreativePrompt(req, 32000);
+  assertStringIncludes(creative.system, "freely written, human-readable prose");
+  assertEquals(creative.system.includes("E001 |"), false);
+  assertEquals(JSON.parse(buildFreeformAllocationPrompt(req, treatment).user).creativeTreatment, treatment);
+  const result = organizeFreeformAllocation(req, treatment,
+    "Here is the allocation:\n**SECTION** | 0 | scene | thirdPersonLimited | Arrival\nEVENT | Helen finds the key | The map is lost\nSECTION | 1 | invalid-container | bad-POV | Exit\nE999 | Ink escapes | The gate closes");
+  assertEquals(result.usedTreatmentFallback, false);
+  assertEquals(result.events.map(event => event.id), ["E001","E002"]);
+  assertEquals(result.slots.flatMap(slot => slot.eventIDs), ["E001","E002"]);
+  assertEquals(result.slots[1].container, "scene");
+  assertEquals(result.events[1].event, "Ink escapes");
+  const packaged = packageFourStageAllocation(req,result.events,result.slots,JSON.stringify(result.slots));
+  assertStringIncludes(packaged[0].coreSummary!, "Helen finds the key");
+  assertStringIncludes(packaged[1].coreSummary!, "The gate closes");
+});
+
+Deno.test("unparseable allocation preserves creative material without another model call", () => {
+  const req = { ...sparseRequest, requestedFormat: "novel", existingSections: [] } as any;
+  const treatment = "Helen finds a key.\n\nInk escapes.\n\nThe city wakes up.";
+  const result = organizeFreeformAllocation(req,treatment,"not in the suggested layout");
+  assertEquals(result.usedTreatmentFallback,true);
+  assertEquals(result.events.map(event => event.event), treatment.split("\n\n"));
+  const packaged=packageFourStageAllocation(req,result.events,result.slots,JSON.stringify(result.slots));
+  assertEquals(packaged.map(section=>section.coreSummary).join("\n\n"),treatment);
+  assertEquals(projectedExpectedWords(packaged) < 115000,true);
 });
