@@ -10118,7 +10118,7 @@ Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", ()
   assertStringIncludes(creative.system, "positive creative direction, not merely a permission ceiling");
   assertStringIncludes(creative.system, "Choose the story\u0027s defining payoff and its lasting consequences");
   assertStringIncludes(creative.system, "STORY NON-NEGOTIABLE MUST-DOS (creative commitments)");
-  assertStringIncludes(creative.system, "non-graphic at the outline stage");
+  assertStringIncludes(creative.system, "described non-graphically in this outline");
   for (const focus of ["none", "primary"]) {
     const relationshipReq = { ...req, recipe: { ...req.recipe, project: {
       ...req.recipe.project, contentRating: "18_plus", intimacyRating: "open_door",
