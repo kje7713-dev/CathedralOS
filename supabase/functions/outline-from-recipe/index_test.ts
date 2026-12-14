@@ -1,3 +1,4 @@
+import { PlannedContinuityTracker, readPlannedFacts } from "../_shared/planned-continuity.ts";
 import { assertEquals, assertRejects, assertThrows, assertStringIncludes } from "https://deno.land/std@0.208.0/assert/mod.ts";
 import { deriveRecipeObligations, obligationCoverage, renderStoryNonNegotiableMustDos } from "./_recipe_obligations.ts";
 import { buildCompactPlanningView, buildArchitecturePlanningView, compactArcNarrativeText, compactMaterial, RECIPE_CREATIVE_AUTHORITY_DIRECTIVE } from "./_prompt_context.ts";
@@ -10173,3 +10174,26 @@ Deno.test("four stage fresh worker executes selected Grok effort and only Luna d
   assertEquals(db.row.suggestions[0].coreSummary, "Opening event\nOpening change");
 });
 }
+
+Deno.test("four stage continuity rejects a premature injury locally without changing the locked outline", () => {
+  const req = { ...sparseRequest, requestedFormat: "shortStory" } as any;
+  const required = deriveRecipeObligations(req.recipe).filter(r => r.required).map(r => r.id).join(",") || "-";
+  const events = parseFourStageCreative("E001 | Helen meets Ink. | They negotiate.\nE002 | The cabal burns Helen's hands. | Helen cannot hold glass.");
+  const slots = parseFourStageAllocation(req, events,
+    "0 | scene | thirdPersonLimited | Meeting | E001 | - | " + required +
+    "\n1 | scene | thirdPersonLimited | Attack | E002 | - | -");
+  const facts = readPlannedFacts([{eventID:"E002",reference:"character:helen:injuries:hands",fact:"burned",evidence:"burns Helen's hands"}],events);
+  const locked = packageFourStageAllocation(req, events, slots, JSON.stringify({allocation:slots,facts}));
+  const tracker = new PlannedContinuityTracker(events,facts);
+  const prompt = buildFourStageExpansionPrompt(req,events,slots,locked,0,tracker);
+  assertEquals(JSON.parse(prompt.user).plannedContinuity.lockedChanges,facts);
+  const expanded = applyFourStageExpansion(events, slots, locked, 0, JSON.stringify([
+    {sectionID:slots[0].sectionID,movements:[{beforeEventID:"E001",event:"Helen dresses burned hands.",change:"She hurts.",claims:[{reference:"character:helen:injuries:hands",fact:"burned"}],stateChanges:[]}]},
+    {sectionID:slots[1].sectionID,movements:[{beforeEventID:"E002",event:"Ink warns Helen.",change:"She prepares.",claims:[],stateChanges:[]}]}
+  ]),new Set(),tracker);
+  assertEquals(expanded[0].expandedSummary,locked[0].coreSummary);
+  assertEquals(expanded[1].coreSummary,locked[1].coreSummary);
+  assertStringIncludes(expanded[1].expandedSummary!,"Ink warns Helen.");
+  assertEquals(expanded[1].plannedContinuity?.changes,facts);
+  assertEquals(tracker.issues[0].reason,"premature future state");
+});

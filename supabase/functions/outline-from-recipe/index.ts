@@ -1,4 +1,5 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { PlannedContinuityTracker, readPlannedFacts, type PlannedContinuity } from "../_shared/planned-continuity.ts";
 import { BillableLLMError, runBillableLLM } from "../_shared/billable-llm.ts";
 import { SupabaseCreditStore } from "../generate-story/_credits.ts";
 import { availableCredits, type UserEntitlement } from "../generate-story/_credits.ts";
@@ -1819,6 +1820,7 @@ interface Suggestion {
   summary: string;
   coreSummary?: string;
   expandedSummary?: string;
+  plannedContinuity?: PlannedContinuity;
   container: string;
   pov: string;
   terminalBeat: string;
@@ -1885,6 +1887,7 @@ export function buildFourStageCreativePrompt(req: OutlineFromRecipeRequest, outp
       "You are the creative novelist. Invent the entire story from beginning to end, driven by the author's recipe, non-negotiables, characters, relationships, genre and ordered Story Shape. Preserve the distinctive premise and ending; invent freely within the brief.",
       "Develop substantial distinct plot, subplots, character decisions, reversals, conflicts and irreversible consequences. Do not write prose chapters, technical metadata, sections, containers, word allocations, classification or app JSON. Structural decisions belong to the next call.",
       novel ? "Invent enough actual narrative for a 115,000–125,000-word novel, not a synopsis: ordinarily 50–80 or more distinct consequential story movements for a fresh novel. Develop the middle and subplots, not merely the opening and climax. Cover the entire ending. Do not stretch a single event or repeat it." : "Invent a complete story appropriate to the requested format.",
+      "Track when characters acquire knowledge, injuries, possessions, capabilities and relationships; preserve irreversible changes, timeline and world rules. Resolve contradictions within the story before returning. Do not constrain creative choices or invent a required moral outcome.",
       "Return only a readable chronological event ledger, one line per distinct movement: E001 | concrete narrative event (one or more sentences) | resulting change. Use sequential E IDs, no embedded pipe characters or line breaks within a record. Include the complete story and all material events; do not assign section or container boundaries.",
     ].join("\n\n"),
     user: JSON.stringify({ recipe: req.recipe, storyShape: req.arcTemplate,
@@ -1981,7 +1984,11 @@ export function parseFourStageAllocation(req: OutlineFromRecipeRequest, events: 
   }
   return slots;
 }
-export function buildFourStagePackagingPrompt(slots: FourStageSlot[]) {
+export function buildFourStagePackagingPrompt(slots: FourStageSlot[], events?: FourStageEvent[]) {
+  if (events) return {
+    system: "You are a technical format and fact extraction service, not a novelist. Return one JSON object with allocation and facts. allocation is the exact supplied locked allocation array with keys sectionID, beat, title, container, pov, eventIDs, function, requirements; copy every value unchanged. facts is an array of {eventID, reference, fact, evidence}. Extract only consequential state changes established by the locked event or its resulting change: injuries, death, location, knowledge (specific character), relationships, object custody, capabilities, world rules, deadlines. Use stable lowercase semantic references (e.g. character:helen:injuries:hands, object:key:custody), and concise canonical fact values (e.g. burned, Helen). Reuse references when values change. Quote an exact contiguous evidence substring from the source event or change. A fact becomes active only AFTER its event. Never invent prior state, future outcomes or unrelated canon. Do not rewrite narrative. If facts cannot be supported, omit them.",
+    user: JSON.stringify({ lockedAllocation: slots, lockedEvents: events }),
+  };
   return {
     system: "You are a format converter only. Return the supplied locked allocation as a JSON array with one object per section, in exactly the supplied order, with exactly these keys: sectionID, beat, title, container, pov, eventIDs, function, requirements. Copy values exactly, including empty strings and arrays. No narrative, new fields, additions, deletion, merging, splitting, resizing, reordering, classification or summary. Do not alter any value.",
     user: JSON.stringify({ lockedAllocation: slots.map((slot) => [slot.sectionID, slot.beat, slot.title, slot.container, slot.pov,
@@ -1989,7 +1996,8 @@ export function buildFourStagePackagingPrompt(slots: FourStageSlot[]) {
   };
 }
 export function packageFourStageAllocation(req: OutlineFromRecipeRequest, events: FourStageEvent[], slots: FourStageSlot[], content: string): Suggestion[] {
-  const parsed = parseOutlineJSON<unknown>(content);
+  const result = parseOutlineJSON<unknown>(content);
+  const parsed = result && typeof result === "object" && !Array.isArray(result) ? (result as Record<string, unknown>).allocation : result;
   if (!Array.isArray(parsed) || stableJSONStringify(parsed) !== stableJSONStringify(slots)) {
     fourStageError("JSON packaging changed the locked allocation");
   }
@@ -2011,18 +2019,21 @@ export function packageFourStageAllocation(req: OutlineFromRecipeRequest, events
 export function fourStageExpansionMinimum(container: string): number {
   return container === "scene" ? 1 : container === "developedScene" ? 2 : container === "setPiece" ? 3 : 4;
 }
-export function buildFourStageExpansionPrompt(req: OutlineFromRecipeRequest, events: FourStageEvent[], slots: FourStageSlot[], sections: Suggestion[], offset: number) {
+export function buildFourStageExpansionPrompt(req: OutlineFromRecipeRequest, events: FourStageEvent[], slots: FourStageSlot[], sections: Suggestion[], offset: number, continuity?: PlannedContinuityTracker) {
   const targets = slots.slice(offset, offset + FOUR_STAGE_EXPANSION_BATCH_SIZE);
   const byID = new Map(events.map((event) => [event.id, event]));
   return {
     system: [
       "You are the section development novelist. Develop only the assigned sections within their locked boundaries. Add distinct concrete supporting events, character interactions, complications, discoveries, decisions and consequences that move the story forward and support each container's finished-prose size. Do not merely paraphrase or restate a source event.",
       "The creative event ledger, complete section order, title, POV, container, word budget and terminal change are immutable. Never create or remove sections, move events between sections, repeat another section's event, rewrite the primary story, or resolve a later beat early. Every addition must causally support the assigned section and preserve its ending.",
-      "Return JSON array only: one object per target with sectionID and movements (array of objects with beforeEventID, event, change). Each movement is a new event and resulting consequence, in narrative order before the specified owned creative event; do not reproduce the source narrative. Meet each target's minimum supporting movement count with genuine developments, not filler. Use only the target's own event IDs.",
+      "Return JSON array only: one object per target with sectionID and movements (array of objects with beforeEventID, event, change). Each movement is a new event and resulting consequence, in narrative order BEFORE the specified owned creative event; do not reproduce the source narrative. Meet each target's minimum supporting movement count with genuine developments, not filler. Use only the target's own event IDs.",
+      "At each anchor, use only the state established BEFORE that event. Later locked events and their consequences are not yet true. Check injuries, custody, knowledge, location, deadlines and irreversible outcomes. Avoid repeating a discovery or confrontation in different words. Prefer a consequential decision or relationship development over routine logistical friction.",
+      ...(continuity ? ["Each movement must additionally include claims (array of {reference,fact} for every relevant asserted durable state, copying the canonical values and references in the supplied timeline), and stateChanges (array of {reference,fact,evidence} for new consequential states caused by this movement, quoting its event or change exactly). Use empty arrays only if no state is asserted or changed. Do not preempt, contradict or replace a locked state transition. If a proposed movement repeats an original event, omit it and supply a distinct movement instead. Review all movements for semantic continuity, including references within the movement text, before returning."] : []),
     ].join("\n\n"),
     user: JSON.stringify({ recipe: req.recipe, authorInstructions: req.hint, storyShape: req.arcTemplate,
       fullLockedStory: slots.map((slot) => ({ sectionID: slot.sectionID, beat: slot.beat, title: slot.title,
         events: slot.eventIDs.map((id) => byID.get(id)) })),
+      ...(continuity ? { plannedContinuity: { lockedChanges: continuity.planned, supportingChanges: continuity.supporting, targetEntryState: continuity.before(targets[0]?.eventIDs[0] ?? "") } } : {}),
       previousExpandedSections: sections.slice(Math.max(0, offset - 2), offset).map((section) => ({
         sectionID: section.sectionID, expandedSummary: section.expandedSummary })),
       targets: targets.map((slot) => ({ ...slot, targetWords: NOVEL_CONTAINER_WORD_TARGETS[slot.container],
@@ -2030,7 +2041,7 @@ export function buildFourStageExpansionPrompt(req: OutlineFromRecipeRequest, eve
     }),
   };
 }
-export function applyFourStageExpansion(events: FourStageEvent[], slots: FourStageSlot[], sections: Suggestion[], offset: number, content: string, usedSupportingEvents = new Set<string>()): Suggestion[] {
+export function applyFourStageExpansion(events: FourStageEvent[], slots: FourStageSlot[], sections: Suggestion[], offset: number, content: string, usedSupportingEvents = new Set<string>(), continuity?: PlannedContinuityTracker): Suggestion[] {
   const targets = slots.slice(offset, offset + FOUR_STAGE_EXPANSION_BATCH_SIZE);
   const parsed = parseOutlineJSON<unknown>(content);
   if (!Array.isArray(parsed) || parsed.length !== targets.length) fourStageError("expansion must cover every target section");
@@ -2045,21 +2056,25 @@ export function applyFourStageExpansion(events: FourStageEvent[], slots: FourSta
       fourStageError("invalid or insufficient expansion for " + slot.sectionID);
     }
     const groups = new Map<string, string[]>();
+    const entry = continuity?.before(slot.eventIDs[0]);
     let lastAnchor = -1;
     for (const raw of row.movements) {
       const movement = raw as Record<string, unknown>;
-      if (!movement || Object.keys(movement).some((key) => !["beforeEventID", "event", "change"].includes(key)) ||
+      if (!movement || Object.keys(movement).some((key) => !["beforeEventID", "event", "change", "claims", "stateChanges", "repeatsEventID"].includes(key)) ||
         typeof movement.beforeEventID !== "string" || typeof movement.event !== "string" || typeof movement.change !== "string" ||
         !movement.event.trim() || !movement.change.trim()) fourStageError("invalid supporting movement for " + slot.sectionID);
       const anchor = slot.eventIDs.indexOf(movement.beforeEventID);
       const key = fourStageTextKey(movement.event);
       if (anchor < 0 || anchor < lastAnchor || sourceKeys.has(key) || used.has(key)) fourStageError("duplicate or out-of-bound expansion for " + slot.sectionID);
       lastAnchor = anchor;
+      // A semantic defect in an optional movement cannot destroy paid core narrative.
+      if (continuity && !continuity.inspect(movement.beforeEventID, movement)) continue;
       used.add(key);
       groups.set(movement.beforeEventID, [...(groups.get(movement.beforeEventID) ?? []), movement.event.trim() + "\n" + movement.change.trim()]);
     }
     const expanded = slot.eventIDs.flatMap((id) => [...(groups.get(id) ?? []), byID.get(id)!.event + "\n" + byID.get(id)!.change]).join("\n\n");
-    next[offset + index] = { ...sections[offset + index], summary: expanded, expandedSummary: expanded };
+    next[offset + index] = { ...sections[offset + index], summary: expanded, expandedSummary: expanded,
+      ...(continuity ? { plannedContinuity: continuity.section(slot.eventIDs, entry) } : {}) };
   });
   for (const key of used) usedSupportingEvents.add(key);
   return next;
@@ -8678,10 +8693,15 @@ export async function runSuggestionJob(
         let expanded = packageFourStageAllocation(body, events, slots, JSON.stringify(slots));
         latestProviderCandidate = latestValidSuggestions = expanded;
         await updateRun({ suggestions: expanded, diagnostics });
-        const packaged = await getStage("packaging", models.metadata, buildFourStagePackagingPrompt(slots), cappedDelegatedBudget(models.metadata, 16_000));
+        const packaged = await getStage("packaging", models.metadata, buildFourStagePackagingPrompt(slots, events), cappedDelegatedBudget(models.metadata, 16_000));
+        let plannedFacts: ReturnType<typeof readPlannedFacts> = [];
         try {
           checkComplete(packaged.finishReason);
           expanded = packageFourStageAllocation(body, events, slots, packaged.content);
+          const transport = parseOutlineJSON<unknown>(packaged.content);
+          if (transport && typeof transport === "object" && !Array.isArray(transport)) {
+            plannedFacts = readPlannedFacts((transport as Record<string, unknown>).facts, events);
+          }
         } catch (error) {
           // No additional model call or structural change: the exact locked
           // allocation can always be serialized locally. Record the failed
@@ -8694,12 +8714,14 @@ export async function runSuggestionJob(
         latestProviderCandidate = latestValidSuggestions = expanded;
         await updateRun({ suggestions: expanded, diagnostics });
         const usedSupportingEvents = new Set<string>();
+        // Reconstructed from settled artifacts in order on every worker resume.
+        const continuity = new PlannedContinuityTracker(events, plannedFacts);
         for (let offset = 0; offset < slots.length; offset += FOUR_STAGE_EXPANSION_BATCH_SIZE) {
           const batch = "expansion_" + String(Math.floor(offset / FOUR_STAGE_EXPANSION_BATCH_SIZE) + 1).padStart(3, "0");
           const artifact = await getStage(batch, models.development,
-            buildFourStageExpansionPrompt(body, events, slots, expanded, offset), cappedDelegatedBudget(models.development, 8_000),
-            (content, finish) => { checkComplete(finish); applyFourStageExpansion(events, slots, expanded, offset, content, new Set(usedSupportingEvents)); });
-          expanded = applyFourStageExpansion(events, slots, expanded, offset, artifact.content, usedSupportingEvents);
+            buildFourStageExpansionPrompt(body, events, slots, expanded, offset, continuity), cappedDelegatedBudget(models.development, 8_000),
+            (content, finish) => { checkComplete(finish); applyFourStageExpansion(events, slots, expanded, offset, content, new Set(usedSupportingEvents), continuity.clone()); });
+          expanded = applyFourStageExpansion(events, slots, expanded, offset, artifact.content, usedSupportingEvents, continuity);
           latestProviderCandidate = latestValidSuggestions = expanded;
           diagnostics = { ...diagnostics, fourStageExpandedSections: Math.min(offset + FOUR_STAGE_EXPANSION_BATCH_SIZE, slots.length),
             fourStageExpansionBatches: Math.ceil(slots.length / FOUR_STAGE_EXPANSION_BATCH_SIZE) };
@@ -8707,7 +8729,9 @@ export async function runSuggestionJob(
         }
         diagnostics = markCompletedStage({ ...diagnostics, stage: "delegated_packaged", sectionContractValidated: true,
           automaticExpansion: "four_stage_section_development", fourStageSupportingMovements: usedSupportingEvents.size,
-          semanticAssessment: "not_run" }, "expansion");
+          semanticAssessment: "not_run", fourStageContinuity: { plannedFacts: plannedFacts.length,
+            checkedMovements: continuity.checked, uncheckedMovements: continuity.unchecked,
+            removedConflicts: continuity.issues, coverage: plannedFacts.length && continuity.checked && !continuity.unchecked ? "declared_state_only" : "partial_or_unavailable" } }, "expansion");
         await updateRun({ suggestions: expanded, diagnostics, planning_state: planningState });
         await completeValidatedOutline(expanded, []);
         return;
