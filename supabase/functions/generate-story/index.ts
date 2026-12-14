@@ -60,6 +60,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { resolveAudienceFields, validateAudienceCompatibility } from "./_audience.ts";
 import { notifyProviderBillingUnavailable } from "../_shared/_operator_alert.ts";
 import { canonicalUUID } from "../_shared/uuid.ts";
+import { plannedContextFromReceipt } from "../_shared/planned-continuity.ts";
 import { verifyRunOutlineToken } from "../_shared/run-outline-auth.ts";
 import { blueprintContextForSection, parseStoryBlueprint } from "../outline-from-recipe/_integrated_blueprint.ts";
 import {
@@ -1532,7 +1533,7 @@ async function fetchOutlineSectionContext(
 
 export async function fetchGeneratedStoryKnowledgeContext(
   adminClient: any,
-  outlineSectionCtx: { section: { id: string; outline_id: string; blueprint_section_id?: string | null } | null },
+  outlineSectionCtx: { section: { id: string; outline_id: string; blueprint_section_id?: string | null; core_summary?: string | null; expanded_summary?: string | null } | null },
   requestedSectionID?: string | null,
 ): Promise<string> {
   if (!outlineSectionCtx.section) {
@@ -1546,7 +1547,28 @@ export async function fetchGeneratedStoryKnowledgeContext(
       .maybeSingle();
     if (error) throw new Error(`outline planning-path lookup failed: ${error.message ?? JSON.stringify(error)}`);
     if (!data) throw new Error("outline record could not be resolved; refusing provider dispatch");
-    if (data.planning_path !== "integrated_blueprint_v1") return "";
+    if (data.planning_path !== "integrated_blueprint_v1") {
+      const section = outlineSectionCtx.section;
+      if (!section.core_summary || !section.expanded_summary) return "";
+      // The acceptance worker persists hydrated, server-owned selections in
+      // request_json before committing the relational outline. Match the actual
+      // UUID and content, never an ordinal or an unaccepted suggestion.
+      try {
+        for (const id of new Set([section.id, section.id.toUpperCase(), section.id.toLowerCase()])) {
+          const { data: receipt, error: receiptError } = await adminClient.from("outline_accept_runs")
+            .select("request_json").eq("outline_id", section.outline_id).eq("status", "completed")
+            .contains("request_json", { sections: [{ id }] })
+            .order("completed_at", { ascending: false }).limit(1).maybeSingle();
+          if (receiptError) throw receiptError;
+          if (receipt) return plannedContextFromReceipt(section, receipt.request_json);
+        }
+      } catch (error) {
+        // Optional planning context cannot prevent generation; actual prose
+        // memory remains authoritative and continues to be loaded normally.
+        console.warn("[generate-story] planned continuity receipt unavailable", error);
+      }
+      return "";
+    }
     if (!data.story_blueprint || !outlineSectionCtx.section.blueprint_section_id) {
       throw new Error("integrated outline is missing authoritative blueprint section mapping");
     }
