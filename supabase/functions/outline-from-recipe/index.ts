@@ -1,5 +1,4 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
-import { PlannedContinuityTracker, readPlannedFacts, readCoreContinuityIssues, readSupportingReplacements, applyCoreContinuityPatches, correctionDisposition, readCorrectionAttempt, type CoreContinuityIssue, type SupportingReplacement, type PlannedContinuity } from "../_shared/planned-continuity.ts";
 import { BillableLLMError, runBillableLLM } from "../_shared/billable-llm.ts";
 import { SupabaseCreditStore } from "../generate-story/_credits.ts";
 import { availableCredits, type UserEntitlement } from "../generate-story/_credits.ts";
@@ -127,19 +126,13 @@ export const HOLISTIC_OUTLINE_MODE = "holistic_v1";
 export const DELEGATED_OUTLINE_MODE = "delegated_v1";
 export const DELEGATED_CREATIVE_MODEL = "grok-4.7";
 export const DELEGATED_DEVELOPMENT_MODEL = "gpt-6-luna";
-// Historical v3 only. New v4 runs never resolve this downstream model.
 export const DELEGATED_METADATA_MODEL = "gpt-5.4";
-export const FOUR_STAGE_ALLOCATION_MODEL = "gpt-6-luna";
-export const FOUR_STAGE_PACKAGING_MODEL = "gpt-6-luna";
-export const FOUR_STAGE_EXPANSION_MODEL = "gpt-6-luna";
-export const FOUR_STAGE_CONTRACT_VERSION = 4;
-export const FOUR_STAGE_EXPANSION_BATCH_SIZE = 6;
 export const DELEGATED_CREATIVE_TIMEOUT_MS = 350_000;
 export const DELEGATED_GROK_OUTPUT_TOKENS = 64_000;
 export const DELEGATED_DEVELOPMENT_OUTPUT_TOKENS = 48_000;
 export const DELEGATED_METADATA_OUTPUT_TOKENS = 32_000;
 type DelegatedModels = { creative: GenerationModel; development: GenerationModel; metadata: GenerationModel };
-async function resolveDelegatedModels(db: any, creativeID: string, technicalID = FOUR_STAGE_PACKAGING_MODEL): Promise<DelegatedModels> {
+async function resolveDelegatedModels(db: any, creativeID: string, technicalID = DELEGATED_METADATA_MODEL): Promise<DelegatedModels> {
   const store = new SupabaseGenerationModelStore(db);
   const creative = await store.getEnabledModelById(creativeID);
   const development = await store.getEnabledModelById(DELEGATED_DEVELOPMENT_MODEL);
@@ -1281,30 +1274,6 @@ export function estimateOutlinePlanningCost(
     toolCostUsd: 0,
   }, snapshotPricing(stageModel));
   if (delegated && request.planningPath !== INTEGRATED_BLUEPRINT_PATH) {
-    if (delegated.metadata.id === FOUR_STAGE_PACKAGING_MODEL) {
-      const creativeOutput = fourStageCreativeBudget(delegated.creative);
-      const creativePrompt = buildFourStageCreativePrompt(request, creativeOutput);
-      const creativeInput = estimateTokensFromMessages([{ content: creativePrompt.system }, { content: creativePrompt.user }]);
-      const novel = requestedStoryMaterialFormat(request) === "novel";
-      const remainingWords = Math.max(0, NOVEL_PREFERRED_MIN_WORDS - projectedExpectedWords(request.existingSections ?? []));
-      const expectedSections = novel ? Math.max(1, Math.ceil(remainingWords / NOVEL_MIXED_SECTION_ESTIMATE_WORDS)) : Math.max(1, request.arcTemplate.beats.length);
-      const batches = Math.ceil(expectedSections / FOUR_STAGE_EXPANSION_BATCH_SIZE);
-      const allocationOutput = cappedDelegatedBudget(delegated.development, 12_000);
-      const packagingOutput = cappedDelegatedBudget(delegated.metadata, 16_000);
-      const expansionOutput = cappedDelegatedBudget(delegated.development, 8_000);
-      const creativeBilling = integratedStageExecutionConfig(delegated.creative).billingModel;
-      const lunaBilling = integratedStageExecutionConfig(delegated.development).billingModel;
-      // A projection, not a reservation: account for the complete creative ledger
-      // and locked context reused by each expected expansion batch.
-      const costs = (upper: boolean) => stage(creativeBilling, creativeInput, upper ? creativeOutput : 0)
-        + stage(lunaBilling, inputTokens + (upper ? creativeOutput : 0), upper ? allocationOutput : 0)
-        + stage(lunaBilling, inputTokens + (upper ? allocationOutput : 0), upper ? packagingOutput : 0)
-        + batches * stage(lunaBilling, inputTokens + (upper ? creativeOutput + allocationOutput + expansionOutput : 0), upper ? expansionOutput : 0);
-      const lowerBoundCredits = costs(false), upperBoundCredits = costs(true), available = availableCredits(entitlement);
-      return { estimatedCredits: upperBoundCredits, lowerBoundCredits, upperBoundCredits,
-        availableCredits: available, projectedBalance: available - upperBoundCredits, allowed: available >= upperBoundCredits,
-        model: [delegated.creative.id, delegated.development.id, delegated.metadata.id, delegated.development.id].join("+"), expectedStages: 4 };
-    }
     const creativeOutput = delegatedCreativeOutputBudget(delegated.creative);
     const developmentOutput = delegatedDevelopmentOutputBudget(delegated.development);
     const technicalOutput = delegatedMetadataOutputBudget(delegated.metadata);
@@ -1809,7 +1778,7 @@ type SuggestionLLMCall = (
   validateResponse?: (content: string, finishReason?: string) => unknown | Promise<unknown>,
   stageModel?: GenerationModel,
   callIdentity?: string,
-  beforeSettlement?: (content: string, providerResult: any, context: { attemptKey: string; attemptID: string | null; settlementPayload?: Record<string, unknown> }) => Promise<void>,
+  beforeSettlement?: (content: string, providerResult: any, context: { attemptKey: string; attemptID: string | null }) => Promise<void>,
   beforeValidation?: (providerResult: any, context: { attemptKey: string; attemptID: string | null }) => Promise<void>,
 ) => Promise<SuggestionLLMResult>;
 
@@ -1820,7 +1789,6 @@ interface Suggestion {
   summary: string;
   coreSummary?: string;
   expandedSummary?: string;
-  plannedContinuity?: PlannedContinuity;
   container: string;
   pov: string;
   terminalBeat: string;
@@ -1846,440 +1814,7 @@ interface Suggestion {
 export function freshOutlinePlanningState(request: Pick<OutlineFromRecipeRequest, "planningPath" | "modelID" | "reasoningEffort">): Record<string, unknown> {
   return { version: 2, phase: "start",
     ...(request.planningPath !== INTEGRATED_BLUEPRINT_PATH ? { generationMode: DELEGATED_OUTLINE_MODE,
-      stageModels: { creative: request.modelID ?? DELEGATED_CREATIVE_MODEL, allocation: FOUR_STAGE_ALLOCATION_MODEL, packaging: FOUR_STAGE_PACKAGING_MODEL, expansion: FOUR_STAGE_EXPANSION_MODEL }, delegatedContractVersion: FOUR_STAGE_CONTRACT_VERSION, fourStageFreeformCreative: true } : {}) };
-}
-
-// V4 separates narrative ownership, allocation, transport, and local development.
-// The creative ledger is readable text, not app JSON. Subsequent stages cannot
-// change its source event IDs or silently collapse its individually owned events.
-export interface FourStageEvent { id: string; event: string; change: string }
-export interface FourStageSlot {
-  sectionID: string; beat: number; title: string;
-  container: typeof NOVEL_LEAF_CONTAINERS[number]; pov: string;
-  eventIDs: string[]; function: string; requirements: string[];
-}
-function fourStageError(message: string): never {
-  throw Object.assign(new Error("Four-stage outline: " + message), { code: "allocation_budget_constraint" });
-}
-function fourStageLines(content: string): string[] {
-  return content.trim().split(/\r?\n/).map((line) => line.trim())
-    .filter((line) => line && !line.startsWith("\x60\x60\x60"));
-}
-function fourStageTextKey(value: string): string {
-  return value.trim().replace(/\s+/g, " ").toLowerCase();
-}
-export function assertFourStageCreativeCapacity(req: OutlineFromRecipeRequest, events: FourStageEvent[]): void {
-  const remaining = Math.max(0, NOVEL_PREFERRED_MIN_WORDS - projectedExpectedWords(req.existingSections ?? []));
-  if (requestedStoryMaterialFormat(req) === "novel" &&
-    events.length * Math.max(...Object.values(NOVEL_CONTAINER_WORD_TARGETS)) < remaining) {
-    fourStageError("creative event inventory cannot support novel-scale allocation without inventing events");
-  }
-}
-export function fourStageCreativeBudget(model: GenerationModel): number {
-  return model.provider_model === DELEGATED_CREATIVE_MODEL
-    ? cappedDelegatedBudget(model, 32_000) : delegatedCreativeOutputBudget(model);
-}
-/** Billing admission estimate only. Never use this to set the provider output
- * limit, the creative prompt budget, or actual-usage settlement.
- * Low/medium estimates leave headroom above observed 3,391/11,082-token
- * creative responses. High is provisional until enough runs are observed.
- * No assumed cache discount; large input prompts retain their measured cost.
- */
-export function fourStageCreativePreflightUsage(
-  model: GenerationModel, effort: string | undefined, maxOutputTokens: number,
-  messages: LLMMessage[],
-) {
-  if (model.provider !== "xai" || model.provider_model !== DELEGATED_CREATIVE_MODEL) return undefined;
-  const estimatedOutput = effort === "low" ? 6_000 : effort === "medium" || effort == null ? 14_000 : effort === "high" ? 24_000 : maxOutputTokens;
-  return {
-    uncachedInputTokens: Math.max(5_000, estimateTokensFromMessages(messages)),
-    cachedInputTokens: 0, cacheWriteInputTokens: 0,
-    outputTokens: Math.min(maxOutputTokens, estimatedOutput), toolCostUsd: 0,
-  };
-}
-export function buildFourStageCreativePrompt(req: OutlineFromRecipeRequest, output: number, legacyLedger = false) {
-  const novel = requestedStoryMaterialFormat(req) === "novel";
-  const existingWords = projectedExpectedWords(req.existingSections ?? []);
-  return {
-    system: [
-      "You are the creative novelist. Invent the entire story from beginning to end, driven by the author's recipe, non-negotiables, characters, relationships, genre and ordered Story Shape. Preserve the distinctive premise and ending; invent freely within the brief.",
-      "Develop substantial distinct plot, subplots, character decisions, reversals, conflicts and irreversible consequences. Do not write prose chapters, technical metadata, sections, containers, word allocations, classification or app JSON. Structural decisions belong to the next call.",
-      novel ? "Invent enough actual narrative for a 115,000–125,000-word novel, not a synopsis. Develop the middle and subplots, not merely the opening and climax. Cover the entire ending. Do not stretch a single event or repeat it." : "Invent a complete story appropriate to the requested format.",
-      "Track when characters acquire knowledge, injuries, possessions, capabilities and relationships; preserve irreversible changes, timeline and world rules. Develop the causal progression throughout the story; preserve earlier established outcomes, distinct developments and revelation timing. Resolve contradictions and accidental repeated events during this same creative response. Do not constrain creative choices or invent a required moral outcome.",
-      legacyLedger ? "Return a chronological event ledger: E001 | concrete narrative event | resulting change, using sequential IDs." : "Write the complete narrative treatment in freely written, human-readable prose, in whatever natural form best tells this story. No event ledger, identifiers, record format, prescribed event count, section or container assignments, or app JSON. The next call handles all organization. Include every material development through the ending.",
-    ].join("\n\n"),
-    user: JSON.stringify({ recipe: req.recipe, storyShape: req.arcTemplate,
-      authorInstructions: req.hint, existingSections: req.existingSections ?? [],
-      format: requestedStoryMaterialFormat(req), existingWords, availableOutputTokens: output,
-      ...(novel ? { minimumNewWords: Math.max(0, NOVEL_PREFERRED_MIN_WORDS - existingWords),
-        maximumNewWords: Math.max(0, NOVEL_MAX_WORDS - existingWords) } : {}),
-      authoredRequirements: deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>) }),
-  };
-}
-export function parseFourStageCreative(content: string): FourStageEvent[] {
-  const seen = new Set<string>();
-  const events = fourStageLines(content).flatMap((line, index) => {
-    const fields = line.split("|").map((field) => field.trim());
-    const id = "E" + String(index + 1).padStart(3, "0");
-    if (fields.length !== 3 || fields[0] !== id || !fields[1] || !fields[2]) fourStageError("invalid creative event " + id);
-    // Identical event AND consequence is a redundant record, not a reason
-    // to reject a paid story. Distinct consequences may be intentional.
-    const key = JSON.stringify([fourStageTextKey(fields[1]),fourStageTextKey(fields[2])]);
-    if (seen.has(key)) return [];
-    seen.add(key);
-    return [{ id, event: fields[1], change: fields[2] }];
-  });
-  if (!events.length) fourStageError("empty creative ledger");
-  return events;
-}
-
-/** Allocation owns ledger extraction. The creative artifact is opaque narrative,
- * not a serialized data contract. IDs and app metadata are assigned locally. */
-export function buildFreeformAllocationPrompt(req: OutlineFromRecipeRequest, treatment: string) {
-  const existingWords = projectedExpectedWords(req.existingSections ?? []);
-  return {
-    system: [
-      "You are the structural allocator. Read the entire creative treatment, derive a chronological ledger of its distinct material events and consequences, and organize that ledger into appropriately sized sections and ordered Story Shape beats. Preserve all material events, characters, causality and the ending. Do not invent a replacement story, omit developments, repeat events or expand the prose.",
-      "Choose a natural mix of containers appropriate to dramatic workload. For a novel aim for 115,000–125,000 projected words including existing sections; organize enough sections to support the full novel. Cover the entire creative treatment, not just selected highlights.",
-      "For convenient reading, use SECTION | beat ordinal (zero-based) | container | POV | title, followed by one or more EVENT | narrative event | resulting change lines. No event IDs, JSON, extra verification or classification is needed. Preserve material developments even when the suggested layout is inconvenient.",
-    ].join("\n\n"),
-    user: JSON.stringify({ creativeTreatment: treatment, storyShape: req.arcTemplate.beats.map((beat, index) => ({
-      beat: index, label: beat.label, description: beat.description })),
-      format: requestedStoryMaterialFormat(req), existingSections: req.existingSections ?? [],
-      existingWords, containers: NOVEL_CONTAINER_WORD_TARGETS, povOptions: [...ALLOWED_POVS],
-      authoredRequirements: deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>) }),
-  };
-}
-
-export function organizeFreeformAllocation(req: OutlineFromRecipeRequest, treatment: string, content: string, finishReason?: string): {
-  events: FourStageEvent[]; slots: FourStageSlot[]; usedTreatmentFallback: boolean;
-} {
-  type Draft = { beat?: number; container?: FourStageSlot["container"]; pov?: string; title: string; events: Array<{event:string;change:string}> };
-  const drafts: Draft[] = [];
-  let current: Draft | undefined;
-  const newDraft = (title = ""): Draft => ({ title, events: [] });
-  const add = (draft: Draft) => { drafts.push(draft); current = draft; };
-  for (const raw of fourStageLines(content)) {
-    const line = raw.replace(/^\s*(?:#{1,6}\s+|[-*]\s+|\d+[.)]\s+)/, "").replace(/\*\*/g, "");
-    const fields = line.split("|").map(field => field.trim());
-    const label = fields[0].replace(/:$/, "").toUpperCase();
-    if (label === "SECTION" || label.startsWith("SECTION ") || label.startsWith("SECTION:")) {
-      const beat = Number(fields[1]);
-      const container = NOVEL_LEAF_CONTAINERS.find(c => c.toLowerCase() === (fields[2] ?? "").toLowerCase());
-      add({ ...newDraft(fields.slice(4).join(" | ") || (fields.length === 1 ? fields[0].replace(/^section\s*:?\s*/i, "") : "")),
-        beat: fields[1] && Number.isInteger(beat) ? beat : undefined, container,
-        pov: [...ALLOWED_POVS].find(p => p.toLowerCase() === (fields[3] ?? "").toLowerCase()) });
-      continue;
-    }
-    if (label === "EVENT" || /^E\d+$/.test(label) || label.startsWith("EVENT:") || label.startsWith("EVENT ")) {
-      if (!current) add(newDraft());
-      const event = fields.length > 1 ? fields[1] : fields[0].replace(/^event\s*:?\s*/i, "");
-      if (event.trim()) current!.events.push({ event: event.trim(), change: fields.slice(2).join(" | ").trim() });
-      continue;
-    }
-    if (current && line.trim()) {
-      const previous = current.events.at(-1);
-      if (previous) previous.event += "\n" + line;
-      else current.events.push({ event: line, change: "" });
-    }
-  }
-  // An exhausted allocation may contain only the opening of the story. Do not
-  // mistake that partial structure for the full creative treatment.
-  let sections = isExhaustedDelegatedArtifact(finishReason) ? [] : drafts.filter(d => d.events.length > 0);
-  const usedTreatmentFallback = !sections.length;
-  if (usedTreatmentFallback) {
-    // No usable allocation layout: retain the original narrative verbatim in
-    // ordered blocks instead of rejecting it or requesting another paid call.
-    const blocks = treatment.trim().split(/\n\s*\n/).flatMap(block => block.length > 1200
-      ? (block.match(/[^.!?]+(?:[.!?]+\s*|$)/g) ?? [block]) : [block]).map(block => block.trim()).filter(Boolean);
-    for (const block of blocks) sections.push({ ...newDraft(), events: [{event:block,change:""}] });
-  }
-  const novel = requestedStoryMaterialFormat(req) === "novel";
-  const existingWords = projectedExpectedWords(req.existingSections ?? []);
-  const availableWords = Math.max(0, NOVEL_MAX_WORDS - existingWords);
-  const cap = Math.max(1, Math.min(MAX_PLANNED_SECTIONS - (req.existingSections ?? []).length,
-    novel ? Math.floor(availableWords / NOVEL_CONTAINER_WORD_TARGETS.scene) : MAX_PLANNED_SECTIONS));
-  // Merge adjacent sections only when necessary to fit the app's capacity.
-  while (sections.length > cap) {
-    const tail = sections.pop()!;
-    sections[sections.length - 1].events.push(...tail.events);
-  }
-  if (novel) {
-    const minimumSections = Math.min(cap, Math.ceil(Math.max(0, NOVEL_PREFERRED_MIN_WORDS - existingWords) / NOVEL_CONTAINER_WORD_TARGETS.chapter));
-    // Split only at actual ledger-event boundaries, never manufacture events.
-    while (sections.length < minimumSections) {
-      const index = sections.findIndex(section => section.events.length > 1);
-      if (index < 0) break;
-      const source = sections[index];
-      const moved = source.events.splice(Math.ceil(source.events.length / 2));
-      sections.splice(index + 1, 0, { ...source, title: "", events: moved });
-    }
-  }
-  const seen = new Set<string>();
-  const events: FourStageEvent[] = [];
-  const slots: FourStageSlot[] = [];
-  const titles = new Set<string>();
-  let lastBeat = 0;
-  const defaultPOV = [...ALLOWED_POVS][0] ?? "thirdPersonLimited";
-  for (const [index, section] of sections.entries()) {
-    const owned: string[] = [];
-    for (const item of section.events) {
-      const key = JSON.stringify([fourStageTextKey(item.event),fourStageTextKey(item.change)]);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const id = "E" + String(events.length + 1).padStart(3, "0");
-      events.push({ id, event: item.event, change: item.change });
-      owned.push(id);
-    }
-    if (!owned.length) continue;
-    const maxBeat = Math.max(0, req.arcTemplate.beats.length - 1);
-    const beat = Math.min(maxBeat, Math.max(lastBeat, section.beat ?? Math.floor(index * (maxBeat + 1) / sections.length)));
-    lastBeat = beat;
-    const baseTitle = section.title.trim().slice(0, 180) || "Section " + (slots.length + 1);
-    let title = baseTitle;
-    for (let suffix = 2; titles.has(fourStageTextKey(title)); suffix++) title = baseTitle + " (" + suffix + ")";
-    titles.add(fourStageTextKey(title));
-    slots.push({ sectionID: allocationSectionID(slots.length), beat, title,
-      container: section.container ?? (novel ? "setPiece" : "scene"), pov: section.pov ?? defaultPOV,
-      eventIDs: owned, function: "", requirements: [] });
-  }
-  if (novel) {
-    let words = slots.reduce((sum, slot) => sum + NOVEL_CONTAINER_WORD_TARGETS[slot.container], existingWords);
-    const min = NOVEL_PREFERRED_MIN_WORDS;
-    // Normalize sizing arithmetically. A shortfall remains internal QA,
-    // not a reason to reject otherwise usable narrative or buy a repair.
-    for (const slot of slots) {
-      if (words <= NOVEL_MAX_WORDS) break;
-      const previous = NOVEL_CONTAINER_WORD_TARGETS[slot.container];
-      slot.container = "scene";
-      words += NOVEL_CONTAINER_WORD_TARGETS.scene - previous;
-    }
-    for (const slot of slots) {
-      if (words >= min) break;
-      const previous = NOVEL_CONTAINER_WORD_TARGETS[slot.container];
-      const candidate = [...NOVEL_LEAF_CONTAINERS].reverse().find(c => NOVEL_CONTAINER_WORD_TARGETS[c] > previous &&
-        words + NOVEL_CONTAINER_WORD_TARGETS[c] - previous <= NOVEL_MAX_WORDS);
-      if (candidate) { slot.container = candidate; words += NOVEL_CONTAINER_WORD_TARGETS[candidate] - previous; }
-    }
-  }
-  return { events, slots, usedTreatmentFallback };
-}
-
-export function buildFourStageAllocationPrompt(req: OutlineFromRecipeRequest, events: FourStageEvent[]) {
-  const existingWords = projectedExpectedWords(req.existingSections ?? []);
-  return {
-    system: [
-      "You are the structural allocator, not the novelist or JSON editor. Organize the immutable creative event ledger into appropriately sized sections. Assign every event exactly once, in original order, to a section and ordered Story Shape beat. Never invent, rewrite, omit, duplicate or reorder events. A beat may have many sections; never default to one section per beat.",
-      "Choose each container based on its dramatic workload and later local development needs. For a novel, the exact canonical container targets plus existing accepted words must total 115,000–125,000. Use distinct sections and a natural mix of containers, not inflated labels or arbitrary quotas. Check the arithmetic before returning.",
-      "Return only plain-text allocation rows, one per section: beat ordinal | container | pov | distinct section title | comma-separated event IDs | dramatic function or - | comma-separated realized recipe requirement IDs or -. No JSON, prose expansion, new events or commentary. Use only supplied container names, POV values, beat ordinals and event IDs. Dramatic function and recipe requirement tags are advisory: use - when uncertain; do not guess IDs or claim unsupported coverage. Every unfulfilled beat must receive coverage.",
-    ].join("\n\n"),
-    user: JSON.stringify({ events, storyShape: req.arcTemplate.beats.map((beat, index) => ({
-      beat: index, label: beat.label, description: beat.description,
-      allowedFunctions: arcRoleContract(beat, req.arcTemplate.name).allowedFunctions })),
-      format: requestedStoryMaterialFormat(req), existingSections: req.existingSections ?? [],
-      existingWords, containers: NOVEL_CONTAINER_WORD_TARGETS, povOptions: [...ALLOWED_POVS],
-      ...(requestedStoryMaterialFormat(req) === "novel" ? {
-        minimumNewWords: Math.max(0, NOVEL_PREFERRED_MIN_WORDS - existingWords),
-        maximumNewWords: Math.max(0, NOVEL_MAX_WORDS - existingWords) } : {}),
-      authoredRequirements: deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>) }),
-  };
-}
-export interface FourStageMetadataDiagnostics {
-  normalizedRows: number[];
-  unmappedRequirementIDs: string[];
-}
-export function parseFourStageAllocation(req: OutlineFromRecipeRequest, events: FourStageEvent[], content: string,
-  metadataDiagnostics?: FourStageMetadataDiagnostics): FourStageSlot[] {
-  const authoredRequirements = deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>);
-  const requirements = new Set(authoredRequirements.map((r) => r.id));
-  const titles = new Set<string>();
-  const slots = fourStageLines(content).map((line, index): FourStageSlot => {
-    const fields = line.split("|").map((field) => field.trim());
-    const [beatText, container, pov, title, ids, fn = "-", reqIDs = "-"] = fields;
-    const beat = Number(beatText);
-    if (fields.length < 5 || fields.length > 7 || !/^\d+$/.test(beatText) || !Number.isInteger(beat) || !req.arcTemplate.beats[beat] ||
-      !(NOVEL_LEAF_CONTAINERS as readonly string[]).includes(container) || !ALLOWED_POVS.has(pov) ||
-      !title || title.length > 200 || titles.has(fourStageTextKey(title)) || !ids) {
-      fourStageError("invalid allocation row " + (index + 1));
-    }
-    titles.add(fourStageTextKey(title));
-    const eventIDs = ids.split(",").map((id) => id.trim());
-    // Descriptive labels are advisory. They must not reject a structurally
-    // valid allocation or manufacture evidence for an authored obligation.
-    const rawRequirements = reqIDs && reqIDs !== "-" ? reqIDs.split(",").map((id) => id.trim()) : [];
-    const mappedRequirements = [...new Set(rawRequirements.filter((id) => requirements.has(id)))];
-    const normalizedFunction = arcRoleContract(req.arcTemplate.beats[beat], req.arcTemplate.name).allowedFunctions.includes(fn as DramaticFunction) ? fn : "";
-    if (rawRequirements.length !== mappedRequirements.length || (fn && fn !== "-" && !normalizedFunction)) {
-      metadataDiagnostics?.normalizedRows.push(index + 1);
-    }
-    return { sectionID: allocationSectionID(index), beat, container: container as FourStageSlot["container"], pov,
-      title, eventIDs, function: normalizedFunction, requirements: mappedRequirements };
-  });
-  if (!slots.length || slots.length > MAX_PLANNED_SECTIONS || slots.some((slot, i) => i > 0 && slot.beat < slots[i - 1].beat)) {
-    fourStageError("invalid section count or beat ordering");
-  }
-  if (JSON.stringify(slots.flatMap((slot) => slot.eventIDs)) !== JSON.stringify(events.map((event) => event.id))) {
-    fourStageError("allocation must preserve every creative event exactly once in source order");
-  }
-  const covered = new Set([...slots.map((slot) => req.arcTemplate.beats[slot.beat].id), ...(req.existingSections ?? []).map((section) => section.storyArcBeatID)]);
-  if (req.arcTemplate.beats.some((beat) => !covered.has(beat.id))) fourStageError("allocation leaves an uncovered Story Shape beat");
-  const mapped = new Set(slots.flatMap((slot) => slot.requirements));
-  // Existing accepted sections may already realize an obligation. For a
-  // fresh outline require explicit coverage; a continuation cannot prove
-  // missing coverage from the reduced existing-section wire representation.
-  if (!(req.existingSections ?? []).length && metadataDiagnostics) {
-    metadataDiagnostics.unmappedRequirementIDs = authoredRequirements.filter((requirement) =>
-      requirement.required && !mapped.has(requirement.id)).map((requirement) => requirement.id);
-  }
-  const words = projectedExpectedWords(req.existingSections ?? []) + slots.reduce((n, slot) => n + NOVEL_CONTAINER_WORD_TARGETS[slot.container], 0);
-  if (requestedStoryMaterialFormat(req) === "novel" && (words < NOVEL_PREFERRED_MIN_WORDS || words > NOVEL_MAX_WORDS)) {
-    fourStageError("allocation projects " + words + " words; required 115000–125000 before packaging");
-  }
-  return slots;
-}
-export function buildFourStagePackagingPrompt(slots: FourStageSlot[], events?: FourStageEvent[]) {
-  if (events) return {
-    system: "You are a technical format and fact extraction service, not a novelist. Return one JSON object with allocation, facts and coreIssues. allocation is the exact supplied locked allocation array with keys sectionID, beat, title, container, pov, eventIDs, function, requirements; copy every value unchanged. facts is an array of {eventID, reference, fact, evidence}. Extract only consequential state changes established by the locked event or its resulting change: injuries, death, location, knowledge (specific character), relationships, object custody, capabilities, world rules, deadlines. Use stable lowercase semantic references (e.g. character:helen:injuries:hands, object:key:custody), and concise canonical fact values (e.g. burned, Helen). Reuse references when values change. Quote an exact contiguous evidence substring from the source event or change. A fact becomes active only AFTER its event. Never invent prior state, future outcomes or unrelated canon. Do not rewrite narrative. If facts cannot be supported, omit them. While extracting, identify only material explicit contradictions in the locked story (not ambiguity, intentional reversals, unreliable narration, or creative choices). coreIssues is an array of {eventID,evidence,earlierEventID,earlierEvidence,reason}; evidence is the shortest exact phrase in the later event that contradicts the earlier exact excerpt. Report no issue without both source excerpts. Return [] when none.",
-    user: JSON.stringify({ lockedAllocation: slots, lockedEvents: events }),
-  };
-  return {
-    system: "You are a format converter only. Return the supplied locked allocation as a JSON array with one object per section, in exactly the supplied order, with exactly these keys: sectionID, beat, title, container, pov, eventIDs, function, requirements. Copy values exactly, including empty strings and arrays. No narrative, new fields, additions, deletion, merging, splitting, resizing, reordering, classification or summary. Do not alter any value.",
-    user: JSON.stringify({ lockedAllocation: slots.map((slot) => [slot.sectionID, slot.beat, slot.title, slot.container, slot.pov,
-      slot.eventIDs, slot.function, slot.requirements]), columnOrder: ["sectionID", "beat", "title", "container", "pov", "eventIDs", "function", "requirements"] }),
-  };
-}
-export function packageFourStageAllocation(req: OutlineFromRecipeRequest, events: FourStageEvent[], slots: FourStageSlot[], content: string): Suggestion[] {
-  const result = parseOutlineJSON<unknown>(content);
-  const parsed = result && typeof result === "object" && !Array.isArray(result) ? (result as Record<string, unknown>).allocation : result;
-  if (!Array.isArray(parsed) || stableJSONStringify(parsed) !== stableJSONStringify(slots)) {
-    fourStageError("JSON packaging changed the locked allocation");
-  }
-  const byID = new Map(events.map((event) => [event.id, event]));
-  return slots.map((slot, position) => {
-    const owned = slot.eventIDs.map((id) => byID.get(id)!);
-    const event = owned.map((item) => item.event).join("\n");
-    const change = owned.at(-1)!.change || owned.at(-1)!.event;
-    const core = owned.map((item) => [item.event, item.change].filter(Boolean).join("\n")).join("\n\n");
-    const words = NOVEL_CONTAINER_WORD_TARGETS[slot.container];
-    return { sectionID: slot.sectionID, position, title: slot.title, container: slot.container, pov: slot.pov,
-      storyArcBeatID: req.arcTemplate.beats[slot.beat].id, summary: core, coreSummary: core, expandedSummary: core,
-      dramaticEvent: event, resultingChange: change, terminalBeat: change, terminalState: change,
-      ...(slot.function ? { dramaticFunction: slot.function as DramaticFunction } : {}),
-      recipeRequirementIDs: slot.requirements, allocatedWordBudget: words,
-      plannedWordRange: { minWords: words, maxWords: words, targetWords: words } };
-  });
-}
-export function fourStageExpansionMinimum(container: string): number {
-  return container === "scene" ? 1 : container === "developedScene" ? 2 : container === "setPiece" ? 3 : 4;
-}
-export function buildFourStageExpansionPrompt(req: OutlineFromRecipeRequest, events: FourStageEvent[], slots: FourStageSlot[], sections: Suggestion[], offset: number, continuity?: PlannedContinuityTracker, usedSupportingEvents?: ReadonlySet<string>) {
-  const targets = slots.slice(offset, offset + FOUR_STAGE_EXPANSION_BATCH_SIZE);
-  const byID = new Map(events.map((event) => [event.id, event]));
-  return {
-    system: [
-      "You are the section development novelist. Develop only the assigned sections within their locked boundaries. Add distinct concrete supporting events, character interactions, complications, discoveries, decisions and consequences that move the story forward and support each container's finished-prose size. Do not merely paraphrase or restate a source event.",
-      "The creative event ledger, complete section order, title, POV, container, word budget and terminal change are immutable. Never create or remove sections, move events between sections, repeat another section's event, rewrite the primary story, or resolve a later beat early. Every addition must causally support the assigned section and preserve its ending.",
-      "Return JSON array only: one object per target with sectionID and movements (array of objects with beforeEventID, event, change). Each movement is a new event and resulting consequence, in narrative order BEFORE the specified owned creative event; do not reproduce the source narrative. Meet each target's minimum supporting movement count with genuine developments, not filler. Use only the target's own event IDs.",
-      "Before writing each movement, use its supplied anchor: the previous locked event and earlier accepted supporting movements have happened, the anchor itself and all following events have not. Start from targetEntryState and apply the explicitly listed after-prior-event transitions as you advance. The complete earlier supporting-event inventory is supplied for avoiding semantic repetition. Later locked events and their consequences are not yet true. Do not treat writer-only knowledge as character knowledge. Plan each section in event order before emitting movements. Check injuries, custody, knowledge, location, deadlines and irreversible outcomes. Avoid repeating a discovery or confrontation in different words. Prefer a consequential decision or relationship development over routine logistical friction.",
-      ...(continuity ? ["Each movement must additionally include claims (array of {reference,fact} for every relevant asserted durable state, copying the canonical values and references in the supplied timeline), and stateChanges (array of {reference,fact,evidence} for new consequential states caused by this movement, quoting its event or change exactly). Use empty arrays only if no state is asserted or changed. Do not preempt, contradict or replace a locked state transition. If a proposed movement repeats an original event, omit it and supply a distinct movement instead. Before returning, compare the actual event and change text against the anchor state and previous developments. Revise any contradictory or semantically repeated candidate within this same response, maintaining the requested development count. Do not confuse an intentional new state change with an assertion of an existing state."] : []),
-    ].join("\n\n"),
-    user: JSON.stringify({ recipe: req.recipe, authorInstructions: req.hint, storyShape: req.arcTemplate,
-      fullLockedStory: slots.map((slot) => ({ sectionID: slot.sectionID, beat: slot.beat, title: slot.title,
-        events: slot.eventIDs.map((id) => byID.get(id)) })),
-      ...(continuity ? { plannedContinuity: { lockedChanges: continuity.planned, supportingChanges: continuity.supporting, targetEntryState: continuity.before(targets[0]?.eventIDs[0] ?? ""), anchorTransitions: targets.flatMap(slot => slot.eventIDs.map(eventID => { const prior = events[events.findIndex(e=>e.id===eventID)-1]; return {eventID, priorEventID:prior?.id ?? null, afterPriorEvent:prior ? continuity.planned.filter(f=>f.eventID===prior.id).map(({reference,fact})=>({reference,fact})) : []}; })) } } : {}),
-      ...(usedSupportingEvents?.size ? { earlierSupportingEvents: [...usedSupportingEvents] } : {}),
-      previousExpandedSections: sections.slice(Math.max(0, offset - 2), offset).map((section) => ({
-        sectionID: section.sectionID, expandedSummary: section.expandedSummary })),
-      targets: targets.map((slot) => ({ ...slot, targetWords: NOVEL_CONTAINER_WORD_TARGETS[slot.container],
-        minimumSupportingMovements: fourStageExpansionMinimum(slot.container) })),
-    }),
-  };
-}
-export function applyFourStageExpansion(events: FourStageEvent[], slots: FourStageSlot[], sections: Suggestion[], offset: number, content: string, usedSupportingEvents = new Set<string>(), continuity?: PlannedContinuityTracker, replacements = new Map<string, SupportingReplacement>()): Suggestion[] {
-  const targets = slots.slice(offset, offset + FOUR_STAGE_EXPANSION_BATCH_SIZE);
-  let parsed: unknown;
-  try { parsed = parseOutlineJSON<unknown>(content); } catch (error) { if (!continuity) throw error; parsed = []; }
-  if ((!Array.isArray(parsed) || parsed.length !== targets.length) && !continuity) fourStageError("expansion must cover every target section");
-  const rows: unknown[] = Array.isArray(parsed) ? parsed : [];
-  if (continuity) for (const [rowIndex,raw] of rows.entries()) {
-    const row=raw as Record<string,unknown>|null;
-    if (!row || !Array.isArray(row.movements) || targets.some(slot=>slot.sectionID===row.sectionID)) continue;
-    for(const [i,item] of row.movements.entries()) {
-      const m=item as Record<string,unknown>|null;
-      continuity.reject("unowned:"+offset+":"+rowIndex+":"+i,typeof row.sectionID==="string"?row.sectionID:"","",typeof m?.event==="string"?m.event:"",typeof m?.change==="string"?m.change:"","unknown section ownership",typeof m?.beforeEventID==="string"?m.beforeEventID:"");
-    }
-  }
-  const byID = new Map(events.map((event) => [event.id, event]));
-  const sourceKeys = new Set(events.map((event) => fourStageTextKey(event.event)));
-  const used = new Set(usedSupportingEvents);
-  const next = [...sections];
-  targets.forEach((slot, index) => {
-    const matching = rows.filter(r => r && typeof r === "object" && (r as Record<string,unknown>).sectionID === slot.sectionID);
-    const row = (continuity ? matching.length === 1 ? matching[0] : null : rows[index]) as Record<string, unknown> | null;
-    if (!continuity && (!row || row.sectionID !== slot.sectionID || Object.keys(row).some((key) => !["sectionID", "movements"].includes(key)) ||
-      !Array.isArray(row.movements) || row.movements.length < fourStageExpansionMinimum(slot.container))) {
-      fourStageError("invalid or insufficient expansion for " + slot.sectionID);
-    }
-    const movements = continuity ? matching.flatMap(r => Array.isArray((r as Record<string,unknown>).movements) ? (r as {movements:unknown[]}).movements : []) : Array.isArray(row?.movements) ? [...row.movements] : [];
-    // Missing development is optional repair work, not a quality gate.
-    // Append only specifically admitted replacements at the last owned anchor.
-    const missingReplacements = [...replacements].filter(([id])=>id.startsWith(slot.sectionID+":missing:"));
-    const originalMovementCount = movements.length;
-    movements.push(...missingReplacements.map(([,movement])=>movement));
-    const groups = new Map<string, string[]>();
-    const entry = continuity?.before(slot.eventIDs[0]);
-    let lastAnchor = -1;
-    let accepted = 0;
-    const candidates = movements.map((raw,movementIndex) => {
-      const id = movementIndex < originalMovementCount ? `${slot.sectionID}:${movementIndex}` : missingReplacements[movementIndex-originalMovementCount][0];
-      const movement = (replacements.get(id) ?? raw) as Record<string, unknown>;
-      const anchor = movement && typeof movement.beforeEventID === "string" ? slot.eventIDs.indexOf(movement.beforeEventID) : -1;
-      return {id,movement,anchor};
-    });
-    if (continuity) {
-      let highest = -1;
-      for (const candidate of candidates) {
-        if (candidate.anchor >= 0 && candidate.anchor < highest) continuity.normalizedOrder.push({id:candidate.id,sectionID:slot.sectionID,eventID:slot.eventIDs[candidate.anchor]});
-        highest=Math.max(highest,candidate.anchor);
-      }
-      // Stable ordering of additions at their own declared anchors; locked
-      // creative event IDs, order, section ownership and budgets never move.
-      candidates.sort((a,b)=>a.anchor-b.anchor);
-    }
-    for (const {id,movement} of candidates) {
-      if (!movement || typeof movement !== "object" || (!continuity && Object.keys(movement).some((key) => !["beforeEventID", "event", "change", "claims", "stateChanges", "repeatsEventID"].includes(key))) ||
-        typeof movement.beforeEventID !== "string" || typeof movement.event !== "string" || typeof movement.change !== "string" ||
-        !movement.event.trim() || !movement.change.trim()) {
-        if (!continuity) fourStageError("invalid supporting movement for " + slot.sectionID);
-        const sourceAnchor = typeof movement?.beforeEventID === "string" ? movement.beforeEventID : "";
-        continuity.reject(id,slot.sectionID,slot.eventIDs.includes(sourceAnchor)?sourceAnchor:slot.eventIDs.at(-1)!,typeof movement?.event === "string"?movement.event:"",typeof movement?.change === "string"?movement.change:"","malformed supporting movement",sourceAnchor);
-        continue;
-      }
-      const anchor = slot.eventIDs.indexOf(movement.beforeEventID);
-      const key = fourStageTextKey(movement.event);
-      if (anchor < 0 || anchor < lastAnchor || sourceKeys.has(key) || used.has(key)) {
-        if (!continuity) fourStageError("duplicate or out-of-bound expansion for " + slot.sectionID);
-        continuity.reject(id,slot.sectionID,anchor>=0?movement.beforeEventID:slot.eventIDs.at(-1)!,movement.event,movement.change,anchor<0?"foreign or missing anchor":anchor<lastAnchor?"out-of-order supporting event":"duplicate supporting event",movement.beforeEventID);
-        continue;
-      }
-      lastAnchor = anchor;
-      // A semantic defect in an optional movement cannot destroy paid core narrative.
-      if (continuity && !continuity.inspect(movement.beforeEventID, movement)) {
-        continuity.reject(id,slot.sectionID,movement.beforeEventID,movement.event,movement.change,continuity.issues.at(-1)?.reason ?? "continuity conflict");
-        continue;
-      }
-      accepted++;
-      continuity?.accepted.push({id,sectionID:slot.sectionID,eventID:movement.beforeEventID,event:movement.event.trim(),change:movement.change.trim()});
-      used.add(key);
-      groups.set(movement.beforeEventID, [...(groups.get(movement.beforeEventID) ?? []), movement.event.trim() + "\n" + movement.change.trim()]);
-    }
-    if (continuity && accepted < fourStageExpansionMinimum(slot.container)) continuity.shortfalls.push({sectionID:slot.sectionID,expected:fourStageExpansionMinimum(slot.container),actual:accepted});
-    const expanded = slot.eventIDs.flatMap((id) => [...(groups.get(id) ?? []), [byID.get(id)!.event, byID.get(id)!.change].filter(Boolean).join("\n")]).join("\n\n");
-    next[offset + index] = { ...sections[offset + index], summary: expanded, expandedSummary: expanded,
-      ...(continuity ? { plannedContinuity: continuity.section(slot.eventIDs, entry) } : {}) };
-  });
-  for (const key of used) usedSupportingEvents.add(key);
-  return next;
+      stageModels: { creative: request.modelID ?? DELEGATED_CREATIVE_MODEL, development: DELEGATED_DEVELOPMENT_MODEL, metadata: DELEGATED_METADATA_MODEL }, delegatedContractVersion: 3 } : {}) };
 }
 
 /** Call 1: create the creative outline in narrative form. The model receives
@@ -3936,10 +3471,9 @@ export function isRetryableInsufficientCreditFailure(run: {
   error_code?: unknown;
   credit_cost_charged?: unknown;
   planning_state?: unknown;
-  diagnostics?: any;
 }): boolean {
   if (run.status !== "failed" || run.error_code !== "insufficient_credits") return false;
-  if (!(Number(run.credit_cost_charged ?? 0) > 0) && run.diagnostics?.stage !== "paused_insufficient_credits") return false;
+  if (!(Number(run.credit_cost_charged ?? 0) > 0)) return false;
   const planningState = run.planning_state;
   if (!planningState || typeof planningState !== "object" || Array.isArray(planningState)) return false;
   const nextAction = (planningState as { nextAction?: unknown }).nextAction;
@@ -7420,17 +6954,13 @@ export function isRetryablePlanningCheckpointFailure(run: {
   diagnostics?: any;
 }): boolean {
   if (run.status !== "failed" || !(Number(run.credit_cost_charged ?? 0) > 0)) return false;
-  const state = run.planning_state;
-  const recoverableFourStageAllocation = run.error_code === "allocation_budget_constraint" &&
-    state?.delegatedContractVersion === FOUR_STAGE_CONTRACT_VERSION &&
-    state?.phase === "delegated_allocation" && !!state?.delegatedArtifact_creative &&
-    !state?.delegatedArtifact_allocation;
-  if (!recoverableFourStageAllocation && ![
+  if (![
     "provider_output_exhausted",
     "provider_timeout",
     "provider_outage",
     "provider_error",
   ].includes(String(run.error_code ?? ""))) return false;
+  const state = run.planning_state;
   if (!state || typeof state !== "object" || Array.isArray(state)) return false;
   const phase = String(state.phase ?? "");
   const nextAction = String(state.nextAction ?? "");
@@ -7964,14 +7494,13 @@ export async function loadAuthoritativeSuggestionRun(db: any, runID: string): Pr
 }
 
 export function suggestionRunResponse(run: any): Record<string, unknown> {
-  const creditPaused = run.status === "failed" && run.error_code === "insufficient_credits" && run.diagnostics?.stage === "paused_insufficient_credits";
   const billingUnresolved = run.status === "failed" &&
     typeof run.error === "string" &&
     run.error.includes("Billing reconciliation is unresolved");
   return {
     run_id: run.id,
-    status: creditPaused ? "paused_insufficient_credits" : run.status,
-    suggestions: creditPaused ? [] : run.suggestions,
+    status: run.status,
+    suggestions: run.suggestions,
     warnings: run.warnings,
     errorCode: run.error_code,
     error: run.error,
@@ -8502,21 +8031,9 @@ export async function runSuggestionJob(
       const executionMaxOutputTokens = action.startsWith("integrated-blueprint")
         ? stageConfig.outputLimit
         : maxOutputTokens;
-      const delegatedV4 = planningState.delegatedContractVersion === FOUR_STAGE_CONTRACT_VERSION;
-      const stageReasoning = action === "outline-suggestions-delegated-creative"
-        ? (delegatedV4 ? body.reasoningEffort ?? "medium" : stageModel.id === DELEGATED_CREATIVE_MODEL ? "high" : body.reasoningEffort)
-        : delegatedV4 && action.startsWith("outline-suggestions-delegated-")
-        ? (action === "outline-suggestions-delegated-packaging" ? "low" : "medium")
-        : action === "outline-suggestions-delegated-development" ? "medium"
-        : action === "outline-suggestions-delegated-metadata" ? "low"
-        : isIntegratedExtraction ? INTEGRATED_EXTRACTION_REASONING_EFFORT
-        : (stageModel.provider === "xai" ? body.reasoningEffort ?? "low" : body.reasoningEffort);
       try {
         const stageServiceTier = stageConfig.serviceTier;
         const stageBillableModel = stageConfig.billingModel;
-        const preflightUsageOverride = delegatedV4 && action === "outline-suggestions-delegated-creative"
-          ? fourStageCreativePreflightUsage(stageModel, stageReasoning, executionMaxOutputTokens, messages)
-          : undefined;
         result = await billableLLM({
         userID: userId,
         purpose: "outline-suggestion",
@@ -8524,18 +8041,21 @@ export async function runSuggestionJob(
         model: stageBillableModel,
         messages,
         maxOutputTokens: executionMaxOutputTokens,
-        ...(preflightUsageOverride ? { preflightUsageOverride } : {}),
         providerOptions: {
           responseFormat,
           ...(supportsCustomTemperature(stageModel) ? { temperature: 0.7 } : {}),
-          reasoningEffort: stageReasoning,
+          reasoningEffort: action === "outline-suggestions-delegated-creative" ? ((stageModel.id === DELEGATED_CREATIVE_MODEL ? "high" : body.reasoningEffort))
+            : action === "outline-suggestions-delegated-development" ? "medium"
+            : action === "outline-suggestions-delegated-metadata" ? "low"
+            : isIntegratedExtraction ? INTEGRATED_EXTRACTION_REASONING_EFFORT
+            : (stageModel.provider === "xai" ? body.reasoningEffort ?? "low" : body.reasoningEffort),
           serviceTier: stageServiceTier,
           ...(action.startsWith("outline-suggestions-delegated-") ? { enforceOutputLimit: true } : {}),
           cacheMode: stageModel.cacheMode,
           promptCacheKey: stageModel.cacheMode === "none" ? undefined : promptCacheKey,
         },
         providerAttemptMetadata,
-        captureProviderResponse: action === "outline-semantic-verification" || (delegatedV4 && action.startsWith("outline-suggestions-delegated-")),
+        captureProviderResponse: action === "outline-semantic-verification",
         stablePrefixHash,
         usageContext: {
           generationLengthMode: "outline",
@@ -8557,8 +8077,7 @@ export async function runSuggestionJob(
             sendsCompletionLimit: action.startsWith("outline-suggestions-delegated-") || stageServiceTier !== "fast",
             outputLimit: executionMaxOutputTokens,
             billingOutputBudget: executionMaxOutputTokens,
-            ...(preflightUsageOverride ? { preflightEstimatedInputTokens: preflightUsageOverride.uncachedInputTokens, preflightEstimatedOutputTokens: preflightUsageOverride.outputTokens } : {}),
-            ...(action.startsWith("outline-suggestions-delegated-") ? { reasoningEffort: stageReasoning, timeoutMs: action === "outline-suggestions-delegated-creative" && stageModel.id === DELEGATED_CREATIVE_MODEL ? DELEGATED_CREATIVE_TIMEOUT_MS : OUTLINE_PROVIDER_TIMEOUT_MS } : {}),
+            ...(action === "outline-suggestions-delegated-creative" ? { reasoningEffort: (stageModel.id === DELEGATED_CREATIVE_MODEL ? "high" : body.reasoningEffort), timeoutMs: stageModel.id === DELEGATED_CREATIVE_MODEL ? DELEGATED_CREATIVE_TIMEOUT_MS : OUTLINE_PROVIDER_TIMEOUT_MS } : {}),
           },
         },
         onProviderSuccess: async (providerResult) => {
@@ -8819,15 +8338,11 @@ export async function runSuggestionJob(
     // their original execution contract and the app retains its existing wire path.
     if (planningState.generationMode === DELEGATED_OUTLINE_MODE) {
       const expected = planningState.stageModels as Record<string, string> | undefined;
-      const fourStage = planningState.delegatedContractVersion === FOUR_STAGE_CONTRACT_VERSION;
       const modernDelegatedContract = planningState.delegatedContractVersion === 3;
-      const technicalModelID = fourStage ? FOUR_STAGE_PACKAGING_MODEL : modernDelegatedContract ? DELEGATED_METADATA_MODEL : (expected?.metadata ?? DELEGATED_METADATA_MODEL);
+      const technicalModelID = modernDelegatedContract ? DELEGATED_METADATA_MODEL : (expected?.metadata ?? DELEGATED_METADATA_MODEL);
       const models = dependencies.delegatedModels ?? await resolveDelegatedModels(db, selectedModelID!, technicalModelID);
-      if (!expected || expected.creative !== models.creative.id ||
-        (fourStage ? expected.allocation !== models.development.id || expected.packaging !== models.metadata.id ||
-          expected.expansion !== models.development.id || models.development.id !== FOUR_STAGE_ALLOCATION_MODEL ||
-          models.metadata.id !== FOUR_STAGE_PACKAGING_MODEL : expected.development !== models.development.id ||
-          expected.metadata !== models.metadata.id)) throw new Error("Persisted delegated model identity mismatch");
+      if (!expected || expected.creative !== models.creative.id || expected.development !== models.development.id ||
+        expected.metadata !== models.metadata.id) throw new Error("Persisted delegated model identity mismatch");
       type Artifact = { content: string; hash: string; attemptKey: string; finishReason?: string; modelID: string };
       const material = repairStoryMaterialFromRecipe(body.recipe, provenance, requestedStoryMaterialFormat(body));
       diagnostics = { ...diagnostics, generationMode: DELEGATED_OUTLINE_MODE, sourceRecipeHash: provenance.sourceRecipeHash,
@@ -8835,62 +8350,7 @@ export async function runSuggestionJob(
         delegatedModels: expected };
       await updateRun({ story_material: material, diagnostics });
       await persistPlanningProvenance(db, body, runId, material, provenance);
-      // New four-stage artifacts are private until their exact usage settles.
-      // The physical attempt is the authority, including after a worker dies
-      // between settlement and publishing the paid run checkpoint.
-      const stageAttempt = (stage: string) => db.from("generation_provider_attempts")
-        .select("attempt_key,status,metadata,model_name,usage_event_id,settled_charge_credits")
-        .eq("feature_run_id",runId).eq("user_id",userId).eq("purpose","outline-suggestion")
-        .eq("action","outline-suggestions-delegated-"+stage)
-        .order("attempt_ordinal",{ascending:false}).limit(1).maybeSingle();
-      const promotePaidStage = async (stage:string,artifact:Artifact,raw:Artifact=artifact) => {
-        const field="delegatedArtifact_"+stage,rawField="delegatedRawArtifact_"+stage;
-        const priorRaw=planningState[rawField] as Artifact[]|undefined;
-        planningState={...planningState,[field]:artifact,[rawField]:[...(priorRaw??[]).filter(a=>a.attemptKey!==raw.attemptKey),raw],
-          phase:"delegated_"+stage+"_received"};
-        diagnostics=markMeaningfulProgress(markCompletedStage(diagnostics,stage),"delegated:"+stage+":"+artifact.hash);
-        await updateRun({planning_state:planningState,diagnostics});
-        return artifact;
-      };
-      const restorePrivateStage = async (stage:string,stageModel:GenerationModel,
-        validate?: (content:string,finishReason?:string)=>unknown):Promise<Artifact|undefined> => {
-        const action="outline-suggestions-delegated-"+stage;
-        const lookup=await stageAttempt(stage);
-        if(lookup.error) throw new Error("Could not inspect delegated billing checkpoint");
-        const row=lookup.data;
-        const checkpoint=row?.metadata?.delegatedSettlement;
-        if(!checkpoint) {
-          if(row && ["provider_succeeded","settlement_failed"].includes(row.status) && stage!=="continuity_correction")
-            throw new Error("Existing provider usage has no verified settlement checkpoint; no duplicate dispatch");
-          return undefined;
-        }
-        const artifact=checkpoint.artifact as Artifact;
-        const payload=checkpoint.payload as Record<string,unknown>;
-        if(checkpoint.version!==1 || !artifact || !payload || artifact.modelID!==stageModel.id ||
-          artifact.attemptKey!==row.attempt_key || typeof artifact.content!=="string" ||
-          artifact.hash!==await sha256Hex(artifact.content) || checkpoint.payloadHash!==await sha256Hex(stableJSONStringify(payload)) ||
-          payload.p_user_id!==userId || payload.p_feature_run_id!==runId || payload.p_attempt_key!==artifact.attemptKey ||
-          payload.p_action!==action || payload.p_purpose!=="outline-suggestion" || payload.p_attempt_outcome!=="settled" ||
-          payload.p_model_name!==row.model_name || typeof payload.p_charge_credits!=="number" ||
-          !Number.isFinite(payload.p_charge_credits) || payload.p_charge_credits<0) {
-          throw new Error("Invalid delegated settlement checkpoint; no duplicate dispatch");
-        }
-        validate?.(artifact.content,artifact.finishReason);
-        if(!await holisticCheckpointSettled(db,userId,runId,artifact.attemptKey,action)) {
-          if(!["started","provider_succeeded","settlement_failed"].includes(row.status)) throw new Error("Delegated settlement status unresolved; no duplicate dispatch");
-          const result=await db.rpc("settle_outline_provider_attempt",payload);
-          if(result.error) {
-            if(/insufficient credits/i.test(result.error.message??""))
-              throw new BillableLLMError("insufficient_credits","Add credits to settle the saved outline response.",{requiredCredits:payload.p_charge_credits,attemptKey:artifact.attemptKey,settlementPending:true});
-            throw new BillableLLMError("credit_charge_failed","Saved outline settlement remains unresolved.",result.error);
-          }
-          if(!result.data?.[0] || !await holisticCheckpointSettled(db,userId,runId,artifact.attemptKey,action))
-            throw new BillableLLMError("credit_charge_failed","Saved outline settlement could not be verified.");
-        }
-        return await promotePaidStage(stage,artifact);
-      };
-      const getStage = async (stage: string, stageModel: GenerationModel, prompt: { system: string; user: string }, output: number,
-        validate?: (content: string, finishReason?: string) => unknown): Promise<Artifact> => {
+      const getStage = async (stage: string, stageModel: GenerationModel, prompt: { system: string; user: string }, output: number): Promise<Artifact> => {
         const action = "outline-suggestions-delegated-" + stage;
         const field = "delegatedArtifact_" + stage;
         const stored = planningState[field] as Artifact | undefined;
@@ -8900,12 +8360,7 @@ export async function runSuggestionJob(
               !await holisticCheckpointSettled(db, userId, runId, stored.attemptKey, action)) {
             throw Object.assign(new Error("Delegated stage checkpoint settlement or identity unresolved; no duplicate dispatch."), { code: "provider_error" });
           }
-          validate?.(stored.content, stored.finishReason);
           return stored;
-        }
-        if(fourStage) {
-          const restored=await restorePrivateStage(stage,stageModel,validate);
-          if(restored) return restored;
         }
         // An absent artifact with an already-settled stage is not permission
         // to buy the same stage again. The worker lease serializes admission.
@@ -8916,305 +8371,19 @@ export async function runSuggestionJob(
         planningState = { ...planningState, phase: "delegated_" + stage, nextAction: "outline-suggestions" };
         diagnostics = { ...diagnostics, stage: "delegated_" + stage };
         await updateRun({ planning_state: planningState, diagnostics });
-        await billableCall(prompt.system, prompt.user, output, undefined, action, validate, stageModel, action,
+        await billableCall(prompt.system, prompt.user, output, undefined, action, undefined, stageModel, action,
           async (content, providerResult, context) => {
             const artifact: Artifact = { content, hash: await sha256Hex(content), attemptKey: context.attemptKey,
               finishReason: providerResult.finishReason, modelID: stageModel.id };
-            if(fourStage) {
-              if(!context.settlementPayload || !context.attemptID) throw new Error("Missing exact outline settlement payload");
-              const payload=JSON.parse(JSON.stringify(context.settlementPayload)) as Record<string,unknown>;
-              const attempt=await db.from("generation_provider_attempts").select("metadata,status")
-                .eq("id",context.attemptID).eq("attempt_key",context.attemptKey).eq("feature_run_id",runId)
-                .eq("user_id",userId).eq("purpose","outline-suggestion").eq("action",action).maybeSingle();
-              if(attempt.error || !attempt.data || !["started","provider_succeeded"].includes(attempt.data.status)) throw new Error("Cannot verify private outline attempt");
-              const saved=await db.from("generation_provider_attempts").update({metadata:{...(attempt.data.metadata??{}),providerResponse:{
-                content:providerResult.content,modelName:providerResult.modelName,inputTokens:providerResult.inputTokens,
-                outputTokens:providerResult.outputTokens,cachedInputTokens:providerResult.cachedInputTokens,
-                cacheWriteInputTokens:providerResult.cacheWriteInputTokens,finishReason:providerResult.finishReason??null,
-              },delegatedSettlement:{
-                version:1,artifact,payload,payloadHash:await sha256Hex(stableJSONStringify(payload)),
-              }}}).eq("id",context.attemptID).eq("attempt_key",context.attemptKey).eq("feature_run_id",runId)
-                .eq("user_id",userId).eq("purpose","outline-suggestion").eq("action",action)
-                .select("id").maybeSingle();
-              assertDurableUpdateSucceeded(saved,"private outline settlement checkpoint");
-              return;
-            }
             planningState = { ...planningState, [field]: artifact, phase: "delegated_" + stage + "_received" };
             await updateRun({ planning_state: planningState, diagnostics });
           });
-        if(fourStage) {
-          const restored=await restorePrivateStage(stage,stageModel,validate);
-          if(!restored) throw new BillableLLMError("credit_charge_failed","Outline settlement checkpoint missing.");
-        }
         const received = planningState[field] as Artifact | undefined;
         if (!received) throw new Error("Delegated response was not checkpointed");
-        diagnostics = markMeaningfulProgress(markCompletedStage(diagnostics, stage), "delegated:" + stage + ":" + received.hash);
+        diagnostics = markCompletedStage(diagnostics, stage);
         await updateRun({ diagnostics });
         return received;
       };
-      if (fourStage) {
-        const deliveryHash = planningState.fourStageDeliveryHash;
-        if (typeof deliveryHash === "string" && latestValidSuggestions.length && deliveryHash === await sha256Hex(stableJSONStringify(latestValidSuggestions))) {
-          // A crash between the final snapshot and status completion must not
-          // replay or downgrade the already chosen, exact delivery artifact.
-          const correction=planningState.fourStageCorrection as Record<string,unknown>|undefined;
-          if(correction) {
-            const observed=await readCorrectionAttempt(db,userId,runId,"outline-suggestions-delegated-continuity_correction");
-            planningState={...planningState,fourStageCorrection:{...correction,lastDeliveryResumeLookup:{
-              attemptKey:observed.attempt?.attempt_key??null,status:observed.attempt?.status??null,
-              usageEventID:observed.attempt?.usage_event_id??null,settledChargeCredits:observed.attempt?.settled_charge_credits??null,
-              lookupFailed:observed.lookupFailed}}};
-          }
-          await completeValidatedOutline(latestValidSuggestions, []);
-          return;
-        }
-        const persistedSuggestions = latestValidSuggestions;
-        const preserveProgress = async (candidate: Suggestion[]) => {
-          const byID = new Map(candidate.map(section=>[section.sectionID,section]));
-          const retains = persistedSuggestions.every(prior=>{
-            const next=byID.get(prior.sectionID);
-            return !!next && prior.coreSummary===next.coreSummary && (prior.expandedSummary??prior.summary).split("\n\n").every(block=>(next.expandedSummary??next.summary).split("\n\n").includes(block));
-          });
-          if (retains) {
-            latestProviderCandidate=latestValidSuggestions=candidate;
-            await updateRun({suggestions:candidate,diagnostics});
-          } else await updateRun({diagnostics});
-        };
-        const creativeOutput = fourStageCreativeBudget(models.creative);
-        const checkComplete = (finishReason?: string) => {
-          if (isExhaustedDelegatedArtifact(finishReason)) throw new OutlineOutputExhaustedError();
-        };
-        // Preserve the execution contract of historical paid runs. Fresh
-        // runs never parse or validate the creative treatment as a ledger.
-        const freeform = planningState.fourStageFreeformCreative === true;
-        const creative = await getStage("creative", models.creative, buildFourStageCreativePrompt(body, creativeOutput, !freeform), creativeOutput,
-          freeform ? undefined : (content, finish) => { checkComplete(finish); assertFourStageCreativeCapacity(body, parseFourStageCreative(content)); });
-        const legacyEvents = freeform ? [] : parseFourStageCreative(creative.content);
-        const allocated = await getStage("allocation", models.development,
-          freeform ? buildFreeformAllocationPrompt(body, creative.content) : buildFourStageAllocationPrompt(body, legacyEvents),
-          cappedDelegatedBudget(models.development, 12_000),
-          freeform ? undefined : (content, finish) => { checkComplete(finish); parseFourStageAllocation(body, legacyEvents, content); });
-        const metadataDiagnostics: FourStageMetadataDiagnostics = { normalizedRows: [], unmappedRequirementIDs: [] };
-        const organized = freeform ? organizeFreeformAllocation(body, creative.content, allocated.content, allocated.finishReason) : undefined;
-        const events = organized?.events ?? legacyEvents;
-        const slots = organized?.slots ?? parseFourStageAllocation(body, events, allocated.content, metadataDiagnostics);
-        // An actual absence of narrative is an execution blocker, not a valid
-        // completed novel. Never publish a blank outline as successful.
-        if (freeform && !slots.length) throw Object.assign(new Error("The provider returned no usable narrative."), { code: "provider_error" });
-        if (freeform) diagnostics = { ...diagnostics, fourStageAllocationUsedTreatmentFallback: organized?.usedTreatmentFallback,
-          fourStageCreativeFinishReason: creative.finishReason ?? null, fourStageAllocationFinishReason: allocated.finishReason ?? null };
-        diagnostics = { ...diagnostics, fourStageAllocationMetadata: metadataDiagnostics,
-          fourStageCreativeEvents: events.length, fourStageCreativeDuplicateRows: freeform ? 0 : fourStageLines(creative.content).length-events.length, fourStageLockedSections: slots.length,
-          fourStageLockedWords: projectedExpectedWords(body.existingSections ?? []) + slots.reduce((n, slot) => n + NOVEL_CONTAINER_WORD_TARGETS[slot.container], 0) };
-        await updateRun({ diagnostics });
-        // The allocation is the authority. Save a usable draft before the
-        // downstream transport and development calls; never let an optional
-        // serializer destroy a valid, paid narrative inventory.
-        let expanded = packageFourStageAllocation(body, events, slots, JSON.stringify(slots));
-        await preserveProgress(expanded);
-        const packaged = await getStage("packaging", models.metadata, buildFourStagePackagingPrompt(slots, freeform ? undefined : events), cappedDelegatedBudget(models.metadata, 16_000));
-        let plannedFacts: ReturnType<typeof readPlannedFacts> = [];
-        let coreIssues: CoreContinuityIssue[] = [];
-        try {
-          checkComplete(packaged.finishReason);
-          expanded = packageFourStageAllocation(body, events, slots, packaged.content);
-          const transport = parseOutlineJSON<unknown>(packaged.content);
-          if (transport && typeof transport === "object" && !Array.isArray(transport)) {
-            plannedFacts = readPlannedFacts((transport as Record<string, unknown>).facts, events);
-            coreIssues = readCoreContinuityIssues((transport as Record<string, unknown>).coreIssues, events);
-          }
-        } catch (error) {
-          // No additional model call or structural change: the exact locked
-          // allocation can always be serialized locally. Record the failed
-          // transport comparison internally instead of failing the story.
-          diagnostics = { ...diagnostics, fourStagePackagingNormalization: {
-            reason: error instanceof Error ? error.message.slice(0, 500) : "invalid transport",
-            source: "locked_allocation", preservedSectionCount: slots.length,
-          } };
-        }
-        await preserveProgress(expanded);
-        let usedSupportingEvents = new Set<string>();
-        // Reconstructed from settled artifacts in order on every worker resume.
-        let continuity = new PlannedContinuityTracker(events, plannedFacts);
-        const expansionArtifacts: Array<{offset:number;content:string}> = [];
-        for (let offset = 0; offset < slots.length; offset += FOUR_STAGE_EXPANSION_BATCH_SIZE) {
-          const batch = "expansion_" + String(Math.floor(offset / FOUR_STAGE_EXPANSION_BATCH_SIZE) + 1).padStart(3, "0");
-          const artifact = await getStage(batch, models.development,
-            buildFourStageExpansionPrompt(body, events, slots, expanded, offset, continuity, usedSupportingEvents), cappedDelegatedBudget(models.development, 8_000),
-            freeform ? undefined : (content) => { applyFourStageExpansion(events, slots, expanded, offset, content, new Set(usedSupportingEvents), continuity.clone()); });
-          expansionArtifacts.push({offset,content:artifact.content});
-          // Model output is optional enrichment of the already usable draft.
-          // Apply it atomically in memory; a content-processing defect must
-          // leave the previous sections and continuity intact.
-          if (freeform) {
-            try {
-              const nextContinuity = continuity.clone();
-              const nextUsed = new Set(usedSupportingEvents);
-              const next = applyFourStageExpansion(events, slots, expanded, offset, artifact.content, nextUsed, nextContinuity);
-              expanded = next; continuity = nextContinuity; usedSupportingEvents = nextUsed;
-            } catch (error) {
-              const prior = Array.isArray(diagnostics.fourStageExpansionNormalization) ? diagnostics.fourStageExpansionNormalization : [];
-              diagnostics = { ...diagnostics, fourStageExpansionNormalization: [...prior, { batch, reason: error instanceof Error ? error.message.slice(0, 300) : "unusable development response" }] };
-            }
-          } else expanded = applyFourStageExpansion(events, slots, expanded, offset, artifact.content, usedSupportingEvents, continuity);
-          diagnostics = { ...diagnostics, fourStageExpandedSections: Math.min(offset + FOUR_STAGE_EXPANSION_BATCH_SIZE, slots.length),
-            fourStageExpansionBatches: Math.ceil(slots.length / FOUR_STAGE_EXPANSION_BATCH_SIZE) };
-          await preserveProgress(expanded);
-        }
-        const firstPass = { detectedCoreIssues: coreIssues.length, rejectedMovements: continuity.rejected.length,
-          sectionsBelowMovementTarget: continuity.shortfalls.length, checkedMovements: continuity.checked, uncheckedMovements: continuity.unchecked, normalizedOutOfOrder:continuity.normalizedOrder.length };
-        const originalRejected = [...continuity.rejected];
-        const originalNormalizedOrder = [...continuity.normalizedOrder];
-        const rejected = continuity.rejected.filter(r=>r.eventID && slots.some(slot=>slot.sectionID===r.sectionID && slot.eventIDs.includes(r.eventID))).slice(0, 12);
-        // Use remaining bounded correction capacity for materially thin sections;
-        // do not pay for cosmetic shortfalls. A rejected movement already
-        // scheduled for replacement counts toward its section’s deficit.
-        for (const deficit of continuity.shortfalls) {
-          if (rejected.length >= 12 || (deficit.actual > 0 && deficit.expected-deficit.actual < 2)) continue;
-          const slot=slots.find(s=>s.sectionID===deficit.sectionID);
-          if (!slot) continue;
-          const pending=rejected.filter(r=>r.sectionID===slot.sectionID).length;
-          for (let i=0;i<Math.max(0,deficit.expected-deficit.actual-pending)&&rejected.length<12;i++) {
-            rejected.push({id:slot.sectionID+":missing:"+i,sectionID:slot.sectionID,eventID:slot.eventIDs.at(-1)!,event:"",change:"",reason:"material supporting movement shortfall"});
-          }
-        }
-        let correctionStatus = "not_needed";
-        let correctedCoreEvents = 0;
-        let replacementCount = 0;
-        if (freeform && (rejected.length || coreIssues.length)) correctionStatus = "not_requested";
-        if (!freeform && (rejected.length || coreIssues.length)) {
-          const action="outline-suggestions-delegated-continuity_correction";
-          const logicalStageKey=runId+":"+action;
-          const previous=planningState.fourStageCorrection as {phase?:string;logicalStageKey?:string;attemptKey?:string|null} | undefined;
-          const lookup=async()=> {
-            const result=await readCorrectionAttempt(db,userId,runId,action);
-            const candidates=[planningState.delegatedArtifact_continuity_correction,
-              ...(Array.isArray(planningState.delegatedRawArtifact_continuity_correction)?planningState.delegatedRawArtifact_continuity_correction:[])] as Array<Artifact|undefined>;
-            let verified:Artifact|undefined;
-            for (const item of candidates) {
-              if (item && result.attempt?.attempt_key && item.attemptKey===result.attempt.attempt_key &&
-                  item.modelID===models.development.id && typeof item.content==="string" && item.hash===await sha256Hex(item.content)) {
-                verified=item; break;
-              }
-            }
-            const lookupFailed=result.lookupFailed || (!result.attempt && (candidates.some(Boolean)||!!previous?.attemptKey));
-            const disposition=correctionDisposition(result.attempt,!!verified,lookupFailed,previous?.phase==="unavailable");
-            return {...result,lookupFailed,verified,disposition};
-          };
-          const persistCorrection=async(phase:string,observed:Awaited<ReturnType<typeof lookup>>) => {
-            planningState={...planningState,fourStageCorrection:{
-              version:1,logicalStageKey,phase,expectedAttemptKey:logicalStageKey+":attempt:1",
-              attemptKey:observed.attempt?.attempt_key??previous?.attemptKey??null,
-              attemptStatus:observed.attempt?.status??null,
-              usageEventID:observed.attempt?.usage_event_id??null,
-              ledgerID:observed.attempt?.ledger_id??null,
-              settledChargeCredits:observed.attempt?.settled_charge_credits??null,
-              artifactHash:observed.verified?.hash??null,lookupFailed:observed.lookupFailed,
-            }};
-            await updateRun({planning_state:planningState});
-          };
-          if(!planningState.delegatedArtifact_continuity_correction) await restorePrivateStage("continuity_correction",models.development);
-          let observed=await lookup();
-          if (observed.disposition==="dispatch" && workerSlice.dispatchCount>0) throw new SuggestionWorkerYield();
-          try {
-            let correction:Artifact|undefined;
-            if (observed.disposition==="reuse") {
-              correction=observed.verified;
-              planningState={...planningState,delegatedArtifact_continuity_correction:correction};
-              await persistCorrection("settled_artifact",observed);
-            } else if (observed.disposition==="dispatch") {
-              // Persist logical identity before admission. No physical row
-              // on resume proves the provider allocator was not reached.
-              await persistCorrection("ready",observed);
-              try {
-                await getStage("continuity_correction",models.development,{
-                  system: "Make only evidence-grounded local continuity corrections. Do not rewrite the story, change creative intent, move events, add sections, change budgets or alter any locked resulting change. Return JSON object {corePatches:[{eventID,oldText,newText}],replacements:[{id,beforeEventID,event,change,claims:[{reference,fact}],stateChanges:[]}]}. For a reported core contradiction, replace only the short exact later evidence phrase, preserving its event outcome and all extracted fact evidence; omit uncertain patches. For a rejected or missing supporting movement, supply one distinct consequential replacement at the specified anchor, with applicable claims; do not introduce durable state changes or repeat accepted narrative. Preserve tone, genre and irreversible consequences. Omit any uncertain correction. Never return an entire rewritten outline.",
-                  user: JSON.stringify({recipe:body.recipe,coreIssues,rejected,lockedEvents:events,
-                    plannedFacts,supportingFacts:continuity.supporting,acceptedSupportingEvents:[...usedSupportingEvents],
-                    affectedSections:expanded.filter(section=>rejected.some(r=>r.sectionID===section.sectionID))}),
-                },cappedDelegatedBudget(models.development,8_000));
-              } catch(error) {
-                if(error instanceof SuggestionWorkerYield || (error instanceof BillableLLMError && error.code==="insufficient_credits" && (error.details as any)?.settlementPending)) throw error;
-                console.warn("[outline-from-recipe] optional correction dispatch unavailable",error instanceof Error?error.name:"unknown");
-              }
-              observed=await lookup();
-              if(observed.disposition==="reuse") correction=observed.verified;
-              else if(observed.disposition==="dispatch") observed={...observed,disposition:"unavailable"};
-              await persistCorrection(correction?"settled_artifact":observed.disposition,observed);
-            } else await persistCorrection(observed.disposition,observed);
-            if (!correction) correctionStatus=observed.disposition;
-            else {
-              checkComplete(correction.finishReason);
-              const result = parseOutlineJSON<Record<string,unknown>>(correction.content);
-              const proposed = readSupportingReplacements(result?.replacements, rejected, usedSupportingEvents);
-              const corrected = applyCoreContinuityPatches(result?.corePatches, events, plannedFacts, coreIssues);
-              const replay = (narrative:FourStageEvent[],replacements:Map<string,SupportingReplacement>) => {
-                let output = packageFourStageAllocation(body,narrative,slots,JSON.stringify(slots));
-                const tracker = new PlannedContinuityTracker(narrative,plannedFacts);
-                const used = new Set<string>();
-                for (const artifact of expansionArtifacts) output = applyFourStageExpansion(narrative,slots,output,artifact.offset,artifact.content,used,tracker,replacements);
-                return {output,tracker,used};
-              };
-              // Evaluate independent proposed changes locally, not with extra
-              // model calls. Require the exact original accepted movement
-              // identity, anchor, event AND consequence to survive.
-              const retains=(candidate:ReturnType<typeof replay>)=>{
-                const actual=new Map(candidate.tracker.accepted.map(m=>[m.id,stableJSONStringify(m)]));
-                return continuity.accepted.every(m=>actual.get(m.id)===stableJSONStringify(m));
-              };
-              let narrative=events;
-              const applied=new Map<string,SupportingReplacement>();
-              let candidate=replay(events,applied);
-              for(const [i,event] of corrected.entries()) {
-                if(event.event===events[i].event) continue;
-                const next=[...narrative]; next[i]=event;
-                const trial=replay(next,applied);
-                if(retains(trial)) {narrative=next;candidate=trial;correctedCoreEvents++;}
-              }
-              for(const [id,movement] of proposed) {
-                const next=new Map(applied);next.set(id,movement);
-                const trial=replay(narrative,next);
-                const priorAccepted=candidate.tracker.accepted;
-                const actual=new Map(trial.tracker.accepted.map(m=>[m.id,stableJSONStringify(m)]));
-                if(retains(trial) && priorAccepted.every(m=>actual.get(m.id)===stableJSONStringify(m)) &&
-                    trial.tracker.accepted.some(m=>m.id===id && m.event===movement.event.trim() && m.change===movement.change.trim())) {
-                  applied.set(id,movement);candidate=trial;
-                }
-              }
-              if(retains(candidate)) {
-                replacementCount=applied.size;
-                expanded=candidate.output;continuity=candidate.tracker;usedSupportingEvents=candidate.used;
-                correctionStatus=correctedCoreEvents||replacementCount?"applied":"no_usable_changes";
-              } else {correctedCoreEvents=0;correctionStatus="no_usable_changes";}
-              await persistCorrection(correctionStatus,observed);
-            }
-          } catch (error) {
-            if (error instanceof SuggestionWorkerYield || (error instanceof BillableLLMError && error.code==="insufficient_credits" && (error.details as any)?.settlementPending)) throw error;
-            // Malformed settled artifact or unavailable optional work must
-            // not enter the user-facing failed/recover path.
-            correctionStatus = "unavailable";
-            console.warn("[outline-from-recipe] optional continuity correction unavailable", error instanceof Error ? error.name : "unknown");
-            observed=await lookup();
-            if(observed.disposition==="charged_without_artifact" || observed.disposition==="reconciliation_pending") correctionStatus=observed.disposition;
-            await persistCorrection(correctionStatus,observed);
-          }
-        }
-        diagnostics = markCompletedStage({ ...diagnostics, stage: "delegated_packaged", sectionContractValidated: true,
-          automaticExpansion: "four_stage_section_development", fourStageSupportingMovements: usedSupportingEvents.size,
-          semanticAssessment: "not_run", fourStageContinuity: { plannedFacts: plannedFacts.length,
-            firstPass, correctionStatus, correctionTargets: rejected.length+coreIssues.length, correctedCoreEvents, replacementCount, unresolvedCoreIssues: Math.max(0,coreIssues.length-correctedCoreEvents),
-            remainingRejectedMovements: continuity.rejected.length, rejectedMovementRecords:originalRejected, normalizedOutOfOrder:originalNormalizedOrder, sectionsBelowMovementTarget: continuity.shortfalls,
-            quality_pending: correctionStatus!=="not_needed" && correctionStatus!=="applied" || coreIssues.length>correctedCoreEvents || continuity.rejected.length>0 || continuity.shortfalls.length>0,
-            checkedMovements: continuity.checked, uncheckedMovements: continuity.unchecked,
-            removedConflicts: continuity.issues, coverage: plannedFacts.length && continuity.checked && !continuity.unchecked ? "declared_state_only" : "partial_or_unavailable" } }, "expansion");
-        planningState={...planningState,fourStageDeliveryHash:await sha256Hex(stableJSONStringify(expanded))};
-        // Snapshot and receipt are atomic with the chosen artifact; status
-        // completion can be replayed without buying or losing narrative.
-        await updateRun({ suggestions: expanded, diagnostics, planning_state: planningState });
-        latestProviderCandidate=latestValidSuggestions=expanded;
-        await completeValidatedOutline(expanded, []);
-        return;
-      }
       if (!modernDelegatedContract) {
         // Historical delegated_v1 runs used Luna for JSON conversion and the
         // mini model for advisory review. Keep those paid artifacts resumable
@@ -10500,23 +9669,6 @@ export async function runSuggestionJob(
       );
       return;
     }
-    if(err instanceof BillableLLMError && err.code==="insufficient_credits" && planningState.delegatedContractVersion===FOUR_STAGE_CONTRACT_VERSION) {
-      const details=(err.details??{}) as Record<string,unknown>;
-      const settledCredits=await reconcileExhaustedSuggestionBilling(db,{id:runId,credit_cost_charged:claimedRun.credit_cost_charged});
-      let balance=details.availableCredits??claimedRun.remaining_credits??null;
-      try { balance=availableCredits(await (dependencies.creditStore??new SupabaseCreditStore(db)).loadOrDefault(userId)); } catch (_) { /* preserve the pause even if balance read is unavailable */ }
-      // Existing database status vocabulary is retained; the API maps this
-      // explicit nonterminal credit pause to paused_insufficient_credits.
-      // No watchdog retry, no finished timestamp, no unpaid artifact exposed.
-      await updateRun({status:"failed",error_code:"insufficient_credits",error:"Add credits to continue your saved outline.",
-        completed_at:null,lease_owner:null,lease_expires_at:null,
-        suggestions:latestValidSuggestions,planning_state:planningState,remaining_credits:balance,
-        diagnostics:{...diagnostics,stage:"paused_insufficient_credits",creditPause:{
-          stage:diagnostics.stage,requiredCredits:details.requiredCredits??null,availableCredits:balance,
-          attemptKey:details.attemptKey??null,settlementPending:details.settlementPending===true,settledCredits,
-        }}});
-      return;
-    }
     const integratedTechnicalRecoveryError = err instanceof OutlineOutputExhaustedError ||
       (err instanceof ProviderError && (err.errorCode === "provider_timeout" || err.errorCode === "provider_overloaded"));
     if (integratedTechnicalRecoveryError && activeBoundedExtraction?.mode === "sections" && activeBoundedExtraction.batchID && await subdivideExtractionBatch(
@@ -11006,8 +10158,8 @@ export async function handleOutlineSuggestionRequest(
         };
         run = (result.data ?? []).find((candidate: any) => {
           const candidateLineage = String(candidate.request_json?.project_lineage_id ?? "").toLowerCase();
-          return (Number(candidate.credit_cost_charged ?? 0) > 0 || isRetryableInsufficientCreditFailure(candidate)) &&
-            (recoverableCodes.has(candidate.error_code) || isRetryablePlanningCheckpointFailure(candidate)) &&
+          return Number(candidate.credit_cost_charged ?? 0) > 0 &&
+            recoverableCodes.has(candidate.error_code) &&
             recoverableActions(candidate.planning_state) &&
             (!projectLineageID || candidateLineage === projectLineageID);
         }) ?? null;
@@ -11136,9 +10288,6 @@ export async function handleOutlineSuggestionRequest(
         : undefined;
       if (body.planningPath === INTEGRATED_BLUEPRINT_PATH && !extractionModel) {
         return errorResponse("model_unavailable", `Integrated extraction model is unavailable: ${INTEGRATED_EXTRACTION_PROVIDER_MODEL}`, 422);
-      }
-      if (body.planningPath !== INTEGRATED_BLUEPRINT_PATH && selectedModel.id.startsWith("gpt-5.4")) {
-        return errorResponse("model_unavailable", "GPT-5.4 is not part of the new outline pipeline; select another creative model.", 422);
       }
       const delegated = body.planningPath !== INTEGRATED_BLUEPRINT_PATH ? await resolveDelegatedModels(db, selectedModel.id) : undefined;
       const estimate = estimateOutlinePlanningCost(body, selectedModel, entitlement, extractionModel ?? undefined, true, delegated);
@@ -11446,9 +10595,6 @@ export async function handleOutlineSuggestionRequest(
     return errorResponse("model_unavailable", `Selected outline model is unavailable: ${body.modelID}`, 422);
   }
   if (body.planningPath !== INTEGRATED_BLUEPRINT_PATH) {
-    if (selectedModel.id.startsWith("gpt-5.4")) {
-      return errorResponse("model_unavailable", "GPT-5.4 is not part of the new outline pipeline; select another creative model.", 422);
-    }
     try { await resolveDelegatedModels(db, selectedModel.id); }
     catch { return errorResponse("model_unavailable", "Required delegated outline model is unavailable", 422); }
   }

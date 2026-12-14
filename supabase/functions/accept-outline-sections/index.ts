@@ -1,4 +1,3 @@
-import type { PlannedContinuity } from "../_shared/planned-continuity.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { canonicalUUID } from "../_shared/uuid.ts";
 import { deriveRecipeObligations, obligationCoverage } from "../outline-from-recipe/_recipe_obligations.ts";
@@ -65,7 +64,6 @@ type Section = {
   expandedSummaryOverride?: string | null;
   coreSummary?: string | null;
   expandedSummary?: string | null;
-  plannedContinuity?: PlannedContinuity;
   container?: string | null;
   pov?: string | null;
   terminalBeat?: string | null;
@@ -225,7 +223,7 @@ export function hydrateReviewedSections(
   sections: Section[], source: SavedSuggestion[], requireExact = false,
 ): Section[] {
   const seen = new Set<SavedSuggestion>();
-  return sections.map(({ plannedContinuity: _untrustedPlan, ...submitted }) => {
+  return sections.map((submitted) => {
     const sameBeat = (saved: SavedSuggestion) =>
       String(saved.storyArcBeatID ?? "").toLowerCase() === String(submitted.storyArcBeatID ?? "").toLowerCase();
     const exactMatches = source.filter((saved) => submitted.sourceSuggestionID
@@ -250,9 +248,6 @@ export function hydrateReviewedSections(
       summary: expanded,
       coreSummary: saved.coreSummary ?? null,
       expandedSummary: expanded,
-      // Only the reviewed server-owned artifact may attach planned state.
-      // An explicit edit invalidates the extracted plan for that section.
-      ...(!submitted.expandedSummaryOverride && saved.plannedContinuity ? { plannedContinuity: saved.plannedContinuity } : {}),
       container: saved.container ?? reviewed.container,
       dramaticEvent: saved.dramaticEvent ?? reviewed.dramaticEvent,
       resultingChange: saved.resultingChange ?? reviewed.resultingChange,
@@ -270,7 +265,7 @@ async function hydrateFromOwnedSuggestionRun(
   if (!body.suggestion_run_id) {
     return body.sections.some((s) => s.sourceSuggestionID)
       ? errorResponse("missing_suggestion_run", "A saved suggestion run is required for selected sections", 400)
-      : { ...body, sections: body.sections.map(({ plannedContinuity: _untrustedPlan, ...section }) => section) };
+      : body;
   }
   const { data: saved, error } = await db.from("outline_suggestion_runs")
     .select("id,project_id,request_json,status,suggestions")
