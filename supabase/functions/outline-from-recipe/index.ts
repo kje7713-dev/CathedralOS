@@ -1877,22 +1877,39 @@ export function fourStageCreativeBudget(model: GenerationModel): number {
   return model.provider_model === DELEGATED_CREATIVE_MODEL
     ? cappedDelegatedBudget(model, 32_000) : delegatedCreativeOutputBudget(model);
 }
-export function buildFourStageCreativePrompt(req: OutlineFromRecipeRequest, output: number) {
+// Keep all supplied creative facts; omit only empty form placeholders from this
+// stage's view. The persisted recipe and downstream structural inputs are unchanged.
+function compactFourStageCreativeRecipe(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(compactFourStageCreativeRecipe);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).flatMap(([key, raw]) => {
+    const item = compactFourStageCreativeRecipe(raw);
+    const empty = item === null || item === undefined ||
+      (typeof item === "string" && !item.trim()) ||
+      (Array.isArray(item) && item.length === 0) ||
+      (typeof item === "object" && !Array.isArray(item) && Object.keys(item).length === 0);
+    return empty ? [] : [[key, item]];
+  }));
+}
+
+export function buildFourStageCreativePrompt(req: OutlineFromRecipeRequest, _output: number) {
   const novel = requestedStoryMaterialFormat(req) === "novel";
   const existingWords = projectedExpectedWords(req.existingSections ?? []);
   return {
     system: [
-      "You are the creative novelist. Invent the entire story from beginning to end, driven by the author's recipe, non-negotiables, characters, relationships, genre and ordered Story Shape. Preserve the distinctive premise and ending; invent freely within the brief.",
-      "Develop substantial distinct plot, subplots, character decisions, reversals, conflicts and irreversible consequences. Do not write prose chapters, technical metadata, sections, containers, word allocations, classification or app JSON. Structural decisions belong to the next call.",
-      novel ? "Invent enough actual narrative for a 115,000–125,000-word novel, not a synopsis: ordinarily 50–80 or more distinct consequential story movements for a fresh novel. Develop the middle and subplots, not merely the opening and climax. Cover the entire ending. Do not stretch a single event or repeat it." : "Invent a complete story appropriate to the requested format.",
+      RECIPE_CREATIVE_AUTHORITY_DIRECTIVE,
+      "You are the creative novelist. Invent a complete, compelling fictional story from beginning to end using the author's recipe as the governing brief. The supplied Story Shape is broad inspiration, not a prescribed sequence of events. Within applicable content constraints, materially realize the distinctive premise, explicit story promises, non-negotiables, authored characters and intended ending experience. Invent freely in the spaces the author leaves open.",
+      "Let the story's own genre, tone and characters drive its choices, discoveries, conflicts, consequences and ending. Give selected characters distinct motives, personalities, flaws, relationships and meaningful agency. Explore unusual implications of the world, surprising reversals, substantive subplots and irreversible consequences. Do not default to a generic procedural mystery, moral trajectory, character arc or resolution when the recipe calls for a different narrative experience.",
+      "Develop substantial distinct plot and a decisive ending with the intended emotional impact. Do not write prose chapters, technical metadata, sections, containers, word allocations, classification or app JSON. Structural decisions belong to the next call.",
+      novel ? "Invent enough actual narrative for a 115,000–125,000-word novel, not a synopsis: ordinarily 50–80 or more distinct consequential story movements for a fresh novel. Develop the middle and subplots, not merely the opening and climax. Cover the entire ending. Do not stretch a single event or repeat it, including a second execution of an already resolved climax." : "Invent a complete story appropriate to the requested format.",
       "Return only a readable chronological event ledger, one line per distinct movement: E001 | concrete narrative event (one or more sentences) | resulting change. Use sequential E IDs, no embedded pipe characters or line breaks within a record. Include the complete story and all material events; do not assign section or container boundaries.",
     ].join("\n\n"),
-    user: JSON.stringify({ recipe: req.recipe, storyShape: req.arcTemplate,
+    user: JSON.stringify({ recipe: compactFourStageCreativeRecipe(req.recipe),
+      storyShape: { name: req.arcTemplate.name, description: req.arcTemplate.description },
       authorInstructions: req.hint, existingSections: req.existingSections ?? [],
-      format: requestedStoryMaterialFormat(req), existingWords, availableOutputTokens: output,
+      format: requestedStoryMaterialFormat(req), existingWords,
       ...(novel ? { minimumNewWords: Math.max(0, NOVEL_PREFERRED_MIN_WORDS - existingWords),
-        maximumNewWords: Math.max(0, NOVEL_MAX_WORDS - existingWords) } : {}),
-      authoredRequirements: deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>) }),
+        maximumNewWords: Math.max(0, NOVEL_MAX_WORDS - existingWords) } : {}) }),
   };
 }
 export function parseFourStageCreative(content: string): FourStageEvent[] {
@@ -2018,7 +2035,7 @@ export function buildFourStageExpansionPrompt(req: OutlineFromRecipeRequest, eve
     system: [
       "You are the section development novelist. Develop only the assigned sections within their locked boundaries. Add distinct concrete supporting events, character interactions, complications, discoveries, decisions and consequences that move the story forward and support each container's finished-prose size. Do not merely paraphrase or restate a source event.",
       "The creative event ledger, complete section order, title, POV, container, word budget and terminal change are immutable. Never create or remove sections, move events between sections, repeat another section's event, rewrite the primary story, or resolve a later beat early. Every addition must causally support the assigned section and preserve its ending.",
-      "Return JSON array only: one object per target with sectionID and movements (array of objects with beforeEventID, event, change). Each movement is a new event and resulting consequence, in narrative order before the specified owned creative event; do not reproduce the source narrative. Meet each target's minimum supporting movement count with genuine developments, not filler. Use only the target's own event IDs.",
+      "Return JSON array only: one object per target with sectionID and movements (array of objects with beforeEventID, event, change). Each movement is a new event and resulting consequence, in narrative order before the specified owned creative event; do not reproduce the source narrative. Meet each target's minimum supporting movement count with genuine developments, not filler. Favor genre-appropriate character-driven complications, consequential choices, discoveries, reversals and vivid experiences that earn the container's scale. Avoid interchangeable conversations, logistical steps, repeated resolutions or generic procedural activity unless they materially change the situation. Use only the target's own event IDs.",
     ].join("\n\n"),
     user: JSON.stringify({ recipe: req.recipe, authorInstructions: req.hint, storyShape: req.arcTemplate,
       fullLockedStory: slots.map((slot) => ({ sectionID: slot.sectionID, beat: slot.beat, title: slot.title,
