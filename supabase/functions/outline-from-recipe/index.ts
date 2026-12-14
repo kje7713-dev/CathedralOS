@@ -8802,7 +8802,7 @@ export async function runSuggestionJob(
                 version:1,artifact,payload,payloadHash:await sha256Hex(stableJSONStringify(payload)),
               }}}).eq("id",context.attemptID).eq("attempt_key",context.attemptKey).eq("feature_run_id",runId)
                 .eq("user_id",userId).eq("purpose","outline-suggestion").eq("action",action)
-                .eq("status","provider_succeeded").select("id").maybeSingle();
+                .select("id").maybeSingle();
               assertDurableUpdateSucceeded(saved,"private outline settlement checkpoint");
               return;
             }

@@ -281,7 +281,10 @@ function makeOutlineAttemptAdmin(attempt: Record<string, unknown>) {
           }),
         }),
         update: (patch: Record<string, unknown>) => ({
-          eq: (_column: string, _value: unknown) => {
+          eq: (column: string, value: unknown) => {
+            if (attempt[column as keyof typeof attempt] !== undefined && attempt[column as keyof typeof attempt] !== value) {
+              return Promise.resolve({ data: null, error: null });
+            }
             Object.assign(attempt, patch);
             return Promise.resolve({ data: null, error: null });
           },
