@@ -8672,9 +8672,27 @@ export async function runSuggestionJob(
           fourStageCreativeEvents: events.length, fourStageLockedSections: slots.length,
           fourStageLockedWords: projectedExpectedWords(body.existingSections ?? []) + slots.reduce((n, slot) => n + NOVEL_CONTAINER_WORD_TARGETS[slot.container], 0) };
         await updateRun({ diagnostics });
-        const packaged = await getStage("packaging", models.metadata, buildFourStagePackagingPrompt(slots), cappedDelegatedBudget(models.metadata, 16_000),
-          (content, finish) => { checkComplete(finish); packageFourStageAllocation(body, events, slots, content); });
-        let expanded = packageFourStageAllocation(body, events, slots, packaged.content);
+        // The allocation is the authority. Save a usable draft before the
+        // downstream transport and development calls; never let an optional
+        // serializer destroy a valid, paid narrative inventory.
+        let expanded = packageFourStageAllocation(body, events, slots, JSON.stringify(slots));
+        latestProviderCandidate = latestValidSuggestions = expanded;
+        await updateRun({ suggestions: expanded, diagnostics });
+        const packaged = await getStage("packaging", models.metadata, buildFourStagePackagingPrompt(slots), cappedDelegatedBudget(models.metadata, 16_000));
+        try {
+          checkComplete(packaged.finishReason);
+          expanded = packageFourStageAllocation(body, events, slots, packaged.content);
+        } catch (error) {
+          // No additional model call or structural change: the exact locked
+          // allocation can always be serialized locally. Record the failed
+          // transport comparison internally instead of failing the story.
+          diagnostics = { ...diagnostics, fourStagePackagingNormalization: {
+            reason: error instanceof Error ? error.message.slice(0, 500) : "invalid transport",
+            source: "locked_allocation", preservedSectionCount: slots.length,
+          } };
+        }
+        latestProviderCandidate = latestValidSuggestions = expanded;
+        await updateRun({ suggestions: expanded, diagnostics });
         const usedSupportingEvents = new Set<string>();
         for (let offset = 0; offset < slots.length; offset += FOUR_STAGE_EXPANSION_BATCH_SIZE) {
           const batch = "expansion_" + String(Math.floor(offset / FOUR_STAGE_EXPANSION_BATCH_SIZE) + 1).padStart(3, "0");
