@@ -124,6 +124,32 @@ final class SuggestionRunMetadataLineageTests: XCTestCase {
         XCTAssertTrue(DataDurabilityCoordinator.hasRecoverableSuggestionCheckpoint(failed))
     }
 
+    func testFourStageAllocationFailureOffersSavedCreativeRecovery() {
+        let failed = OutlineSuggestionJob(
+            runID: "four-stage-allocation",
+            status: "failed",
+            suggestions: [],
+            warnings: nil,
+            error: "Four-stage outline: invalid allocation metadata at row 4",
+            errorCode: "allocation_budget_constraint",
+            sourceRecipe: nil,
+            creditCostCharged: 7.05,
+            remainingCredits: 20,
+            diagnostics: ["planningRecoveryAttempts": .number(0)],
+            planningState: [
+                "generationMode": .string("delegated_v1"),
+                "delegatedContractVersion": .number(4),
+                "phase": .string("delegated_allocation"),
+                "nextAction": .string("outline-suggestions"),
+                "delegatedArtifact_creative": .object(["content": .string("paid ledger")])
+            ],
+            attemptCount: 1,
+            updatedAt: nil,
+            leaseExpiresAt: nil
+        )
+        XCTAssertTrue(DataDurabilityCoordinator.hasRecoverableSuggestionCheckpoint(failed))
+    }
+
     func testPaidFailedSuggestionKeepsOriginalCheckpointRecoverable() {
         let suggestion = OutlineSuggestion(
             title: "Persisted section",
