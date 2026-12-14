@@ -10141,7 +10141,7 @@ Deno.test("four stage fresh worker executes selected Grok effort and only Luna d
     assertEquals(req.model.id, stage === "creative" ? DELEGATED_CREATIVE_MODEL : "gpt-6-luna");
     assertEquals(req.providerOptions.reasoningEffort, stage === "creative" ? effort : stage === "packaging" ? "low" : "medium");
     assertEquals(req.usageContext.effectiveRequestConfiguration.reasoningEffort, req.providerOptions.reasoningEffort);
-    const raw = stage === "creative" ? creative : stage === "allocation" ? allocation : stage === "packaging" ? JSON.stringify(slots)
+    const raw = stage === "creative" ? creative : stage === "allocation" ? allocation : stage === "packaging" ? (effort === "low" ? JSON.stringify(slots.slice(0, 1)) : JSON.stringify(slots))
       : JSON.stringify(slots.map((slot, i) => ({ sectionID: slot.sectionID, movements: [{ beforeEventID: slot.eventIDs[0],
         event: "New supporting event " + i, change: "New supporting change " + i }] })));
     const provider = { content: raw, finishReason: "stop" };
@@ -10165,6 +10165,10 @@ Deno.test("four stage fresh worker executes selected Grok effort and only Luna d
     "outline-suggestions-delegated-packaging", "outline-suggestions-delegated-expansion_001"]);
   assertEquals(db.row.suggestions.map((section: any) => section.sectionID), slots.map((slot) => slot.sectionID));
   assertEquals(db.row.diagnostics.fourStageExpandedSections, 2);
+  if (effort === "low") {
+    assertEquals(db.row.diagnostics.fourStagePackagingNormalization.source, "locked_allocation");
+    assertEquals(db.row.diagnostics.fourStagePackagingNormalization.preservedSectionCount, 2);
+  }
   assertStringIncludes(db.row.suggestions[0].expandedSummary, "New supporting event 0");
   assertEquals(db.row.suggestions[0].coreSummary, "Opening event\nOpening change");
 });
