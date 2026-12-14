@@ -10018,6 +10018,42 @@ Deno.test("delegated budgets honor requested stage limits and explicit catalog c
 });
 
 
+Deno.test("four stage optional row metadata never discards valid narrative allocation", () => {
+  const req = { ...sparseRequest, requestedFormat: "shortStory", existingSections: [] } as any;
+  const events = parseFourStageCreative("E001 | Opening event | Opening consequence\nE002 | Ending event | Ending consequence");
+  const required = deriveRecipeObligations(req.recipe).filter((r) => r.required).map((r) => r.id);
+  const badTags = [...required, ...required, "unknown-tag"].join(",");
+  const diagnostics = { normalizedRows: [] as number[], unmappedRequirementIDs: [] as string[] };
+  const content = "0 | scene | thirdPersonLimited | Opening | E001 | invented-function | " + badTags +
+    "\n1 | scene | thirdPersonLimited | Ending | E002";
+  const slots = parseFourStageAllocation(req, events, content, diagnostics);
+  assertEquals(slots.length, 2);
+  assertEquals(slots[0].function, "");
+  assertEquals(slots[0].requirements, required);
+  assertEquals(slots[1].requirements, []);
+  assertEquals(diagnostics.normalizedRows, [1]);
+  assertEquals(diagnostics.unmappedRequirementIDs, []);
+  const noTags = { normalizedRows: [] as number[], unmappedRequirementIDs: [] as string[] };
+  const stripped = parseFourStageAllocation(req, events, content.replace(badTags, "-"), noTags);
+  assertEquals(stripped.length, 2);
+  assertEquals(noTags.unmappedRequirementIDs, required);
+  const packaged = packageFourStageAllocation(req, events, slots, JSON.stringify(slots));
+  assertEquals(packaged.map((section) => section.dramaticEvent), events.map((event) => event.event));
+  assertThrows(() => parseFourStageAllocation(req, events, content.replace("Ending | E002", "Ending | E001")), Error, "preserve every creative event");
+});
+
+Deno.test("v4 rejected allocation is recoverable from the paid creative checkpoint once", () => {
+  const run = { status: "failed", error_code: "allocation_budget_constraint", credit_cost_charged: 7.05,
+    planning_state: { generationMode: DELEGATED_OUTLINE_MODE, delegatedContractVersion: FOUR_STAGE_CONTRACT_VERSION,
+      phase: "delegated_allocation", nextAction: "outline-suggestions", delegatedArtifact_creative: { content: "paid ledger" } },
+    diagnostics: { planningRecoveryAttempts: 0 } };
+  assertEquals(isRetryablePlanningCheckpointFailure(run), true);
+  assertEquals(isRetryablePlanningCheckpointFailure({ ...run, credit_cost_charged: 0 }), false);
+  assertEquals(isRetryablePlanningCheckpointFailure({ ...run, diagnostics: { planningRecoveryAttempts: 1 } }), false);
+  assertEquals(isRetryablePlanningCheckpointFailure({ ...run, planning_state: { ...run.planning_state, delegatedArtifact_creative: null } }), false);
+  assertEquals(isRetryablePlanningCheckpointFailure({ ...run, planning_state: { ...run.planning_state, phase: "delegated_packaging" } }), false);
+});
+
 Deno.test("four stage allocation locks full novel coverage, packaging cannot compress, expansion cannot mutate", () => {
   const req = { ...sparseRequest, requestedFormat: "novel", existingSections: [] } as any;
   const required = deriveRecipeObligations(req.recipe).filter((r) => r.required).map((r) => r.id).join(",") || "-";
@@ -10105,10 +10141,13 @@ Deno.test("four stage fresh worker executes selected Grok effort and only Luna d
     assertEquals(req.model.id, stage === "creative" ? DELEGATED_CREATIVE_MODEL : "gpt-6-luna");
     assertEquals(req.providerOptions.reasoningEffort, stage === "creative" ? effort : stage === "packaging" ? "low" : "medium");
     assertEquals(req.usageContext.effectiveRequestConfiguration.reasoningEffort, req.providerOptions.reasoningEffort);
-    const raw = stage === "creative" ? creative : stage === "allocation" ? allocation : stage === "packaging" ? JSON.stringify(slots)
+    const raw = stage === "creative" ? creative : stage === "allocation" ? allocation : stage === "packaging" ? (effort === "low" ? JSON.stringify(slots.slice(0, 1)) : JSON.stringify(slots))
       : JSON.stringify(slots.map((slot, i) => ({ sectionID: slot.sectionID, movements: [{ beforeEventID: slot.eventIDs[0],
         event: "New supporting event " + i, change: "New supporting change " + i }] })));
     const provider = { content: raw, finishReason: "stop" };
+    await req.beforeValidation(provider, { attemptKey: req.action, attemptID: req.action });
+    assertEquals(db.row.planning_state["delegatedRawArtifact_" + stage][0].content, raw);
+    assertEquals(db.row.planning_state["delegatedArtifact_" + stage], undefined);
     const result = await req.onProviderSuccess(provider);
     await req.beforeSettlement(result, provider, { attemptKey: req.action, attemptID: req.action });
     assertEquals(db.row.planning_state["delegatedArtifact_" + stage].content, raw);
@@ -10126,6 +10165,10 @@ Deno.test("four stage fresh worker executes selected Grok effort and only Luna d
     "outline-suggestions-delegated-packaging", "outline-suggestions-delegated-expansion_001"]);
   assertEquals(db.row.suggestions.map((section: any) => section.sectionID), slots.map((slot) => slot.sectionID));
   assertEquals(db.row.diagnostics.fourStageExpandedSections, 2);
+  if (effort === "low") {
+    assertEquals(db.row.diagnostics.fourStagePackagingNormalization.source, "locked_allocation");
+    assertEquals(db.row.diagnostics.fourStagePackagingNormalization.preservedSectionCount, 2);
+  }
   assertStringIncludes(db.row.suggestions[0].expandedSummary, "New supporting event 0");
   assertEquals(db.row.suggestions[0].coreSummary, "Opening event\nOpening change");
 });
