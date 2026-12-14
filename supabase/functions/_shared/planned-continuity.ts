@@ -10,7 +10,7 @@ export type PlannedClaim = Pick<PlannedFact, "reference" | "fact">;
 export type NarrativeEvent = { id: string; event: string; change: string };
 export type PlannedContinuity = { version: 1; entry: PlannedFact[]; changes: PlannedFact[] };
 export type ContinuityIssue = { eventID: string; reference: string; reason: string };
-export type RejectedMovement = { id: string; sectionID: string; eventID: string; event: string; change: string; reason: string };
+export type RejectedMovement = { id: string; sectionID: string; eventID: string; event: string; change: string; reason: string; sourceAnchor?: string };
 export type CoreContinuityIssue = { eventID: string; evidence: string; earlierEventID: string; earlierEvidence: string; reason: string };
 const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
 const norm = (x: string) => x.trim().replace(/\s+/g, " ").toLowerCase();
@@ -45,6 +45,8 @@ export class PlannedContinuityTracker {
   readonly supporting: PlannedFact[] = [];
   readonly issues: ContinuityIssue[] = [];
   readonly rejected: RejectedMovement[] = [];
+  readonly accepted: Array<{id:string;sectionID:string;eventID:string;event:string;change:string}> = [];
+  readonly normalizedOrder: Array<{id:string;sectionID:string;eventID:string}> = [];
   readonly shortfalls: Array<{ sectionID: string; expected: number; actual: number }> = [];
   checked = 0;
   unchecked = 0;
@@ -54,6 +56,8 @@ export class PlannedContinuityTracker {
     copy.supporting.push(...this.supporting);
     copy.issues.push(...this.issues);
     copy.rejected.push(...this.rejected);
+    copy.accepted.push(...this.accepted);
+    copy.normalizedOrder.push(...this.normalizedOrder);
     copy.shortfalls.push(...this.shortfalls);
     copy.checked = this.checked;
     copy.unchecked = this.unchecked;
@@ -113,8 +117,8 @@ export class PlannedContinuityTracker {
     this.supporting.push(...changes);
     return true;
   }
-  reject(id: string, sectionID: string, eventID: string, event: string, change: string, reason: string) {
-    this.rejected.push({ id, sectionID, eventID, event, change, reason });
+  reject(id: string, sectionID: string, eventID: string, event: string, change: string, reason: string, sourceAnchor?: string) {
+    this.rejected.push({ id, sectionID, eventID, event, change, reason, ...(sourceAnchor !== undefined ? {sourceAnchor} : {}) });
   }
   section(eventIDs: string[], entry?: PlannedFact[]): PlannedContinuity {
     const first = eventIDs[0];
@@ -210,4 +214,31 @@ export function applyCoreContinuityPatches(raw: unknown, events: NarrativeEvent[
     patches.set(event.id,updated);
   }
   return events.map(e => patches.has(e.id) ? {...e,event:patches.get(e.id)!} : e);
+}
+
+
+// The admission marker is NOT evidence that a provider was called. The
+// billing allocator writes a physical attempt before dispatch. Once that
+// row exists, dispatch is ambiguous until a settled artifact is verified;
+// never buy another correction to resolve that ambiguity.
+export type CorrectionAttempt = { attempt_key?: string; status?: string; usage_event_id?: string|null; settled_charge_credits?: number|string|null; ledger_id?: string|null };
+export type CorrectionDisposition = "dispatch" | "reuse" | "charged_without_artifact" | "reconciliation_pending" | "unavailable";
+export function correctionDisposition(attempt: CorrectionAttempt|null, verifiedArtifact: boolean, lookupFailed: boolean, previousUnavailable: boolean): CorrectionDisposition {
+  if (lookupFailed) return "reconciliation_pending";
+  if (!attempt) return verifiedArtifact ? "reconciliation_pending" : previousUnavailable ? "unavailable" : "dispatch";
+  const charged = !!attempt.usage_event_id || !!attempt.ledger_id || Number(attempt.settled_charge_credits ?? 0)>0;
+  if (attempt.status === "settled" && verifiedArtifact) return "reuse";
+  if (charged || attempt.status === "settled") return "charged_without_artifact";
+  if (attempt.status === "provider_failed" && !verifiedArtifact) return "unavailable";
+  return "reconciliation_pending";
+}
+export async function readCorrectionAttempt(db:any,userID:string,runID:string,action:string): Promise<{attempt:CorrectionAttempt|null;lookupFailed:boolean}> {
+  try {
+    // maybeSingle also fails closed if multiple physical attempts exist.
+    const result=await db.from("generation_provider_attempts")
+      .select("attempt_key,status,usage_event_id,ledger_id,settled_charge_credits")
+      .eq("feature_run_id",runID).eq("user_id",userID).eq("purpose","outline-suggestion")
+      .eq("action",action).eq("logical_stage_key",runID+":"+action).maybeSingle();
+    return {attempt:result?.data??null,lookupFailed:!result||!!result.error};
+  } catch (_) { return {attempt:null,lookupFailed:true}; }
 }

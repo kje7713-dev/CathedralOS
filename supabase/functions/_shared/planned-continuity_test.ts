@@ -1,5 +1,5 @@
 import { assertEquals, assertStringIncludes } from "jsr:@std/assert";
-import { PlannedContinuityTracker, plannedContextFromReceipt, readPlannedFacts, readCoreContinuityIssues, applyCoreContinuityPatches, readSupportingReplacements } from "./planned-continuity.ts";
+import { PlannedContinuityTracker, plannedContextFromReceipt, readPlannedFacts, readCoreContinuityIssues, applyCoreContinuityPatches, readSupportingReplacements, correctionDisposition, readCorrectionAttempt } from "./planned-continuity.ts";
 
 const events = [
   {id:"E001",event:"Helen meets Ink.",change:"They negotiate."},
@@ -57,4 +57,22 @@ Deno.test("invalid optional metadata does not discard a supporting movement", ()
   assertEquals(t.inspect("E001",{event:"Helen looks for Ink.",change:"She finds a clue.",claims:[{reference:"INVALID"}],stateChanges:[{reference:"object:key:custody",fact:"Helen",evidence:"fabricated"}]}),true);
   assertEquals(t.supporting.length,0);
   assertEquals(t.unchecked,2);
+});
+
+Deno.test("correction admission is not dispatch: physical ledger controls resume",()=>{
+  assertEquals(correctionDisposition(null,false,false,false),"dispatch");
+  assertEquals(correctionDisposition(null,false,false,true),"unavailable");
+  assertEquals(correctionDisposition({status:"started"},false,false,false),"reconciliation_pending");
+  assertEquals(correctionDisposition({status:"settlement_failed"},true,false,false),"reconciliation_pending");
+  assertEquals(correctionDisposition({status:"settled",usage_event_id:"usage"},false,false,false),"charged_without_artifact");
+  assertEquals(correctionDisposition({status:"feature_persistence_failed",settled_charge_credits:1},false,false,false),"charged_without_artifact");
+  assertEquals(correctionDisposition({status:"settled",usage_event_id:"usage"},true,false,false),"reuse");
+  assertEquals(correctionDisposition({status:"settled"},true,true,false),"reconciliation_pending");
+});
+Deno.test("correction attempt lookup is scoped to owner, run and logical stage; ambiguity fails closed",async()=>{
+  const filters:Record<string,unknown>={};
+  const q={select(){return q;},eq(key:string,value:unknown){filters[key]=value;return q;},async maybeSingle(){return {data:null,error:{message:"ambiguous rows"}};}};
+  const result=await readCorrectionAttempt({from(table:string){assertEquals(table,"generation_provider_attempts");return q;}},"owner","run","correction");
+  assertEquals(filters,{feature_run_id:"run",user_id:"owner",purpose:"outline-suggestion",action:"correction",logical_stage_key:"run:correction"});
+  assertEquals(result.lookupFailed,true);
 });

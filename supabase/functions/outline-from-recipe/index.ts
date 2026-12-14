@@ -1,5 +1,5 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
-import { PlannedContinuityTracker, readPlannedFacts, readCoreContinuityIssues, readSupportingReplacements, applyCoreContinuityPatches, type CoreContinuityIssue, type SupportingReplacement, type PlannedContinuity } from "../_shared/planned-continuity.ts";
+import { PlannedContinuityTracker, readPlannedFacts, readCoreContinuityIssues, readSupportingReplacements, applyCoreContinuityPatches, correctionDisposition, readCorrectionAttempt, type CoreContinuityIssue, type SupportingReplacement, type PlannedContinuity } from "../_shared/planned-continuity.ts";
 import { BillableLLMError, runBillableLLM } from "../_shared/billable-llm.ts";
 import { SupabaseCreditStore } from "../generate-story/_credits.ts";
 import { availableCredits, type UserEntitlement } from "../generate-story/_credits.ts";
@@ -2050,6 +2050,14 @@ export function applyFourStageExpansion(events: FourStageEvent[], slots: FourSta
   try { parsed = parseOutlineJSON<unknown>(content); } catch (error) { if (!continuity) throw error; parsed = []; }
   if ((!Array.isArray(parsed) || parsed.length !== targets.length) && !continuity) fourStageError("expansion must cover every target section");
   const rows: unknown[] = Array.isArray(parsed) ? parsed : [];
+  if (continuity) for (const [rowIndex,raw] of rows.entries()) {
+    const row=raw as Record<string,unknown>|null;
+    if (!row || !Array.isArray(row.movements) || targets.some(slot=>slot.sectionID===row.sectionID)) continue;
+    for(const [i,item] of row.movements.entries()) {
+      const m=item as Record<string,unknown>|null;
+      continuity.reject("unowned:"+offset+":"+rowIndex+":"+i,typeof row.sectionID==="string"?row.sectionID:"","",typeof m?.event==="string"?m.event:"",typeof m?.change==="string"?m.change:"","unknown section ownership",typeof m?.beforeEventID==="string"?m.beforeEventID:"");
+    }
+  }
   const byID = new Map(events.map((event) => [event.id, event]));
   const sourceKeys = new Set(events.map((event) => fourStageTextKey(event.event)));
   const used = new Set(usedSupportingEvents);
@@ -2061,7 +2069,7 @@ export function applyFourStageExpansion(events: FourStageEvent[], slots: FourSta
       !Array.isArray(row.movements) || row.movements.length < fourStageExpansionMinimum(slot.container))) {
       fourStageError("invalid or insufficient expansion for " + slot.sectionID);
     }
-    const movements = Array.isArray(row?.movements) ? [...row.movements] : [];
+    const movements = continuity ? matching.flatMap(r => Array.isArray((r as Record<string,unknown>).movements) ? (r as {movements:unknown[]}).movements : []) : Array.isArray(row?.movements) ? [...row.movements] : [];
     // Missing development is optional repair work, not a quality gate.
     // Append only specifically admitted replacements at the last owned anchor.
     const missingReplacements = [...replacements].filter(([id])=>id.startsWith(slot.sectionID+":missing:"));
@@ -2071,20 +2079,36 @@ export function applyFourStageExpansion(events: FourStageEvent[], slots: FourSta
     const entry = continuity?.before(slot.eventIDs[0]);
     let lastAnchor = -1;
     let accepted = 0;
-    for (const [movementIndex, raw] of movements.entries()) {
+    const candidates = movements.map((raw,movementIndex) => {
       const id = movementIndex < originalMovementCount ? `${slot.sectionID}:${movementIndex}` : missingReplacements[movementIndex-originalMovementCount][0];
       const movement = (replacements.get(id) ?? raw) as Record<string, unknown>;
-      if (!movement || Object.keys(movement).some((key) => !["beforeEventID", "event", "change", "claims", "stateChanges", "repeatsEventID"].includes(key)) ||
+      const anchor = movement && typeof movement.beforeEventID === "string" ? slot.eventIDs.indexOf(movement.beforeEventID) : -1;
+      return {id,movement,anchor};
+    });
+    if (continuity) {
+      let highest = -1;
+      for (const candidate of candidates) {
+        if (candidate.anchor >= 0 && candidate.anchor < highest) continuity.normalizedOrder.push({id:candidate.id,sectionID:slot.sectionID,eventID:slot.eventIDs[candidate.anchor]});
+        highest=Math.max(highest,candidate.anchor);
+      }
+      // Stable ordering of additions at their own declared anchors; locked
+      // creative event IDs, order, section ownership and budgets never move.
+      candidates.sort((a,b)=>a.anchor-b.anchor);
+    }
+    for (const {id,movement} of candidates) {
+      if (!movement || typeof movement !== "object" || (!continuity && Object.keys(movement).some((key) => !["beforeEventID", "event", "change", "claims", "stateChanges", "repeatsEventID"].includes(key))) ||
         typeof movement.beforeEventID !== "string" || typeof movement.event !== "string" || typeof movement.change !== "string" ||
         !movement.event.trim() || !movement.change.trim()) {
         if (!continuity) fourStageError("invalid supporting movement for " + slot.sectionID);
+        const sourceAnchor = typeof movement?.beforeEventID === "string" ? movement.beforeEventID : "";
+        continuity.reject(id,slot.sectionID,slot.eventIDs.includes(sourceAnchor)?sourceAnchor:slot.eventIDs.at(-1)!,typeof movement?.event === "string"?movement.event:"",typeof movement?.change === "string"?movement.change:"","malformed supporting movement",sourceAnchor);
         continue;
       }
       const anchor = slot.eventIDs.indexOf(movement.beforeEventID);
       const key = fourStageTextKey(movement.event);
       if (anchor < 0 || anchor < lastAnchor || sourceKeys.has(key) || used.has(key)) {
         if (!continuity) fourStageError("duplicate or out-of-bound expansion for " + slot.sectionID);
-        if (anchor >= 0 && anchor >= lastAnchor) continuity.reject(id,slot.sectionID,movement.beforeEventID,movement.event,movement.change,"duplicate supporting event");
+        continuity.reject(id,slot.sectionID,anchor>=0?movement.beforeEventID:slot.eventIDs.at(-1)!,movement.event,movement.change,anchor<0?"foreign or missing anchor":anchor<lastAnchor?"out-of-order supporting event":"duplicate supporting event",movement.beforeEventID);
         continue;
       }
       lastAnchor = anchor;
@@ -2094,6 +2118,7 @@ export function applyFourStageExpansion(events: FourStageEvent[], slots: FourSta
         continue;
       }
       accepted++;
+      continuity?.accepted.push({id,sectionID:slot.sectionID,eventID:movement.beforeEventID,event:movement.event.trim(),change:movement.change.trim()});
       used.add(key);
       groups.set(movement.beforeEventID, [...(groups.get(movement.beforeEventID) ?? []), movement.event.trim() + "\n" + movement.change.trim()]);
     }
@@ -8698,6 +8723,33 @@ export async function runSuggestionJob(
         return received;
       };
       if (fourStage) {
+        const deliveryHash = planningState.fourStageDeliveryHash;
+        if (typeof deliveryHash === "string" && latestValidSuggestions.length && deliveryHash === await sha256Hex(stableJSONStringify(latestValidSuggestions))) {
+          // A crash between the final snapshot and status completion must not
+          // replay or downgrade the already chosen, exact delivery artifact.
+          const correction=planningState.fourStageCorrection as Record<string,unknown>|undefined;
+          if(correction) {
+            const observed=await readCorrectionAttempt(db,userId,runId,"outline-suggestions-delegated-continuity_correction");
+            planningState={...planningState,fourStageCorrection:{...correction,lastDeliveryResumeLookup:{
+              attemptKey:observed.attempt?.attempt_key??null,status:observed.attempt?.status??null,
+              usageEventID:observed.attempt?.usage_event_id??null,settledChargeCredits:observed.attempt?.settled_charge_credits??null,
+              lookupFailed:observed.lookupFailed}}};
+          }
+          await completeValidatedOutline(latestValidSuggestions, []);
+          return;
+        }
+        const persistedSuggestions = latestValidSuggestions;
+        const preserveProgress = async (candidate: Suggestion[]) => {
+          const byID = new Map(candidate.map(section=>[section.sectionID,section]));
+          const retains = persistedSuggestions.every(prior=>{
+            const next=byID.get(prior.sectionID);
+            return !!next && prior.coreSummary===next.coreSummary && (prior.expandedSummary??prior.summary).split("\n\n").every(block=>(next.expandedSummary??next.summary).split("\n\n").includes(block));
+          });
+          if (retains) {
+            latestProviderCandidate=latestValidSuggestions=candidate;
+            await updateRun({suggestions:candidate,diagnostics});
+          } else await updateRun({diagnostics});
+        };
         const creativeOutput = fourStageCreativeBudget(models.creative);
         const checkComplete = (finishReason?: string) => {
           if (isExhaustedDelegatedArtifact(finishReason)) throw new OutlineOutputExhaustedError();
@@ -8717,8 +8769,7 @@ export async function runSuggestionJob(
         // downstream transport and development calls; never let an optional
         // serializer destroy a valid, paid narrative inventory.
         let expanded = packageFourStageAllocation(body, events, slots, JSON.stringify(slots));
-        latestProviderCandidate = latestValidSuggestions = expanded;
-        await updateRun({ suggestions: expanded, diagnostics });
+        await preserveProgress(expanded);
         const packaged = await getStage("packaging", models.metadata, buildFourStagePackagingPrompt(slots, events), cappedDelegatedBudget(models.metadata, 16_000));
         let plannedFacts: ReturnType<typeof readPlannedFacts> = [];
         let coreIssues: CoreContinuityIssue[] = [];
@@ -8739,8 +8790,7 @@ export async function runSuggestionJob(
             source: "locked_allocation", preservedSectionCount: slots.length,
           } };
         }
-        latestProviderCandidate = latestValidSuggestions = expanded;
-        await updateRun({ suggestions: expanded, diagnostics });
+        await preserveProgress(expanded);
         let usedSupportingEvents = new Set<string>();
         // Reconstructed from settled artifacts in order on every worker resume.
         let continuity = new PlannedContinuityTracker(events, plannedFacts);
@@ -8752,14 +8802,15 @@ export async function runSuggestionJob(
             (content) => { applyFourStageExpansion(events, slots, expanded, offset, content, new Set(usedSupportingEvents), continuity.clone()); });
           expansionArtifacts.push({offset,content:artifact.content});
           expanded = applyFourStageExpansion(events, slots, expanded, offset, artifact.content, usedSupportingEvents, continuity);
-          latestProviderCandidate = latestValidSuggestions = expanded;
           diagnostics = { ...diagnostics, fourStageExpandedSections: Math.min(offset + FOUR_STAGE_EXPANSION_BATCH_SIZE, slots.length),
             fourStageExpansionBatches: Math.ceil(slots.length / FOUR_STAGE_EXPANSION_BATCH_SIZE) };
-          await updateRun({ suggestions: expanded, diagnostics });
+          await preserveProgress(expanded);
         }
         const firstPass = { detectedCoreIssues: coreIssues.length, rejectedMovements: continuity.rejected.length,
-          sectionsBelowMovementTarget: continuity.shortfalls.length, checkedMovements: continuity.checked, uncheckedMovements: continuity.unchecked };
-        const rejected = continuity.rejected.slice(0, 12);
+          sectionsBelowMovementTarget: continuity.shortfalls.length, checkedMovements: continuity.checked, uncheckedMovements: continuity.unchecked, normalizedOutOfOrder:continuity.normalizedOrder.length };
+        const originalRejected = [...continuity.rejected];
+        const originalNormalizedOrder = [...continuity.normalizedOrder];
+        const rejected = continuity.rejected.filter(r=>r.eventID && slots.some(slot=>slot.sectionID===r.sectionID && slot.eventIDs.includes(r.eventID))).slice(0, 12);
         // Use remaining bounded correction capacity for materially thin sections;
         // do not pay for cosmetic shortfalls. A rejected movement already
         // scheduled for replacement counts toward its section’s deficit.
@@ -8776,58 +8827,134 @@ export async function runSuggestionJob(
         let correctedCoreEvents = 0;
         let replacementCount = 0;
         if (rejected.length || coreIssues.length) {
-          const stored = planningState.delegatedArtifact_continuity_correction as Artifact | undefined;
-          // A worker may dispatch only one paid stage per slice. Yield BEFORE
-          // recording admission so the optional call is not lost on normal resume.
-          if (!stored && !planningState.fourStageCorrectionAdmitted && workerSlice.dispatchCount > 0) throw new SuggestionWorkerYield();
-          if (stored || !planningState.fourStageCorrectionAdmitted) {
-            planningState = {...planningState, fourStageCorrectionAdmitted: true};
+          const action="outline-suggestions-delegated-continuity_correction";
+          const logicalStageKey=runId+":"+action;
+          const previous=planningState.fourStageCorrection as {phase?:string;logicalStageKey?:string;attemptKey?:string|null} | undefined;
+          const lookup=async()=> {
+            const result=await readCorrectionAttempt(db,userId,runId,action);
+            const candidates=[planningState.delegatedArtifact_continuity_correction,
+              ...(Array.isArray(planningState.delegatedRawArtifact_continuity_correction)?planningState.delegatedRawArtifact_continuity_correction:[])] as Array<Artifact|undefined>;
+            let verified:Artifact|undefined;
+            for (const item of candidates) {
+              if (item && result.attempt?.attempt_key && item.attemptKey===result.attempt.attempt_key &&
+                  item.modelID===models.development.id && typeof item.content==="string" && item.hash===await sha256Hex(item.content)) {
+                verified=item; break;
+              }
+            }
+            const lookupFailed=result.lookupFailed || (!result.attempt && (candidates.some(Boolean)||!!previous?.attemptKey));
+            const disposition=correctionDisposition(result.attempt,!!verified,lookupFailed,previous?.phase==="unavailable");
+            return {...result,lookupFailed,verified,disposition};
+          };
+          const persistCorrection=async(phase:string,observed:Awaited<ReturnType<typeof lookup>>) => {
+            planningState={...planningState,fourStageCorrection:{
+              version:1,logicalStageKey,phase,expectedAttemptKey:logicalStageKey+":attempt:1",
+              attemptKey:observed.attempt?.attempt_key??previous?.attemptKey??null,
+              attemptStatus:observed.attempt?.status??null,
+              usageEventID:observed.attempt?.usage_event_id??null,
+              ledgerID:observed.attempt?.ledger_id??null,
+              settledChargeCredits:observed.attempt?.settled_charge_credits??null,
+              artifactHash:observed.verified?.hash??null,lookupFailed:observed.lookupFailed,
+            }};
             await updateRun({planning_state:planningState});
-            try {
-              const correction = await getStage("continuity_correction", models.development, {
-                system: "Make only evidence-grounded local continuity corrections. Do not rewrite the story, change creative intent, move events, add sections, change budgets or alter any locked resulting change. Return JSON object {corePatches:[{eventID,oldText,newText}],replacements:[{id,beforeEventID,event,change,claims:[{reference,fact}],stateChanges:[]}]}. For a reported core contradiction, replace only the short exact later evidence phrase, preserving its event outcome and all extracted fact evidence; omit uncertain patches. For a rejected or missing supporting movement, supply one distinct consequential replacement at the specified anchor, with applicable claims; do not introduce durable state changes or repeat accepted narrative. Preserve tone, genre and irreversible consequences. Omit any uncertain correction. Never return an entire rewritten outline.",
-                user: JSON.stringify({recipe:body.recipe, coreIssues, rejected, lockedEvents:events,
-                  plannedFacts, supportingFacts:continuity.supporting, acceptedSupportingEvents:[...usedSupportingEvents],
-                  affectedSections:expanded.filter(section=>rejected.some(r=>r.sectionID===section.sectionID))}),
-              }, cappedDelegatedBudget(models.development, 8_000));
+          };
+          let observed=await lookup();
+          if (observed.disposition==="dispatch" && workerSlice.dispatchCount>0) throw new SuggestionWorkerYield();
+          try {
+            let correction:Artifact|undefined;
+            if (observed.disposition==="reuse") {
+              correction=observed.verified;
+              planningState={...planningState,delegatedArtifact_continuity_correction:correction};
+              await persistCorrection("settled_artifact",observed);
+            } else if (observed.disposition==="dispatch") {
+              // Persist logical identity before admission. No physical row
+              // on resume proves the provider allocator was not reached.
+              await persistCorrection("ready",observed);
+              try {
+                await getStage("continuity_correction",models.development,{
+                  system: "Make only evidence-grounded local continuity corrections. Do not rewrite the story, change creative intent, move events, add sections, change budgets or alter any locked resulting change. Return JSON object {corePatches:[{eventID,oldText,newText}],replacements:[{id,beforeEventID,event,change,claims:[{reference,fact}],stateChanges:[]}]}. For a reported core contradiction, replace only the short exact later evidence phrase, preserving its event outcome and all extracted fact evidence; omit uncertain patches. For a rejected or missing supporting movement, supply one distinct consequential replacement at the specified anchor, with applicable claims; do not introduce durable state changes or repeat accepted narrative. Preserve tone, genre and irreversible consequences. Omit any uncertain correction. Never return an entire rewritten outline.",
+                  user: JSON.stringify({recipe:body.recipe,coreIssues,rejected,lockedEvents:events,
+                    plannedFacts,supportingFacts:continuity.supporting,acceptedSupportingEvents:[...usedSupportingEvents],
+                    affectedSections:expanded.filter(section=>rejected.some(r=>r.sectionID===section.sectionID))}),
+                },cappedDelegatedBudget(models.development,8_000));
+              } catch(error) {
+                if(error instanceof SuggestionWorkerYield) throw error;
+                console.warn("[outline-from-recipe] optional correction dispatch unavailable",error instanceof Error?error.name:"unknown");
+              }
+              observed=await lookup();
+              if(observed.disposition==="reuse") correction=observed.verified;
+              else if(observed.disposition==="dispatch") observed={...observed,disposition:"unavailable"};
+              await persistCorrection(correction?"settled_artifact":observed.disposition,observed);
+            } else await persistCorrection(observed.disposition,observed);
+            if (!correction) correctionStatus=observed.disposition;
+            else {
               checkComplete(correction.finishReason);
               const result = parseOutlineJSON<Record<string,unknown>>(correction.content);
-              const replacements = readSupportingReplacements(result?.replacements, rejected, usedSupportingEvents);
+              const proposed = readSupportingReplacements(result?.replacements, rejected, usedSupportingEvents);
               const corrected = applyCoreContinuityPatches(result?.corePatches, events, plannedFacts, coreIssues);
-              const replay = (narrative:FourStageEvent[]) => {
+              const replay = (narrative:FourStageEvent[],replacements:Map<string,SupportingReplacement>) => {
                 let output = packageFourStageAllocation(body,narrative,slots,JSON.stringify(slots));
                 const tracker = new PlannedContinuityTracker(narrative,plannedFacts);
                 const used = new Set<string>();
                 for (const artifact of expansionArtifacts) output = applyFourStageExpansion(narrative,slots,output,artifact.offset,artifact.content,used,tracker,replacements);
                 return {output,tracker,used};
               };
-              let candidate = replay(corrected);
-              // Never let a correction remove previously accepted supporting
-              // content. Revert core patches if they collide with that content.
-              if ([...usedSupportingEvents].some(key=>!candidate.used.has(key))) candidate = replay(events);
-              else correctedCoreEvents = corrected.filter((event,i)=>event.event!==events[i].event).length;
-              if ([...usedSupportingEvents].every(key=>candidate.used.has(key))) {
-                replacementCount = candidate.used.size-usedSupportingEvents.size;
-                expanded = candidate.output; continuity=candidate.tracker; usedSupportingEvents=candidate.used;
-                correctionStatus = correctedCoreEvents || replacementCount ? "applied" : "no_usable_changes";
-              } else { correctedCoreEvents=0; correctionStatus="no_usable_changes"; }
-            } catch (error) {
-              if (error instanceof SuggestionWorkerYield) throw error;
-              // An optional correction cannot become a terminal quality gate
-              // or trigger a second charge. Keep the already persisted outline.
-              correctionStatus = "unavailable";
-              console.warn("[outline-from-recipe] optional continuity correction unavailable", error instanceof Error ? error.name : "unknown");
+              // Evaluate independent proposed changes locally, not with extra
+              // model calls. Require the exact original accepted movement
+              // identity, anchor, event AND consequence to survive.
+              const retains=(candidate:ReturnType<typeof replay>)=>{
+                const actual=new Map(candidate.tracker.accepted.map(m=>[m.id,stableJSONStringify(m)]));
+                return continuity.accepted.every(m=>actual.get(m.id)===stableJSONStringify(m));
+              };
+              let narrative=events;
+              const applied=new Map<string,SupportingReplacement>();
+              let candidate=replay(events,applied);
+              for(const [i,event] of corrected.entries()) {
+                if(event.event===events[i].event) continue;
+                const next=[...narrative]; next[i]=event;
+                const trial=replay(next,applied);
+                if(retains(trial)) {narrative=next;candidate=trial;correctedCoreEvents++;}
+              }
+              for(const [id,movement] of proposed) {
+                const next=new Map(applied);next.set(id,movement);
+                const trial=replay(narrative,next);
+                const priorAccepted=candidate.tracker.accepted;
+                const actual=new Map(trial.tracker.accepted.map(m=>[m.id,stableJSONStringify(m)]));
+                if(retains(trial) && priorAccepted.every(m=>actual.get(m.id)===stableJSONStringify(m)) &&
+                    trial.tracker.accepted.some(m=>m.id===id && m.event===movement.event.trim() && m.change===movement.change.trim())) {
+                  applied.set(id,movement);candidate=trial;
+                }
+              }
+              if(retains(candidate)) {
+                replacementCount=applied.size;
+                expanded=candidate.output;continuity=candidate.tracker;usedSupportingEvents=candidate.used;
+                correctionStatus=correctedCoreEvents||replacementCount?"applied":"no_usable_changes";
+              } else {correctedCoreEvents=0;correctionStatus="no_usable_changes";}
+              await persistCorrection(correctionStatus,observed);
             }
-          } else correctionStatus = "admitted_no_settled_artifact";
+          } catch (error) {
+            if (error instanceof SuggestionWorkerYield) throw error;
+            // Malformed settled artifact or unavailable optional work must
+            // not enter the user-facing failed/recover path.
+            correctionStatus = "unavailable";
+            console.warn("[outline-from-recipe] optional continuity correction unavailable", error instanceof Error ? error.name : "unknown");
+            observed=await lookup();
+            if(observed.disposition==="charged_without_artifact" || observed.disposition==="reconciliation_pending") correctionStatus=observed.disposition;
+            await persistCorrection(correctionStatus,observed);
+          }
         }
         diagnostics = markCompletedStage({ ...diagnostics, stage: "delegated_packaged", sectionContractValidated: true,
           automaticExpansion: "four_stage_section_development", fourStageSupportingMovements: usedSupportingEvents.size,
           semanticAssessment: "not_run", fourStageContinuity: { plannedFacts: plannedFacts.length,
             firstPass, correctionStatus, correctionTargets: rejected.length+coreIssues.length, correctedCoreEvents, replacementCount, unresolvedCoreIssues: Math.max(0,coreIssues.length-correctedCoreEvents),
-            remainingRejectedMovements: continuity.rejected.length, sectionsBelowMovementTarget: continuity.shortfalls,
+            remainingRejectedMovements: continuity.rejected.length, rejectedMovementRecords:originalRejected, normalizedOutOfOrder:originalNormalizedOrder, sectionsBelowMovementTarget: continuity.shortfalls,
+            quality_pending: correctionStatus!=="not_needed" && correctionStatus!=="applied" || coreIssues.length>correctedCoreEvents || continuity.rejected.length>0 || continuity.shortfalls.length>0,
             checkedMovements: continuity.checked, uncheckedMovements: continuity.unchecked,
             removedConflicts: continuity.issues, coverage: plannedFacts.length && continuity.checked && !continuity.unchecked ? "declared_state_only" : "partial_or_unavailable" } }, "expansion");
+        planningState={...planningState,fourStageDeliveryHash:await sha256Hex(stableJSONStringify(expanded))};
+        // Snapshot and receipt are atomic with the chosen artifact; status
+        // completion can be replayed without buying or losing narrative.
         await updateRun({ suggestions: expanded, diagnostics, planning_state: planningState });
+        latestProviderCandidate=latestValidSuggestions=expanded;
         await completeValidatedOutline(expanded, []);
         return;
       }

@@ -10109,8 +10109,9 @@ Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", ()
   assertEquals(fourStageCreativeBudget({ provider_model: "grok-4.7", max_output_tokens: 16000 } as any), 16000);
 });
 
-for (const effort of ["low", "medium", "high"] as const) {
-Deno.test("four stage fresh worker executes selected Grok effort and only Luna downstream: " + effort, async () => {
+for (const scenario of ["clean","unavailable","success","crash_before_dispatch","charged_without_artifact","malformed","settled_resume"] as const) {
+const effort = scenario==="clean"?"low":scenario==="unavailable"?"medium":"high";
+Deno.test("four stage durable correction: " + scenario, async () => {
   const full = await executableWorkerBody();
   const body = { ...full, planningPath: "legacy_v1", requestedFormat: "shortStory", modelID: DELEGATED_CREATIVE_MODEL,
     reasoningEffort: effort, outline_id: undefined } as any;
@@ -10122,7 +10123,7 @@ Deno.test("four stage fresh worker executes selected Grok effort and only Luna d
       const q = { select() { return q; }, eq(key: string, value: unknown) { filters[key] = value; return q; }, limit() { return q; },
         async maybeSingle() { return { error: null, data: ledger.get(String(filters.attempt_key ?? filters.action)) === filters.action &&
           filters.user_id === "user-worker" && filters.feature_run_id === "run-worker-fixture"
-          ? { status: "settled", usage_event_id: "usage", settled_charge_credits: 1 } : null }; } };
+          ? { attempt_key:String(filters.attempt_key??filters.action),status: "settled", usage_event_id: "usage", settled_charge_credits: 1 } : null }; } };
       return q;
     }
   }
@@ -10143,9 +10144,9 @@ Deno.test("four stage fresh worker executes selected Grok effort and only Luna d
     assertEquals(req.model.id, stage === "creative" ? DELEGATED_CREATIVE_MODEL : "gpt-6-luna");
     assertEquals(req.providerOptions.reasoningEffort, stage === "creative" ? effort : stage === "packaging" ? "low" : "medium");
     assertEquals(req.usageContext.effectiveRequestConfiguration.reasoningEffort, req.providerOptions.reasoningEffort);
-    if (stage === "continuity_correction" && effort === "medium") throw new Error("fixture correction unavailable");
+    if (stage === "continuity_correction" && scenario === "unavailable") throw new Error("fixture correction unavailable");
     const raw = stage === "creative" ? creative : stage === "allocation" ? allocation : stage === "packaging" ? (effort === "low" ? JSON.stringify(slots.slice(0, 1)) : JSON.stringify({allocation:slots,facts:[fact],coreIssues:[]}))
-      : stage === "continuity_correction" ? JSON.stringify({corePatches:[],replacements:[{id:slots[0].sectionID+":0",beforeEventID:"E001",event:"New supporting event 0",change:"New supporting change 0",claims:[],stateChanges:[]}]})
+      : stage === "continuity_correction" ? (scenario==="malformed"?"not json":JSON.stringify({corePatches:[],replacements:[{id:slots[0].sectionID+":0",beforeEventID:"E001",event:"New supporting event 0",change:"New supporting change 0",claims:[],stateChanges:[]}]}))
       : JSON.stringify(slots.map((slot, i) => ({ sectionID: slot.sectionID, movements: [{ beforeEventID: slot.eventIDs[0],
         event: effort !== "low" && i === 0 ? "Helen dresses her burned hands." : "New supporting event " + i, change: "New supporting change " + i,
         claims: effort !== "low" && i === 0 ? [{reference:fact.reference,fact:fact.fact}] : [],stateChanges:[] }] })));
@@ -10160,31 +10161,54 @@ Deno.test("four stage fresh worker executes selected Grok effort and only Luna d
     db.row.credit_cost_charged++;
     return { featureResult: result, providerResult: provider, charged: true, actualCharge: 1, remainingCredits: 99 };
   };
-  for (let i = 0; i < 6 && db.row.status === "pending"; i++) {
-    await runSuggestionJob("run-worker-fixture", body, "user-worker", "test-key", 0, "Bearer worker-token", {
-      db, model: models.creative, delegatedModels: models, provider: {}, creditStore: {}, billableLLM: billable as any, scheduleContinuation: async () => {},
-    });
+  const correctionAction="outline-suggestions-delegated-continuity_correction";
+  const run=()=>runSuggestionJob("run-worker-fixture",body,"user-worker","test-key",0,"Bearer worker-token",{db,model:models.creative,delegatedModels:models,provider:{},creditStore:{},billableLLM:billable as any,scheduleContinuation:async()=>{}});
+  for(let i=0;i<8&&db.row.status==="pending";i++) {
+    if(actions.length===4 && scenario==="crash_before_dispatch") db.row.planning_state.fourStageCorrection={version:1,phase:"ready",logicalStageKey:"run-worker-fixture:"+correctionAction};
+    if(actions.length===4 && scenario==="charged_without_artifact") {
+      db.row.planning_state.fourStageCorrection={version:1,phase:"ready",logicalStageKey:"run-worker-fixture:"+correctionAction};
+      ledger.set(correctionAction,correctionAction);
+    }
+    await run();
   }
   assertEquals(db.row.status, "completed", db.row.error ?? "no error");
   assertEquals(actions, ["outline-suggestions-delegated-creative", "outline-suggestions-delegated-allocation",
-    "outline-suggestions-delegated-packaging", "outline-suggestions-delegated-expansion_001", ...(effort === "low" ? [] : ["outline-suggestions-delegated-continuity_correction"])]);
+    "outline-suggestions-delegated-packaging", "outline-suggestions-delegated-expansion_001", ...(scenario==="clean"||scenario==="charged_without_artifact"?[]:[correctionAction])]);
   assertEquals(db.row.suggestions.map((section: any) => section.sectionID), slots.map((slot) => slot.sectionID));
   assertEquals(db.row.diagnostics.fourStageExpandedSections, 2);
   if (effort === "low") {
     assertEquals(db.row.diagnostics.fourStagePackagingNormalization.source, "locked_allocation");
     assertEquals(db.row.diagnostics.fourStagePackagingNormalization.preservedSectionCount, 2);
   }
-  if (effort === "medium") {
+  if (["unavailable","charged_without_artifact","malformed"].includes(scenario)) {
     assertEquals(db.row.suggestions[0].expandedSummary,db.row.suggestions[0].coreSummary);
-    assertEquals(db.row.diagnostics.fourStageContinuity.correctionStatus,"unavailable");
+    assertEquals(db.row.diagnostics.fourStageContinuity.correctionStatus,scenario==="charged_without_artifact"?"charged_without_artifact":"unavailable");
+    assertEquals(db.row.diagnostics.fourStageContinuity.quality_pending,true);
   } else assertStringIncludes(db.row.suggestions[0].expandedSummary, "New supporting event 0");
-  if (effort === "high") {
+  if (["success","crash_before_dispatch","settled_resume"].includes(scenario)) {
     assertEquals(db.row.diagnostics.fourStageContinuity.firstPass.rejectedMovements,1);
     assertEquals(db.row.diagnostics.fourStageContinuity.replacementCount,1);
     assertEquals(db.row.diagnostics.fourStageContinuity.correctionStatus,"applied");
   }
   assertStringIncludes(db.row.suggestions[1].expandedSummary,"New supporting event 1");
   assertEquals(db.row.suggestions[0].coreSummary, "Opening event\nOpening change");
+  if(scenario==="settled_resume"||scenario==="charged_without_artifact") {
+    const delivered=structuredClone(db.row.suggestions);
+    const calls=actions.length;
+    // Simulate interruption after settlement but before final delivery checkpoint.
+    delete db.row.planning_state.fourStageDeliveryHash;
+    db.row.status="pending";db.row.lease_owner=null;db.row.lease_expires_at=null;
+    await run();
+    assertEquals(db.row.status,"completed");
+    assertEquals(actions.length,calls);
+    assertEquals(db.row.suggestions,delivered);
+    // Simulate interruption after delivery snapshot but before status completion.
+    db.row.status="pending";db.row.lease_owner=null;db.row.lease_expires_at=null;
+    await run();
+    assertEquals(db.row.status,"completed");
+    assertEquals(actions.length,calls);
+    assertEquals(db.row.suggestions,delivered);
+  }
 });
 }
 
@@ -10259,4 +10283,27 @@ Deno.test("bounded missing-development correction fills a gap without reordering
   assertStringIncludes(result[1].expandedSummary!,replacement.event);
   assertEquals(result[1].coreSummary,locked[1].coreSummary);
   assertEquals(t.shortfalls.length,0);
+});
+
+Deno.test("out-of-order supporting movements normalize at their owned anchors and record invalid anchors",()=>{
+  const req={...sparseRequest,requestedFormat:"shortStory"} as any;
+  const required=deriveRecipeObligations(req.recipe).filter(r=>r.required).map(r=>r.id).join(",")||"-";
+  const events=parseFourStageCreative("E001 | Helen finds a key. | She owns it.\nE002 | Helen opens the gate. | Ink escapes.\nE003 | Helen leaves. | The meeting ends.");
+  const slots=parseFourStageAllocation(req,events,"0 | scene | thirdPersonLimited | Gate | E001,E002 | - | "+required+"\n1 | scene | thirdPersonLimited | Exit | E003 | - | -");
+  const locked=packageFourStageAllocation(req,events,slots,JSON.stringify(slots));
+  const t=new PlannedContinuityTracker(events,[]);
+  const row={sectionID:slots[0].sectionID,movements:[
+    {beforeEventID:"E002",event:"Helen checks the lock.",change:"She finds the opening."},
+    {beforeEventID:"E001",event:"Helen searches the room.",change:"She spots a drawer."},
+    {beforeEventID:"E003",event:"Helen finds a second lock.",change:"She investigates."}
+  ]};
+  const result=applyFourStageExpansion(events,slots,locked,0,JSON.stringify([row]),new Set(),t);
+  assertEquals(t.normalizedOrder.length,1);
+  assertEquals(t.rejected.length,1);
+  assertEquals(t.rejected[0].sourceAnchor,"E003");
+  assertEquals(t.rejected[0].eventID,"E002");
+  assertEquals(t.accepted.map(m=>m.eventID),["E001","E002"]);
+  assertEquals(result[0].coreSummary,locked[0].coreSummary);
+  assertStringIncludes(result[0].expandedSummary!,"Helen searches the room.");
+  assertStringIncludes(result[0].expandedSummary!,"Helen checks the lock.");
 });
