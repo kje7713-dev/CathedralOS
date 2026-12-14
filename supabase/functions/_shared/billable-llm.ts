@@ -600,7 +600,12 @@ export async function runBillableLLM<T>(
   if (reportedCostDiscrepancyUsd != null && Math.abs(reportedCostDiscrepancyUsd) > 0.01) {
     console.error(`[billable-llm] provider cost discrepancy model=${providerResult.modelName} reported=${providerResult.providerCostUsd} calculated=${calculatedCogsUsd}`);
   }
-  await updateProviderAttempt(deps.adminClient, attemptID, { status: "provider_succeeded", provider_completed_at: new Date().toISOString(), model_name: providerResult.modelName, input_tokens: providerResult.inputTokens, output_tokens: providerResult.outputTokens, cached_input_tokens: providerResult.cachedInputTokens, cache_write_input_tokens: providerResult.cacheWriteInputTokens, provider_cogs_cents: providerCogsSnapshot.providerCogsCents, metadata: { ...providerAttemptResponseMetadata(req, providerResult), providerCostReconciliation: { reportedCostUsd: providerResult.providerCostUsd ?? null, calculatedCogsUsd, discrepancyUsd: reportedCostDiscrepancyUsd } } });
+  const deferredOutlineCheckpoint = req.purpose === "outline-suggestion" &&
+    req.action.startsWith("outline-suggestions-delegated-") && !!req.beforeSettlement;
+  const providerSuccessPatch = { status: "provider_succeeded", provider_completed_at: new Date().toISOString(), model_name: providerResult.modelName, input_tokens: providerResult.inputTokens, output_tokens: providerResult.outputTokens, cached_input_tokens: providerResult.cachedInputTokens, cache_write_input_tokens: providerResult.cacheWriteInputTokens, provider_cogs_cents: providerCogsSnapshot.providerCogsCents };
+  if (!deferredOutlineCheckpoint) {
+    await updateProviderAttempt(deps.adminClient, attemptID, { ...providerSuccessPatch, metadata: { ...providerAttemptResponseMetadata(req, providerResult), providerCostReconciliation: { reportedCostUsd: providerResult.providerCostUsd ?? null, calculatedCogsUsd, discrepancyUsd: reportedCostDiscrepancyUsd } } });
+  }
   const preCallbackUsage: GenerationUsage = {
     uncachedInputTokens: Math.max(0, totalProviderInput - providerCached - providerCacheWrite),
     cachedInputTokens: providerCached,
@@ -821,6 +826,14 @@ export async function runBillableLLM<T>(
         error,
       );
     }
+  }
+
+  // For delegated outlines, beforeSettlement writes the validated artifact and
+  // exact settlement payload. Marking the attempt provider_succeeded only
+  // after that write closes the crash window where providerResponse existed
+  // but the replayable settlement checkpoint did not.
+  if (deferredOutlineCheckpoint) {
+    await updateProviderAttempt(deps.adminClient, attemptID, providerSuccessPatch);
   }
 
   const rpcResult = await (deps.adminClient as unknown as {

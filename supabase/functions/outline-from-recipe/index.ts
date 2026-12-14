@@ -8744,7 +8744,7 @@ export async function runSuggestionJob(
         }
         validate?.(artifact.content,artifact.finishReason);
         if(!await holisticCheckpointSettled(db,userId,runId,artifact.attemptKey,action)) {
-          if(!["provider_succeeded","settlement_failed"].includes(row.status)) throw new Error("Delegated settlement status unresolved; no duplicate dispatch");
+          if(!["started","provider_succeeded","settlement_failed"].includes(row.status)) throw new Error("Delegated settlement status unresolved; no duplicate dispatch");
           const result=await db.rpc("settle_outline_provider_attempt",payload);
           if(result.error) {
             if(/insufficient credits/i.test(result.error.message??""))
@@ -8793,8 +8793,12 @@ export async function runSuggestionJob(
               const attempt=await db.from("generation_provider_attempts").select("metadata,status")
                 .eq("id",context.attemptID).eq("attempt_key",context.attemptKey).eq("feature_run_id",runId)
                 .eq("user_id",userId).eq("purpose","outline-suggestion").eq("action",action).maybeSingle();
-              if(attempt.error || !attempt.data || attempt.data.status!=="provider_succeeded") throw new Error("Cannot verify private outline attempt");
-              const saved=await db.from("generation_provider_attempts").update({metadata:{...(attempt.data.metadata??{}),delegatedSettlement:{
+              if(attempt.error || !attempt.data || !["started","provider_succeeded"].includes(attempt.data.status)) throw new Error("Cannot verify private outline attempt");
+              const saved=await db.from("generation_provider_attempts").update({metadata:{...(attempt.data.metadata??{}),providerResponse:{
+                content:providerResult.content,modelName:providerResult.modelName,inputTokens:providerResult.inputTokens,
+                outputTokens:providerResult.outputTokens,cachedInputTokens:providerResult.cachedInputTokens,
+                cacheWriteInputTokens:providerResult.cacheWriteInputTokens,finishReason:providerResult.finishReason??null,
+              },delegatedSettlement:{
                 version:1,artifact,payload,payloadHash:await sha256Hex(stableJSONStringify(payload)),
               }}}).eq("id",context.attemptID).eq("attempt_key",context.attemptKey).eq("feature_run_id",runId)
                 .eq("user_id",userId).eq("purpose","outline-suggestion").eq("action",action)

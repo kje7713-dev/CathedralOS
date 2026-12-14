@@ -1708,7 +1708,7 @@ Deno.test("semantic verification rejection persists validation diagnostics witho
 
 Deno.test("outline settlement waits for the durable feature checkpoint", async () => {
   const events: string[] = [];
-  const attempt = { id: "checkpoint-attempt", metadata: {} as Record<string, unknown> };
+  const attempt = { id: "checkpoint-attempt", status: "started", metadata: {} as Record<string, unknown> };
   const admin = {
     from: (table: string) => {
       if (table !== "generation_provider_attempts") {
@@ -1739,15 +1739,18 @@ Deno.test("outline settlement waits for the durable feature checkpoint", async (
   };
   const request = makeRequest({
     purpose: "outline-suggestion",
+    action: "outline-suggestions-delegated-creative",
     usageContext: { ...makeRequest().usageContext, featureRunID: "00000000-0000-0000-0000-0000000000cc", logicalStageKey: "checkpoint" },
     beforeSettlement: async () => {
       events.push("checkpoint");
+      assertEquals(attempt.status, "started");
       attempt.metadata.checkpointed = true;
     },
   });
   await runBillableLLM(request, { adminClient: admin, provider: { complete: () => Promise.resolve(makeLLMResponse()) }, creditStore: makeCreditStore() });
   assertEquals(events, ["checkpoint", "settlement"]);
   assertEquals(attempt.metadata.checkpointed, true);
+  assertEquals(attempt.status, "provider_succeeded");
 });
 
 Deno.test("outline checkpoint validation failure does not settle", async () => {
