@@ -10115,7 +10115,9 @@ Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", ()
   assertStringIncludes(creative.system, "Do not funnel every conflict through a single institution");
   assertStringIncludes(creative.system, "Actively develop the absurdity, darkness, humor, wonder");
   assertStringIncludes(creative.system, "emotional or conceptual aftershock");
-  assertStringIncludes(creative.system, "Otherwise the rating is a permission/ceiling");
+  assertStringIncludes(creative.system, "positive creative direction, not merely a permission ceiling");
+  assertStringIncludes(creative.system, "Choose the story\u0027s defining payoff and its lasting consequences");
+  assertStringIncludes(creative.system, "STORY NON-NEGOTIABLE MUST-DOS (creative commitments)");
   assertStringIncludes(creative.system, "non-graphic at the outline stage");
   for (const focus of ["none", "primary"]) {
     const relationshipReq = { ...req, recipe: { ...req.recipe, project: {
@@ -10126,9 +10128,23 @@ Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", ()
     const relationshipPrompt = buildFourStageCreativePrompt(relationshipReq, 16000);
     assertStringIncludes(relationshipPrompt.system, "Relationship focus: " + focus);
     assertStringIncludes(relationshipPrompt.system, "Selected intimacy rating: open_door");
+    assertStringIncludes(relationshipPrompt.system, "plan at least one meaningful consensual adult intimate encounter as an actual on-page story event");
+    assertStringIncludes(relationshipPrompt.system, "relationship focus determines prominence");
     assertEquals(relationshipPrompt.system.includes("TEST_PRIVATE_MILESTONE_ROLE"), false);
     assertEquals(JSON.parse(relationshipPrompt.user).storyShape.beats, undefined);
   }
+  const mustDoReq = { ...req, recipe: { ...req.recipe,
+    storyNonNegotiables: ["A surprise coronation", "Three distinct betrayals"],
+    project: { ...req.recipe.project, contentRating: "18_plus", intimacyRating: "unspecified" },
+  } };
+  const mustDoPrompt = buildFourStageCreativePrompt(mustDoReq, 32000);
+  const mustDos = deriveRecipeObligations(mustDoReq.recipe).filter((item) => item.classification === "story_non_negotiable");
+  assertEquals(mustDos.length, 2);
+  assertStringIncludes(mustDoPrompt.system, mustDos[0].id + " MUST DO: A surprise coronation");
+  assertStringIncludes(mustDoPrompt.system, mustDos[1].id + " MUST DO: Three distinct betrayals");
+  assertStringIncludes(mustDoPrompt.system, "recurring or quantified requirements across distinct consequential movements");
+  assertStringIncludes(mustDoPrompt.system, "If unspecified, follow the recipe and genre without requiring an intimacy milestone");
+  assertStringIncludes(mustDoPrompt.system, "Return story events only, never an audit, requirement IDs or technical metadata");
   assertStringIncludes(creative.system, "within applicable content constraints");
   assertEquals(allocation.system.includes("a character arc need not be a redemption arc"), false);
   assertEquals(packaging.system.includes("a character arc need not be a redemption arc"), false);
