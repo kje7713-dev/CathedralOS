@@ -1785,3 +1785,45 @@ Deno.test("outline checkpoint validation failure does not settle", async () => {
   assertEquals(settlements, 0);
   assertEquals(attempt.status, "feature_persistence_failed");
 });
+
+Deno.test("outline actual usage above affordable preflight checkpoints exact unsettled debit before returning credit pause", async () => {
+  const attempt:Record<string,unknown>={id:"overrun-attempt"};
+  const events:string[]=[];
+  let savedPayload:Record<string,unknown>|undefined;
+  let providerCalls=0;
+  const admin={
+    from:(_table:string)=>({update:(patch:Record<string,unknown>)=>({eq:(_column:string,_value:unknown)=>{Object.assign(attempt,patch);return Promise.resolve({data:null,error:null});}})}),
+    rpc:async(name:string,params:Record<string,unknown>)=>{
+      if(name==="get_outline_stage_totals")return {data:[{raw_charge_credits:0,settled_charge_credits:0}],error:null};
+      if(name==="begin_outline_provider_attempt")return {data:[{attempt_id:"overrun-attempt",attempt_key:"overrun:attempt:1",attempt_ordinal:1}],error:null};
+      if(name==="settle_outline_provider_attempt"){
+        events.push("settle");assertEquals(params,savedPayload);
+        assertEquals(params.p_output_tokens,20000);
+        assertEquals(params.p_charge_credits,82);
+        assertEquals(params.p_attempt_key,"overrun:attempt:1");
+        return {data:null,error:{message:"insufficient credits"}};
+      }
+      if(name==="reconcile_outline_provider_attempts")return {data:null,error:null};
+      throw new Error("unexpected RPC "+name);
+    },
+  };
+  const request=makeRequest({
+    purpose:"outline-suggestion",model:EXACT_BILLING_MODEL,maxOutputTokens:32000,
+    preflightUsageOverride:{uncachedInputTokens:1000,cachedInputTokens:0,cacheWriteInputTokens:0,outputTokens:1000,toolCostUsd:0},
+    usageContext:{...makeRequest().usageContext,featureRunID:"00000000-0000-0000-0000-0000000000cc",logicalStageKey:"overrun"},
+    beforeSettlement:async(_feature,_provider,context)=>{
+      events.push("checkpoint");
+      savedPayload=structuredClone(context.settlementPayload!);
+    },
+  });
+  const error=await assertRejects(()=>runBillableLLM(request,{
+    adminClient:admin,creditStore:makeCreditStore({availableCredits:10}),
+    provider:{complete:async(_messages,maxOutput)=>{providerCalls++;assertEquals(maxOutput,32000);return makeLLMResponse({inputTokens:1000,outputTokens:20000,totalTokens:21000});}},
+  }),BillableLLMError);
+  assertEquals(error.code,"insufficient_credits");
+  assertEquals((error.details as any).settlementPending,true);
+  assertEquals(events,["checkpoint","settle"]);
+  assertEquals(providerCalls,1);
+  assertEquals(attempt.status,"settlement_failed");
+  assertEquals(attempt.calculated_charge_credits,82);
+});

@@ -1343,6 +1343,8 @@ final class DataDurabilityCoordinator: ObservableObject {
     /// The server checkpoint is still resumable; keep it visible so the user
     /// can resume the same run rather than starting a fresh request.
     static func hasRecoverableSuggestionCheckpoint(_ job: OutlineSuggestionJob) -> Bool {
+        if job.status == "paused_insufficient_credits", job.errorCode == "insufficient_credits",
+           case let .string(nextAction)? = job.planningState?["nextAction"], !nextAction.isEmpty { return true }
         if hasPaidSavedSuggestionWork(job) { return true }
         guard job.status == "failed",
               (job.creditCostCharged ?? 0) > 0,
@@ -1810,7 +1812,7 @@ final class DataDurabilityCoordinator: ObservableObject {
                     suggestionRunRevision &+= 1
                     suggestionPollingTasks[metadata.projectID] = nil
                     return
-                case "failed":
+                case "failed", "paused_insufficient_credits":
                     if Self.shouldRecoverPaidSuggestionCheckpoint(job) {
                         metadata.status = "recovery_pending"
                         metadata.runID = nil

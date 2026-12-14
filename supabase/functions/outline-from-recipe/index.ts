@@ -1809,7 +1809,7 @@ type SuggestionLLMCall = (
   validateResponse?: (content: string, finishReason?: string) => unknown | Promise<unknown>,
   stageModel?: GenerationModel,
   callIdentity?: string,
-  beforeSettlement?: (content: string, providerResult: any, context: { attemptKey: string; attemptID: string | null }) => Promise<void>,
+  beforeSettlement?: (content: string, providerResult: any, context: { attemptKey: string; attemptID: string | null; settlementPayload?: Record<string, unknown> }) => Promise<void>,
   beforeValidation?: (providerResult: any, context: { attemptKey: string; attemptID: string | null }) => Promise<void>,
 ) => Promise<SuggestionLLMResult>;
 
@@ -3803,9 +3803,10 @@ export function isRetryableInsufficientCreditFailure(run: {
   error_code?: unknown;
   credit_cost_charged?: unknown;
   planning_state?: unknown;
+  diagnostics?: any;
 }): boolean {
   if (run.status !== "failed" || run.error_code !== "insufficient_credits") return false;
-  if (!(Number(run.credit_cost_charged ?? 0) > 0)) return false;
+  if (!(Number(run.credit_cost_charged ?? 0) > 0) && run.diagnostics?.stage !== "paused_insufficient_credits") return false;
   const planningState = run.planning_state;
   if (!planningState || typeof planningState !== "object" || Array.isArray(planningState)) return false;
   const nextAction = (planningState as { nextAction?: unknown }).nextAction;
@@ -7830,13 +7831,14 @@ export async function loadAuthoritativeSuggestionRun(db: any, runID: string): Pr
 }
 
 export function suggestionRunResponse(run: any): Record<string, unknown> {
+  const creditPaused = run.status === "failed" && run.error_code === "insufficient_credits" && run.diagnostics?.stage === "paused_insufficient_credits";
   const billingUnresolved = run.status === "failed" &&
     typeof run.error === "string" &&
     run.error.includes("Billing reconciliation is unresolved");
   return {
     run_id: run.id,
-    status: run.status,
-    suggestions: run.suggestions,
+    status: creditPaused ? "paused_insufficient_credits" : run.status,
+    suggestions: creditPaused ? [] : run.suggestions,
     warnings: run.warnings,
     errorCode: run.error_code,
     error: run.error,
@@ -8400,7 +8402,7 @@ export async function runSuggestionJob(
           promptCacheKey: stageModel.cacheMode === "none" ? undefined : promptCacheKey,
         },
         providerAttemptMetadata,
-        captureProviderResponse: action === "outline-semantic-verification",
+        captureProviderResponse: action === "outline-semantic-verification" || (delegatedV4 && action.startsWith("outline-suggestions-delegated-")),
         stablePrefixHash,
         usageContext: {
           generationLengthMode: "outline",
@@ -8700,6 +8702,60 @@ export async function runSuggestionJob(
         delegatedModels: expected };
       await updateRun({ story_material: material, diagnostics });
       await persistPlanningProvenance(db, body, runId, material, provenance);
+      // New four-stage artifacts are private until their exact usage settles.
+      // The physical attempt is the authority, including after a worker dies
+      // between settlement and publishing the paid run checkpoint.
+      const stageAttempt = (stage: string) => db.from("generation_provider_attempts")
+        .select("attempt_key,status,metadata,model_name,usage_event_id,settled_charge_credits")
+        .eq("feature_run_id",runId).eq("user_id",userId).eq("purpose","outline-suggestion")
+        .eq("action","outline-suggestions-delegated-"+stage)
+        .order("attempt_ordinal",{ascending:false}).limit(1).maybeSingle();
+      const promotePaidStage = async (stage:string,artifact:Artifact,raw:Artifact=artifact) => {
+        const field="delegatedArtifact_"+stage,rawField="delegatedRawArtifact_"+stage;
+        const priorRaw=planningState[rawField] as Artifact[]|undefined;
+        planningState={...planningState,[field]:artifact,[rawField]:[...(priorRaw??[]).filter(a=>a.attemptKey!==raw.attemptKey),raw],
+          phase:"delegated_"+stage+"_received"};
+        diagnostics=markMeaningfulProgress(markCompletedStage(diagnostics,stage),"delegated:"+stage+":"+artifact.hash);
+        await updateRun({planning_state:planningState,diagnostics});
+        return artifact;
+      };
+      const restorePrivateStage = async (stage:string,stageModel:GenerationModel,
+        validate?: (content:string,finishReason?:string)=>unknown):Promise<Artifact|undefined> => {
+        const action="outline-suggestions-delegated-"+stage;
+        const lookup=await stageAttempt(stage);
+        if(lookup.error) throw new Error("Could not inspect delegated billing checkpoint");
+        const row=lookup.data;
+        const checkpoint=row?.metadata?.delegatedSettlement;
+        if(!checkpoint) {
+          if(row && ["provider_succeeded","settlement_failed"].includes(row.status) && stage!=="continuity_correction")
+            throw new Error("Existing provider usage has no verified settlement checkpoint; no duplicate dispatch");
+          return undefined;
+        }
+        const artifact=checkpoint.artifact as Artifact;
+        const payload=checkpoint.payload as Record<string,unknown>;
+        if(checkpoint.version!==1 || !artifact || !payload || artifact.modelID!==stageModel.id ||
+          artifact.attemptKey!==row.attempt_key || typeof artifact.content!=="string" ||
+          artifact.hash!==await sha256Hex(artifact.content) || checkpoint.payloadHash!==await sha256Hex(stableJSONStringify(payload)) ||
+          payload.p_user_id!==userId || payload.p_feature_run_id!==runId || payload.p_attempt_key!==artifact.attemptKey ||
+          payload.p_action!==action || payload.p_purpose!=="outline-suggestion" || payload.p_attempt_outcome!=="settled" ||
+          payload.p_model_name!==row.model_name || typeof payload.p_charge_credits!=="number" ||
+          !Number.isFinite(payload.p_charge_credits) || payload.p_charge_credits<0) {
+          throw new Error("Invalid delegated settlement checkpoint; no duplicate dispatch");
+        }
+        validate?.(artifact.content,artifact.finishReason);
+        if(!await holisticCheckpointSettled(db,userId,runId,artifact.attemptKey,action)) {
+          if(!["provider_succeeded","settlement_failed"].includes(row.status)) throw new Error("Delegated settlement status unresolved; no duplicate dispatch");
+          const result=await db.rpc("settle_outline_provider_attempt",payload);
+          if(result.error) {
+            if(/insufficient credits/i.test(result.error.message??""))
+              throw new BillableLLMError("insufficient_credits","Add credits to settle the saved outline response.",{requiredCredits:payload.p_charge_credits,attemptKey:artifact.attemptKey,settlementPending:true});
+            throw new BillableLLMError("credit_charge_failed","Saved outline settlement remains unresolved.",result.error);
+          }
+          if(!result.data?.[0] || !await holisticCheckpointSettled(db,userId,runId,artifact.attemptKey,action))
+            throw new BillableLLMError("credit_charge_failed","Saved outline settlement could not be verified.");
+        }
+        return await promotePaidStage(stage,artifact);
+      };
       const getStage = async (stage: string, stageModel: GenerationModel, prompt: { system: string; user: string }, output: number,
         validate?: (content: string, finishReason?: string) => unknown): Promise<Artifact> => {
         const action = "outline-suggestions-delegated-" + stage;
@@ -8714,6 +8770,10 @@ export async function runSuggestionJob(
           validate?.(stored.content, stored.finishReason);
           return stored;
         }
+        if(fourStage) {
+          const restored=await restorePrivateStage(stage,stageModel,validate);
+          if(restored) return restored;
+        }
         // An absent artifact with an already-settled stage is not permission
         // to buy the same stage again. The worker lease serializes admission.
         const prior = await db.from("generation_provider_attempts").select("status,usage_event_id,settled_charge_credits")
@@ -8727,18 +8787,28 @@ export async function runSuggestionJob(
           async (content, providerResult, context) => {
             const artifact: Artifact = { content, hash: await sha256Hex(content), attemptKey: context.attemptKey,
               finishReason: providerResult.finishReason, modelID: stageModel.id };
+            if(fourStage) {
+              if(!context.settlementPayload || !context.attemptID) throw new Error("Missing exact outline settlement payload");
+              const payload=JSON.parse(JSON.stringify(context.settlementPayload)) as Record<string,unknown>;
+              const attempt=await db.from("generation_provider_attempts").select("metadata,status")
+                .eq("id",context.attemptID).eq("attempt_key",context.attemptKey).eq("feature_run_id",runId)
+                .eq("user_id",userId).eq("purpose","outline-suggestion").eq("action",action).maybeSingle();
+              if(attempt.error || !attempt.data || attempt.data.status!=="provider_succeeded") throw new Error("Cannot verify private outline attempt");
+              const saved=await db.from("generation_provider_attempts").update({metadata:{...(attempt.data.metadata??{}),delegatedSettlement:{
+                version:1,artifact,payload,payloadHash:await sha256Hex(stableJSONStringify(payload)),
+              }}}).eq("id",context.attemptID).eq("attempt_key",context.attemptKey).eq("feature_run_id",runId)
+                .eq("user_id",userId).eq("purpose","outline-suggestion").eq("action",action)
+                .eq("status","provider_succeeded").select("id").maybeSingle();
+              assertDurableUpdateSucceeded(saved,"private outline settlement checkpoint");
+              return;
+            }
             planningState = { ...planningState, [field]: artifact, phase: "delegated_" + stage + "_received" };
             await updateRun({ planning_state: planningState, diagnostics });
-          }, fourStage ? async (providerResult, context) => {
-            // Capture the actual response even if the feature validator later
-            // rejects it. Keep it distinct from the validated paid artifact.
-            const raw: Artifact = { content: providerResult.content, hash: await sha256Hex(providerResult.content),
-              attemptKey: context.attemptKey, finishReason: providerResult.finishReason, modelID: stageModel.id };
-            const rawField = "delegatedRawArtifact_" + stage;
-            const priorRaw = planningState[rawField] as Artifact[] | undefined;
-            planningState = { ...planningState, [rawField]: [...(priorRaw ?? []).filter((item) => item.attemptKey !== raw.attemptKey), raw] };
-            await updateRun({ planning_state: planningState, diagnostics });
-          } : undefined);
+          });
+        if(fourStage) {
+          const restored=await restorePrivateStage(stage,stageModel,validate);
+          if(!restored) throw new BillableLLMError("credit_charge_failed","Outline settlement checkpoint missing.");
+        }
         const received = planningState[field] as Artifact | undefined;
         if (!received) throw new Error("Delegated response was not checkpointed");
         diagnostics = markMeaningfulProgress(markCompletedStage(diagnostics, stage), "delegated:" + stage + ":" + received.hash);
@@ -8880,6 +8950,7 @@ export async function runSuggestionJob(
             }};
             await updateRun({planning_state:planningState});
           };
+          if(!planningState.delegatedArtifact_continuity_correction) await restorePrivateStage("continuity_correction",models.development);
           let observed=await lookup();
           if (observed.disposition==="dispatch" && workerSlice.dispatchCount>0) throw new SuggestionWorkerYield();
           try {
@@ -8900,7 +8971,7 @@ export async function runSuggestionJob(
                     affectedSections:expanded.filter(section=>rejected.some(r=>r.sectionID===section.sectionID))}),
                 },cappedDelegatedBudget(models.development,8_000));
               } catch(error) {
-                if(error instanceof SuggestionWorkerYield) throw error;
+                if(error instanceof SuggestionWorkerYield || (error instanceof BillableLLMError && error.code==="insufficient_credits" && (error.details as any)?.settlementPending)) throw error;
                 console.warn("[outline-from-recipe] optional correction dispatch unavailable",error instanceof Error?error.name:"unknown");
               }
               observed=await lookup();
@@ -8955,7 +9026,7 @@ export async function runSuggestionJob(
               await persistCorrection(correctionStatus,observed);
             }
           } catch (error) {
-            if (error instanceof SuggestionWorkerYield) throw error;
+            if (error instanceof SuggestionWorkerYield || (error instanceof BillableLLMError && error.code==="insufficient_credits" && (error.details as any)?.settlementPending)) throw error;
             // Malformed settled artifact or unavailable optional work must
             // not enter the user-facing failed/recover path.
             correctionStatus = "unavailable";
@@ -10266,6 +10337,23 @@ export async function runSuggestionJob(
       );
       return;
     }
+    if(err instanceof BillableLLMError && err.code==="insufficient_credits" && planningState.delegatedContractVersion===FOUR_STAGE_CONTRACT_VERSION) {
+      const details=(err.details??{}) as Record<string,unknown>;
+      const settledCredits=await reconcileExhaustedSuggestionBilling(db,{id:runId,credit_cost_charged:claimedRun.credit_cost_charged});
+      let balance=details.availableCredits??claimedRun.remaining_credits??null;
+      try { balance=availableCredits(await (dependencies.creditStore??new SupabaseCreditStore(db)).loadOrDefault(userId)); } catch (_) { /* preserve the pause even if balance read is unavailable */ }
+      // Existing database status vocabulary is retained; the API maps this
+      // explicit nonterminal credit pause to paused_insufficient_credits.
+      // No watchdog retry, no finished timestamp, no unpaid artifact exposed.
+      await updateRun({status:"failed",error_code:"insufficient_credits",error:"Add credits to continue your saved outline.",
+        completed_at:null,lease_owner:null,lease_expires_at:null,
+        suggestions:latestValidSuggestions,planning_state:planningState,remaining_credits:balance,
+        diagnostics:{...diagnostics,stage:"paused_insufficient_credits",creditPause:{
+          stage:diagnostics.stage,requiredCredits:details.requiredCredits??null,availableCredits:balance,
+          attemptKey:details.attemptKey??null,settlementPending:details.settlementPending===true,settledCredits,
+        }}});
+      return;
+    }
     const integratedTechnicalRecoveryError = err instanceof OutlineOutputExhaustedError ||
       (err instanceof ProviderError && (err.errorCode === "provider_timeout" || err.errorCode === "provider_overloaded"));
     if (integratedTechnicalRecoveryError && activeBoundedExtraction?.mode === "sections" && activeBoundedExtraction.batchID && await subdivideExtractionBatch(
@@ -10755,7 +10843,7 @@ export async function handleOutlineSuggestionRequest(
         };
         run = (result.data ?? []).find((candidate: any) => {
           const candidateLineage = String(candidate.request_json?.project_lineage_id ?? "").toLowerCase();
-          return Number(candidate.credit_cost_charged ?? 0) > 0 &&
+          return (Number(candidate.credit_cost_charged ?? 0) > 0 || isRetryableInsufficientCreditFailure(candidate)) &&
             (recoverableCodes.has(candidate.error_code) || isRetryablePlanningCheckpointFailure(candidate)) &&
             recoverableActions(candidate.planning_state) &&
             (!projectLineageID || candidateLineage === projectLineageID);
