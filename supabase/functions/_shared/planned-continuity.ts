@@ -10,6 +10,8 @@ export type PlannedClaim = Pick<PlannedFact, "reference" | "fact">;
 export type NarrativeEvent = { id: string; event: string; change: string };
 export type PlannedContinuity = { version: 1; entry: PlannedFact[]; changes: PlannedFact[] };
 export type ContinuityIssue = { eventID: string; reference: string; reason: string };
+export type RejectedMovement = { id: string; sectionID: string; eventID: string; event: string; change: string; reason: string };
+export type CoreContinuityIssue = { eventID: string; evidence: string; earlierEventID: string; earlierEvidence: string; reason: string };
 const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
 const norm = (x: string) => x.trim().replace(/\s+/g, " ").toLowerCase();
 const referenceOK = (x: unknown): x is string =>
@@ -42,6 +44,8 @@ export function readPlannedFacts(raw: unknown, events: NarrativeEvent[]): Planne
 export class PlannedContinuityTracker {
   readonly supporting: PlannedFact[] = [];
   readonly issues: ContinuityIssue[] = [];
+  readonly rejected: RejectedMovement[] = [];
+  readonly shortfalls: Array<{ sectionID: string; expected: number; actual: number }> = [];
   checked = 0;
   unchecked = 0;
   constructor(readonly events: NarrativeEvent[], readonly planned: PlannedFact[]) {}
@@ -49,6 +53,8 @@ export class PlannedContinuityTracker {
     const copy = new PlannedContinuityTracker(this.events, this.planned);
     copy.supporting.push(...this.supporting);
     copy.issues.push(...this.issues);
+    copy.rejected.push(...this.rejected);
+    copy.shortfalls.push(...this.shortfalls);
     copy.checked = this.checked;
     copy.unchecked = this.unchecked;
     return copy;
@@ -82,7 +88,7 @@ export class PlannedContinuityTracker {
     this.checked++;
     for (const raw of movement.claims) {
       const c = readPlannedClaim(raw);
-      if (!c) return issue("invalid-claim", "malformed continuity claim");
+      if (!c) { this.unchecked++; continue; } // optional metadata must not discard prose
       const current = active.get(c.reference);
       if (current && norm(current.fact) !== norm(c.fact))
         return issue(c.reference, "contradicts active state");
@@ -96,7 +102,7 @@ export class PlannedContinuityTracker {
       if (!c || !record(raw) || typeof raw.evidence !== "string" || raw.evidence.trim().length < 3 ||
           raw.evidence.length > 800 || ![movement.event, movement.change].some(s =>
             typeof s === "string" && s.includes(raw.evidence as string)))
-        return issue(c?.reference ?? "invalid-change", "ungrounded supporting state change");
+        { this.unchecked++; continue; } // ignore unsupported metadata, preserve narrative
       // Expansion cannot take ownership of a state transition assigned to
       // the locked novelist. It may develop genuinely new supporting facts.
       if (this.planned.some(f => f.reference === c.reference) &&
@@ -106,6 +112,9 @@ export class PlannedContinuityTracker {
     }
     this.supporting.push(...changes);
     return true;
+  }
+  reject(id: string, sectionID: string, eventID: string, event: string, change: string, reason: string) {
+    this.rejected.push({ id, sectionID, eventID, event, change, reason });
   }
   section(eventIDs: string[], entry?: PlannedFact[]): PlannedContinuity {
     const first = eventIDs[0];
@@ -141,4 +150,64 @@ export function plannedContextFromReceipt(section: {
   return "## Planned continuity (not established prose canon)\n" +
     "Actual prior prose and canonical Project State take precedence over this plan. Do not assume prior planned facts happened unless established; use current-section changes only at their scheduled narrative event, never prematurely. Do not reveal writer-only knowledge to characters before they acquire it.\n" +
     JSON.stringify({ plannedEntry: entry, scheduledChanges: changes });
+}
+
+// Ground the report in two exact source excerpts. An unsupported model
+// allegation is not a correction target; it cannot modify the creative work.
+export function readCoreContinuityIssues(raw: unknown, events: NarrativeEvent[]): CoreContinuityIssue[] {
+  if (!Array.isArray(raw)) return [];
+  const order = new Map(events.map((e,i) => [e.id,i]));
+  const seen = new Set<string>();
+  return raw.slice(0, 12).flatMap(x => {
+    if (!record(x) || typeof x.eventID !== "string" || typeof x.earlierEventID !== "string" ||
+      !factOK(x.evidence) || !factOK(x.earlierEvidence) || !factOK(x.reason)) return [];
+    const i = order.get(x.eventID), j = order.get(x.earlierEventID);
+    if (i == null || j == null || j >= i || !events[i].event.includes(x.evidence) ||
+      ![events[j].event,events[j].change].some(s => s.includes(x.earlierEvidence as string))) return [];
+    if (seen.has(x.eventID)) return [];
+    seen.add(x.eventID);
+    return [{eventID:x.eventID,evidence:x.evidence,earlierEventID:x.earlierEventID,earlierEvidence:x.earlierEvidence,reason:x.reason}];
+  });
+}
+export type SupportingReplacement = { beforeEventID: string; event: string; change: string; claims: PlannedClaim[]; stateChanges: [] };
+export function readSupportingReplacements(raw: unknown, rejected: RejectedMovement[], used: Set<string>): Map<string, SupportingReplacement> {
+  const result = new Map<string, SupportingReplacement>();
+  if (!Array.isArray(raw)) return result;
+  const targets = new Map(rejected.map(x => [x.id,x]));
+  const keys = new Set(used);
+  for (const x of raw.slice(0, 24)) {
+    if (!record(x) || typeof x.id !== "string" || result.has(x.id)) continue;
+    const target = targets.get(x.id);
+    if (!target || x.beforeEventID !== target.eventID || !factOK(x.event) || !factOK(x.change) ||
+      !Array.isArray(x.claims) || !Array.isArray(x.stateChanges) || x.stateChanges.length !== 0) continue;
+    const claims = x.claims.map(readPlannedClaim);
+    if (claims.some(c => !c)) continue;
+    const key = norm(x.event);
+    if (keys.has(key)) continue;
+    keys.add(key);
+    result.set(x.id,{beforeEventID:target.eventID,event:x.event,change:x.change,claims:claims as PlannedClaim[],stateChanges:[]});
+  }
+  return result;
+}
+// Core corrections are limited to a quoted short phrase in a reported event.
+// Never modify the resulting change, event ID, ordering or extracted evidence.
+// The original artifact remains immutable and checkpointed for provenance.
+export function applyCoreContinuityPatches(raw: unknown, events: NarrativeEvent[], facts: PlannedFact[], issues: CoreContinuityIssue[]): NarrativeEvent[] {
+  if (!Array.isArray(raw)) return events;
+  const targets = new Map(issues.map(x => [x.eventID,x]));
+  const patches = new Map<string,string>();
+  for (const x of raw.slice(0,12)) {
+    if (!record(x) || typeof x.eventID !== "string" || patches.has(x.eventID) ||
+      typeof x.oldText !== "string" || typeof x.newText !== "string" || !x.newText.trim() ||
+      x.oldText.length > 160 || x.newText.length > 160 || /[\n\r|]/.test(x.newText)) continue;
+    const target = targets.get(x.eventID);
+    const event = events.find(e => e.id === x.eventID);
+    if (!target || !event || target.evidence !== x.oldText || x.oldText === x.newText ||
+      event.event.split(x.oldText).length !== 2) continue;
+    const updated = event.event.replace(x.oldText,x.newText);
+    if (facts.some(f => f.eventID === event.id && ![updated,event.change].some(s => s.includes(f.evidence)))) continue;
+    if (events.some(e => e.id !== event.id && norm(e.event) === norm(updated))) continue;
+    patches.set(event.id,updated);
+  }
+  return events.map(e => patches.has(e.id) ? {...e,event:patches.get(e.id)!} : e);
 }

@@ -1,5 +1,5 @@
 import { assertEquals, assertStringIncludes } from "jsr:@std/assert";
-import { PlannedContinuityTracker, plannedContextFromReceipt, readPlannedFacts } from "./planned-continuity.ts";
+import { PlannedContinuityTracker, plannedContextFromReceipt, readPlannedFacts, readCoreContinuityIssues, applyCoreContinuityPatches, readSupportingReplacements } from "./planned-continuity.ts";
 
 const events = [
   {id:"E001",event:"Helen meets Ink.",change:"They negotiate."},
@@ -32,4 +32,29 @@ Deno.test("planned prose handoff requires exact current accepted content", () =>
   const receipt={sections:[{id:"ABC",coreSummary:"core",expandedSummary:"expanded",plannedContinuity:{version:1,entry:[],changes:facts}}]};
   assertStringIncludes(plannedContextFromReceipt(section,receipt),"not established prose canon");
   assertEquals(plannedContextFromReceipt({...section,expanded_summary:"edited"},receipt),"");
+});
+
+Deno.test("core correction is evidence-bound and preserves locked outcomes", () => {
+  const source=[...events,{id:"E004",event:"Helen uses her uninjured hands to open the gate.",change:"The gate opens."}];
+  const issues=readCoreContinuityIssues([{eventID:"E004",evidence:"her uninjured hands",earlierEventID:"E002",earlierEvidence:"burns Helen's hands",reason:"injury contradicted"}],source);
+  assertEquals(issues.length,1);
+  const patched=applyCoreContinuityPatches([{eventID:"E004",oldText:"her uninjured hands",newText:"her bandaged hands"}],source,facts,issues);
+  assertEquals(patched[3].event,"Helen uses her bandaged hands to open the gate.");
+  assertEquals(patched[3].change,source[3].change);
+  assertEquals(source[3].event,"Helen uses her uninjured hands to open the gate.");
+  assertEquals(applyCoreContinuityPatches([{eventID:"E001",oldText:"Helen",newText:"Ink"}],source,facts,issues),source);
+});
+Deno.test("correction only replaces reported movement at its original anchor", () => {
+  const rejected=[{id:"s1:0",sectionID:"s1",eventID:"E001",event:"Helen wraps burns.",change:"She hurts.",reason:"premature future state"}];
+  const valid={id:"s1:0",beforeEventID:"E001",event:"Helen checks the doorway.",change:"She identifies an escape route.",claims:[],stateChanges:[]};
+  const replacements=readSupportingReplacements([ {...valid,id:"unrelated"}, {...valid,beforeEventID:"E002"}, {...valid,stateChanges:[{reference:ref,fact:"burned"}]}, valid ],rejected,new Set());
+  assertEquals(replacements.size,1);
+  assertEquals(replacements.get("s1:0")?.event,valid.event);
+  assertEquals(readSupportingReplacements([valid],rejected,new Set([valid.event.toLowerCase()])).size,0);
+});
+Deno.test("invalid optional metadata does not discard a supporting movement", () => {
+  const t=new PlannedContinuityTracker(events,facts);
+  assertEquals(t.inspect("E001",{event:"Helen looks for Ink.",change:"She finds a clue.",claims:[{reference:"INVALID"}],stateChanges:[{reference:"object:key:custody",fact:"Helen",evidence:"fabricated"}]}),true);
+  assertEquals(t.supporting.length,0);
+  assertEquals(t.unchecked,2);
 });

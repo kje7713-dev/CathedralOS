@@ -10131,7 +10131,8 @@ Deno.test("four stage fresh worker executes selected Grok effort and only Luna d
   const models = { creative: model(DELEGATED_CREATIVE_MODEL, "xai"), development: model(FOUR_STAGE_ALLOCATION_MODEL, "openai"),
     metadata: model(FOUR_STAGE_PACKAGING_MODEL, "openai") } as any;
   const required = deriveRecipeObligations(body.recipe).filter((r) => r.required).map((r) => r.id).join(",") || "-";
-  const creative = "E001 | Opening event | Opening change\nE002 | Ending event | Ending change";
+  const creative = "E001 | Opening event | Opening change\nE002 | The cabal burns Helen\'s hands. | Ending change";
+  const fact = {eventID:"E002",reference:"character:helen:injuries:hands",fact:"burned",evidence:"burns Helen\'s hands"};
   const allocation = "0 | scene | thirdPersonLimited | Opening | E001 | - | " + required +
     "\n1 | scene | thirdPersonLimited | Ending | E002 | - | -";
   const slots = parseFourStageAllocation(body, parseFourStageCreative(creative), allocation);
@@ -10142,9 +10143,12 @@ Deno.test("four stage fresh worker executes selected Grok effort and only Luna d
     assertEquals(req.model.id, stage === "creative" ? DELEGATED_CREATIVE_MODEL : "gpt-6-luna");
     assertEquals(req.providerOptions.reasoningEffort, stage === "creative" ? effort : stage === "packaging" ? "low" : "medium");
     assertEquals(req.usageContext.effectiveRequestConfiguration.reasoningEffort, req.providerOptions.reasoningEffort);
-    const raw = stage === "creative" ? creative : stage === "allocation" ? allocation : stage === "packaging" ? (effort === "low" ? JSON.stringify(slots.slice(0, 1)) : JSON.stringify(slots))
+    if (stage === "continuity_correction" && effort === "medium") throw new Error("fixture correction unavailable");
+    const raw = stage === "creative" ? creative : stage === "allocation" ? allocation : stage === "packaging" ? (effort === "low" ? JSON.stringify(slots.slice(0, 1)) : JSON.stringify({allocation:slots,facts:[fact],coreIssues:[]}))
+      : stage === "continuity_correction" ? JSON.stringify({corePatches:[],replacements:[{id:slots[0].sectionID+":0",beforeEventID:"E001",event:"New supporting event 0",change:"New supporting change 0",claims:[],stateChanges:[]}]})
       : JSON.stringify(slots.map((slot, i) => ({ sectionID: slot.sectionID, movements: [{ beforeEventID: slot.eventIDs[0],
-        event: "New supporting event " + i, change: "New supporting change " + i }] })));
+        event: effort !== "low" && i === 0 ? "Helen dresses her burned hands." : "New supporting event " + i, change: "New supporting change " + i,
+        claims: effort !== "low" && i === 0 ? [{reference:fact.reference,fact:fact.fact}] : [],stateChanges:[] }] })));
     const provider = { content: raw, finishReason: "stop" };
     await req.beforeValidation(provider, { attemptKey: req.action, attemptID: req.action });
     assertEquals(db.row.planning_state["delegatedRawArtifact_" + stage][0].content, raw);
@@ -10163,14 +10167,23 @@ Deno.test("four stage fresh worker executes selected Grok effort and only Luna d
   }
   assertEquals(db.row.status, "completed", db.row.error ?? "no error");
   assertEquals(actions, ["outline-suggestions-delegated-creative", "outline-suggestions-delegated-allocation",
-    "outline-suggestions-delegated-packaging", "outline-suggestions-delegated-expansion_001"]);
+    "outline-suggestions-delegated-packaging", "outline-suggestions-delegated-expansion_001", ...(effort === "low" ? [] : ["outline-suggestions-delegated-continuity_correction"])]);
   assertEquals(db.row.suggestions.map((section: any) => section.sectionID), slots.map((slot) => slot.sectionID));
   assertEquals(db.row.diagnostics.fourStageExpandedSections, 2);
   if (effort === "low") {
     assertEquals(db.row.diagnostics.fourStagePackagingNormalization.source, "locked_allocation");
     assertEquals(db.row.diagnostics.fourStagePackagingNormalization.preservedSectionCount, 2);
   }
-  assertStringIncludes(db.row.suggestions[0].expandedSummary, "New supporting event 0");
+  if (effort === "medium") {
+    assertEquals(db.row.suggestions[0].expandedSummary,db.row.suggestions[0].coreSummary);
+    assertEquals(db.row.diagnostics.fourStageContinuity.correctionStatus,"unavailable");
+  } else assertStringIncludes(db.row.suggestions[0].expandedSummary, "New supporting event 0");
+  if (effort === "high") {
+    assertEquals(db.row.diagnostics.fourStageContinuity.firstPass.rejectedMovements,1);
+    assertEquals(db.row.diagnostics.fourStageContinuity.replacementCount,1);
+    assertEquals(db.row.diagnostics.fourStageContinuity.correctionStatus,"applied");
+  }
+  assertStringIncludes(db.row.suggestions[1].expandedSummary,"New supporting event 1");
   assertEquals(db.row.suggestions[0].coreSummary, "Opening event\nOpening change");
 });
 }
@@ -10196,4 +10209,54 @@ Deno.test("four stage continuity rejects a premature injury locally without chan
   assertStringIncludes(expanded[1].expandedSummary!,"Ink warns Helen.");
   assertEquals(expanded[1].plannedContinuity?.changes,facts);
   assertEquals(tracker.issues[0].reason,"premature future state");
+});
+
+Deno.test("four stage quality defects are nonfatal and preserve valid partial expansion", () => {
+  const req = { ...sparseRequest, requestedFormat: "shortStory" } as any;
+  const required = deriveRecipeObligations(req.recipe).filter(r => r.required).map(r => r.id).join(",") || "-";
+  const events = parseFourStageCreative("E001 | Helen meets Ink. | They negotiate.\nE002 | Helen leaves. | The meeting ends.");
+  const slots = parseFourStageAllocation(req,events,"0 | scene | thirdPersonLimited | Meeting | E001 | - | "+required+"\n1 | scene | thirdPersonLimited | Departure | E002 | - | -");
+  const locked=packageFourStageAllocation(req,events,slots,JSON.stringify(slots));
+  const tracker=new PlannedContinuityTracker(events,[]);
+  const result=applyFourStageExpansion(events,slots,locked,0,JSON.stringify([{sectionID:slots[0].sectionID,movements:[
+    {beforeEventID:"E001",event:"Helen searches the room.",change:"She finds a clue.",claims:[],stateChanges:[]},
+    {beforeEventID:"E001",event:"Helen searches the room.",change:"She finds a clue.",claims:[],stateChanges:[]}
+  ]}]),new Set(),tracker);
+  assertStringIncludes(result[0].expandedSummary!,"Helen searches the room.");
+  assertEquals(result[1].expandedSummary,locked[1].coreSummary);
+  assertEquals(tracker.rejected.length,1);
+  assertEquals(tracker.shortfalls.length,1);
+  const malformed=applyFourStageExpansion(events,slots,locked,0,"not json",new Set(),new PlannedContinuityTracker(events,[]));
+  assertEquals(malformed.map(s=>s.expandedSummary),locked.map(s=>s.coreSummary));
+});
+
+Deno.test("four stage creative normalizes identical rows without discarding distinct consequences", () => {
+  const events=parseFourStageCreative("E001 | Helen opens the gate. | Ink escapes.\nE002 | Helen opens the gate. | Ink escapes.\nE003 | Helen opens the gate. | The alarm sounds.");
+  assertEquals(events.map(e=>e.id),["E001","E003"]);
+  assertEquals(events[1].change,"The alarm sounds.");
+});
+Deno.test("four stage prevention supplies ordered transitions and earlier supporting developments", () => {
+  const req={...sparseRequest,requestedFormat:"shortStory"} as any;
+  const required=deriveRecipeObligations(req.recipe).filter(r=>r.required).map(r=>r.id).join(",")||"-";
+  const events=parseFourStageCreative("E001 | Helen finds the key. | She owns it.\nE002 | Helen opens the gate. | Ink escapes.");
+  const slots=parseFourStageAllocation(req,events,"0 | scene | thirdPersonLimited | Key | E001 | - | "+required+"\n1 | scene | thirdPersonLimited | Gate | E002 | - | -");
+  const facts=readPlannedFacts([{eventID:"E001",reference:"object:key:custody",fact:"Helen",evidence:"Helen finds the key"}],events);
+  const locked=packageFourStageAllocation(req,events,slots,JSON.stringify(slots));
+  const t=new PlannedContinuityTracker(events,facts);
+  const prompt=JSON.parse(buildFourStageExpansionPrompt(req,events,slots,locked,0,t,new Set(["earlier supporting event"])).user);
+  assertEquals(prompt.plannedContinuity.anchorTransitions[1],{eventID:"E002",priorEventID:"E001",afterPriorEvent:[{reference:"object:key:custody",fact:"Helen"}]});
+  assertEquals(prompt.earlierSupportingEvents,["earlier supporting event"]);
+});
+Deno.test("bounded missing-development correction fills a gap without reordering locked events", () => {
+  const req={...sparseRequest,requestedFormat:"shortStory"} as any;
+  const required=deriveRecipeObligations(req.recipe).filter(r=>r.required).map(r=>r.id).join(",")||"-";
+  const events=parseFourStageCreative("E001 | Helen meets Ink. | They negotiate.\nE002 | Helen leaves. | The meeting ends.");
+  const slots=parseFourStageAllocation(req,events,"0 | scene | thirdPersonLimited | Meeting | E001 | - | "+required+"\n1 | scene | thirdPersonLimited | Departure | E002 | - | -");
+  const locked=packageFourStageAllocation(req,events,slots,JSON.stringify(slots));
+  const t=new PlannedContinuityTracker(events,[]);
+  const replacement={beforeEventID:"E002",event:"Helen checks for guards.",change:"She chooses the quiet passage.",claims:[],stateChanges:[] as []};
+  const result=applyFourStageExpansion(events,slots,locked,0,JSON.stringify([{sectionID:slots[0].sectionID,movements:[{beforeEventID:"E001",event:"Helen studies the room.",change:"She finds a clue."}]}]),new Set(),t,new Map([[slots[1].sectionID+":missing:0",replacement]]));
+  assertStringIncludes(result[1].expandedSummary!,replacement.event);
+  assertEquals(result[1].coreSummary,locked[1].coreSummary);
+  assertEquals(t.shortfalls.length,0);
 });
