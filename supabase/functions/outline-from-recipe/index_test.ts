@@ -10107,6 +10107,25 @@ Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", ()
   assertStringIncludes(creative.system, "from authorial endorsement");
   assertStringIncludes(creative.system, "a character arc need not be a redemption arc");
   assertStringIncludes(creative.system, "possible narrative outcomes, not mandatory resolutions");
+  assertStringIncludes(creative.system, "Take meaningful creative risks");
+  assertStringIncludes(creative.system, "independent ambitions, obsessions, habits, contradictions and agendas");
+  assertStringIncludes(creative.system, "Do not funnel every conflict through a single institution");
+  assertStringIncludes(creative.system, "Actively develop the absurdity, darkness, humor, wonder");
+  assertStringIncludes(creative.system, "emotional or conceptual aftershock");
+  assertStringIncludes(creative.system, "Otherwise the rating is a permission/ceiling");
+  assertStringIncludes(creative.system, "non-graphic at the outline stage");
+  for (const focus of ["none", "primary"]) {
+    const relationshipReq = { ...req, recipe: { ...req.recipe, project: {
+      ...req.recipe.project, contentRating: "18_plus", intimacyRating: "open_door",
+    } }, arcTemplate: { ...req.arcTemplate, relationshipFocus: focus,
+      intimacyMilestoneRoles: ["TEST_PRIVATE_MILESTONE_ROLE"],
+    } };
+    const relationshipPrompt = buildFourStageCreativePrompt(relationshipReq, 16000);
+    assertStringIncludes(relationshipPrompt.system, "Relationship focus: " + focus);
+    assertStringIncludes(relationshipPrompt.system, "Selected intimacy rating: open_door");
+    assertEquals(relationshipPrompt.system.includes("TEST_PRIVATE_MILESTONE_ROLE"), false);
+    assertEquals(JSON.parse(relationshipPrompt.user).storyShape.beats, undefined);
+  }
   assertStringIncludes(creative.system, "within applicable content constraints");
   assertEquals(allocation.system.includes("a character arc need not be a redemption arc"), false);
   assertEquals(packaging.system.includes("a character arc need not be a redemption arc"), false);
