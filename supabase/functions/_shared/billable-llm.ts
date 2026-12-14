@@ -144,7 +144,7 @@ export interface BillableLLMRequest<T> {
   beforeSettlement?: (
     featureResult: any,
     providerResult: BillableProviderResult,
-    context: { attemptKey: string; attemptID: string | null },
+    context: { attemptKey: string; attemptID: string | null; settlementPayload?: Record<string, unknown> },
   ) => Promise<void>;
   preflightUsageOverride?: GenerationUsage;
   /** Generate-story historically omits failed usage rows for provider timeout
@@ -600,7 +600,12 @@ export async function runBillableLLM<T>(
   if (reportedCostDiscrepancyUsd != null && Math.abs(reportedCostDiscrepancyUsd) > 0.01) {
     console.error(`[billable-llm] provider cost discrepancy model=${providerResult.modelName} reported=${providerResult.providerCostUsd} calculated=${calculatedCogsUsd}`);
   }
-  await updateProviderAttempt(deps.adminClient, attemptID, { status: "provider_succeeded", provider_completed_at: new Date().toISOString(), model_name: providerResult.modelName, input_tokens: providerResult.inputTokens, output_tokens: providerResult.outputTokens, cached_input_tokens: providerResult.cachedInputTokens, cache_write_input_tokens: providerResult.cacheWriteInputTokens, provider_cogs_cents: providerCogsSnapshot.providerCogsCents, metadata: { ...providerAttemptResponseMetadata(req, providerResult), providerCostReconciliation: { reportedCostUsd: providerResult.providerCostUsd ?? null, calculatedCogsUsd, discrepancyUsd: reportedCostDiscrepancyUsd } } });
+  const deferredOutlineCheckpoint = req.purpose === "outline-suggestion" &&
+    req.action.startsWith("outline-suggestions-delegated-") && !!req.beforeSettlement;
+  const providerSuccessPatch = { status: "provider_succeeded", provider_completed_at: new Date().toISOString(), model_name: providerResult.modelName, input_tokens: providerResult.inputTokens, output_tokens: providerResult.outputTokens, cached_input_tokens: providerResult.cachedInputTokens, cache_write_input_tokens: providerResult.cacheWriteInputTokens, provider_cogs_cents: providerCogsSnapshot.providerCogsCents };
+  if (!deferredOutlineCheckpoint) {
+    await updateProviderAttempt(deps.adminClient, attemptID, { ...providerSuccessPatch, metadata: { ...providerAttemptResponseMetadata(req, providerResult), providerCostReconciliation: { reportedCostUsd: providerResult.providerCostUsd ?? null, calculatedCogsUsd, discrepancyUsd: reportedCostDiscrepancyUsd } } });
+  }
   const preCallbackUsage: GenerationUsage = {
     uncachedInputTokens: Math.max(0, totalProviderInput - providerCached - providerCacheWrite),
     cachedInputTokens: providerCached,
@@ -707,28 +712,6 @@ export async function runBillableLLM<T>(
     throw error;
   }
 
-  // A successful provider response is not customer-settleable until the
-  // feature has durably checkpointed the validated result. This callback is
-  // intentionally before the settlement RPC; outline recovery uses it to
-  // persist the semantic-repair response and replay it idempotently.
-  if (req.beforeSettlement) {
-    try {
-      await req.beforeSettlement(featureResult, providerResult, { attemptKey, attemptID });
-    } catch (error) {
-      await updateProviderAttempt(deps.adminClient, attemptID, {
-        status: "feature_persistence_failed",
-        completed_at: new Date().toISOString(),
-        feature_error_code: error instanceof Error ? error.name : "feature_persistence_failed",
-      });
-      if (req.purpose === "outline-suggestion") await reconcileOutlineRun(deps.adminClient, req.usageContext.featureRunID);
-      throw new BillableLLMError(
-        "feature_persistence_failed",
-        error instanceof Error ? error.message : String(error),
-        error,
-      );
-    }
-  }
-
   // 4. PR-372 corrected token accounting + provider COGS math.
   //
   // The provider returns:
@@ -822,6 +805,37 @@ export async function runBillableLLM<T>(
   // p_idempotency_key belongs only to settle_billable_usage. Sending both
   // names makes PostgREST reject the function lookup before PostgreSQL runs.
   const { p_idempotency_key: _ignoredIdempotencyKey, ...outlineRpcPayload } = rpcPayload;
+  const outlineSettlementPayload = { ...outlineRpcPayload, p_feature_run_id: req.usageContext.featureRunID, p_attempt_key: attemptKey, p_attempt_outcome: "settled" };
+  // A successful provider response is not customer-settleable until the
+  // feature has durably checkpointed the validated result. This callback is
+  // intentionally before the settlement RPC; outline recovery uses it to
+  // persist the semantic-repair response and replay it idempotently.
+  if (req.beforeSettlement) {
+    try {
+      await req.beforeSettlement(featureResult, providerResult, { attemptKey, attemptID, ...(req.purpose === "outline-suggestion" ? { settlementPayload: outlineSettlementPayload } : {}) });
+    } catch (error) {
+      await updateProviderAttempt(deps.adminClient, attemptID, {
+        status: "feature_persistence_failed",
+        completed_at: new Date().toISOString(),
+        feature_error_code: error instanceof Error ? error.name : "feature_persistence_failed",
+      });
+      if (req.purpose === "outline-suggestion") await reconcileOutlineRun(deps.adminClient, req.usageContext.featureRunID);
+      throw new BillableLLMError(
+        "feature_persistence_failed",
+        error instanceof Error ? error.message : String(error),
+        error,
+      );
+    }
+  }
+
+  // For delegated outlines, beforeSettlement writes the validated artifact and
+  // exact settlement payload. Marking the attempt provider_succeeded only
+  // after that write closes the crash window where providerResponse existed
+  // but the replayable settlement checkpoint did not.
+  if (deferredOutlineCheckpoint) {
+    await updateProviderAttempt(deps.adminClient, attemptID, providerSuccessPatch);
+  }
+
   const rpcResult = await (deps.adminClient as unknown as {
     rpc: (
       name: string,
@@ -830,7 +844,7 @@ export async function runBillableLLM<T>(
   }).rpc(
     req.purpose === "outline-suggestion" ? "settle_outline_provider_attempt" : "settle_billable_usage",
     req.purpose === "outline-suggestion"
-      ? { ...outlineRpcPayload, p_feature_run_id: req.usageContext.featureRunID, p_attempt_key: attemptKey, p_attempt_outcome: "settled" }
+      ? outlineSettlementPayload
       : rpcPayload,
   );
 
@@ -840,11 +854,12 @@ export async function runBillableLLM<T>(
     // observes the post-charge entitlement). Map to insufficient_credits so
     // callers get a non-2xx and no audit row is ever written.
     if (msg.includes("insufficient credits")) {
+      if (req.purpose === "outline-suggestion") await updateProviderAttempt(deps.adminClient, attemptID, { status: "settlement_failed", feature_error_code: "insufficient_credits", completed_at: new Date().toISOString(), calculated_charge_credits: actualCharge });
       throw new BillableLLMError(
         "insufficient_credits",
         `Billable LLM call requires ${actualCharge.toFixed(2)} credits; ` +
-          `entitlement drained concurrently.`,
-        { requiredCredits: actualCharge, purpose: req.purpose },
+          (req.purpose === "outline-suggestion" ? "add credits to settle the saved response." : "entitlement drained concurrently."),
+        { requiredCredits: actualCharge, purpose: req.purpose, attemptKey, settlementPending: req.purpose === "outline-suggestion" },
       );
     }
     if (msg.includes("idempotency_key parameters do not match")) {

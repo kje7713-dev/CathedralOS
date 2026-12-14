@@ -37,6 +37,14 @@ final class OutlineSuggestionRecoveryTests: XCTestCase {
                       "A generic 503 can hide an existing job and must remain reconnectable.")
     }
 
+    @MainActor
+    func testCreditPauseWithNoPriorDebitIsResumable() throws {
+        let json = #"{"run_id":"paused-run","status":"paused_insufficient_credits","errorCode":"insufficient_credits","creditCostCharged":0,"suggestions":[],"planningState":{"nextAction":"outline-suggestions"}}"#
+        let job = try JSONDecoder().decode(OutlineSuggestionJob.self, from: Data(json.utf8))
+        XCTAssertTrue(DataDurabilityCoordinator.hasRecoverableSuggestionCheckpoint(job))
+        XCTAssertFalse(DataDurabilityCoordinator.hasPaidSavedSuggestionWork(job))
+    }
+
     // MARK: - Fixtures
 
     private func makeRequest(

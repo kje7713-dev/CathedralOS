@@ -1094,7 +1094,18 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                 storyBlueprint: job.storyBlueprint,
                 planningPath: job.planningPath
             )
-            if !result.suggestions.isEmpty {
+            if job.status == "paused_insufficient_credits", let request = job.request {
+                // A credit pause is not a partial outline review or a failed job.
+                savedPlanScope = scope
+                recoverableSuggestions = nil
+                recoverableSuggestionFailureCode = "insufficient_credits"
+                recoverableSuggestionRunID = job.runID
+                recoverableSuggestionRequest = request
+                recoverableSuggestionIdempotencyKey = job.idempotencyKey ?? request.idempotencyKey
+                savedPlanSyncPending = false
+                suggestionsError = nil
+                suggestionsFeedback = "Add credits to continue your saved outline. Completed stages will not be repeated or charged again."
+            } else if !result.suggestions.isEmpty {
                 // Disable review while we verify whether Accept All already
                 // committed. Keep the exact paid draft for a same-identity retry.
                 savedPlanOutlineID = job.request?.outline_id

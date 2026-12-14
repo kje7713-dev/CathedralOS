@@ -1,3 +1,4 @@
+import { BillableLLMError } from "../_shared/billable-llm.ts";
 import { PlannedContinuityTracker, readPlannedFacts } from "../_shared/planned-continuity.ts";
 import { assertEquals, assertRejects, assertThrows, assertStringIncludes } from "https://deno.land/std@0.208.0/assert/mod.ts";
 import { deriveRecipeObligations, obligationCoverage, renderStoryNonNegotiableMustDos } from "./_recipe_obligations.ts";
@@ -154,6 +155,7 @@ import {
   buildFourStageExpansionPrompt,
   applyFourStageExpansion,
   fourStageCreativeBudget,
+  fourStageCreativePreflightUsage,
   DELEGATED_CREATIVE_TIMEOUT_MS,
   delegatedCreativeOutputBudget,
   delegatedDevelopmentOutputBudget,
@@ -10108,26 +10110,66 @@ Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", ()
   assertEquals(fourStageCreativeBudget({ provider_model: "grok-4.7", max_output_tokens: null } as any), 32000);
   assertEquals(fourStageCreativeBudget({ provider_model: "grok-4.7", max_output_tokens: 16000 } as any), 16000);
 });
+Deno.test("Grok four-stage preflight uses an effort-aware estimate without changing creative capacity", () => {
+  const model = { provider: "xai", provider_model: "grok-4.7", max_output_tokens: null } as any;
+  const messages = [{ role: "user", content: "A novel recipe" }] as any;
+  const limit = fourStageCreativeBudget(model);
+  assertEquals(limit, 32000);
+  for (const [effort, tokens] of [["low", 6000], ["medium", 14000], ["high", 24000]] as const) {
+    const usage = fourStageCreativePreflightUsage(model, effort, limit, messages)!;
+    assertEquals(usage.outputTokens, tokens);
+    assertEquals(usage.uncachedInputTokens, 5000);
+    assertEquals(usage.cachedInputTokens, 0);
+    assertEquals(fourStageCreativeBudget(model), 32000);
+  }
+  assertEquals(fourStageCreativePreflightUsage(model, "medium", 8000, messages)?.outputTokens, 8000);
+  assertEquals(fourStageCreativePreflightUsage(model, "medium", limit, [{ role:"user", content:"x".repeat(40000) }] as any)!.uncachedInputTokens >= 10000,true);
+  assertEquals(fourStageCreativePreflightUsage({provider:"openai",provider_model:"gpt-6-luna"} as any,"medium",limit,messages),undefined);
+  assertEquals(fourStageCreativePreflightUsage({provider:"xai",provider_model:"grok-4.3"} as any,"medium",limit,messages),undefined);
+});
 
-for (const scenario of ["clean","unavailable","success","crash_before_dispatch","charged_without_artifact","malformed","settled_resume"] as const) {
-const effort = scenario==="clean"?"low":scenario==="unavailable"?"medium":"high";
+for (const scenario of ["clean","unavailable","success","crash_before_dispatch","charged_without_artifact","malformed","settled_resume","credit_pause_after","credit_pause_before"] as const) {
+const creditScenario=scenario==="credit_pause_after"||scenario==="credit_pause_before";
+const effort = scenario==="clean"?"low":scenario==="unavailable"||creditScenario?"medium":"high";
 Deno.test("four stage durable correction: " + scenario, async () => {
   const full = await executableWorkerBody();
   const body = { ...full, planningPath: "legacy_v1", requestedFormat: "shortStory", modelID: DELEGATED_CREATIVE_MODEL,
     reasoningEffort: effort, outline_id: undefined } as any;
   const ledger = new Map<string, string>();
+  const attemptRows=new Map<string,any>();
+  let balance=creditScenario?8.46:100;
+  let replayDebits=0;
   class FourStageDb extends ExecutableRunDb {
     override from(table: string): any {
       if (table !== "generation_provider_attempts") return super.from(table);
       const filters: Record<string, unknown> = {};
-      const q = { select() { return q; }, eq(key: string, value: unknown) { filters[key] = value; return q; }, limit() { return q; },
-        async maybeSingle() { return { error: null, data: ledger.get(String(filters.attempt_key ?? filters.action)) === filters.action &&
-          filters.user_id === "user-worker" && filters.feature_run_id === "run-worker-fixture"
-          ? { attempt_key:String(filters.attempt_key??filters.action),status: "settled", usage_event_id: "usage", settled_charge_credits: 1 } : null }; } };
+      let patch:Record<string,unknown>|undefined;
+      const q = { select() { return q; }, eq(key: string, value: unknown) { filters[key] = value; return q; }, limit() { return q; }, order(){return q;},
+        update(value:Record<string,unknown>){patch=value;return q;},
+        async maybeSingle() {
+          const key=String(filters.attempt_key??filters.action);
+          const row=attemptRows.get(key)??(ledger.get(key)===filters.action?{id:key,attempt_key:key,status:"settled",usage_event_id:"usage",settled_charge_credits:1,user_id:"user-worker",feature_run_id:"run-worker-fixture",purpose:"outline-suggestion",action:filters.action,logical_stage_key:"run-worker-fixture:"+filters.action}:null);
+          if(!row||!Object.entries(filters).every(([k,x])=>row[k]===x))return {error:null,data:null};
+          if(patch)Object.assign(row,structuredClone(patch));
+          return {error:null,data:structuredClone(row)};
+        } };
       return q;
     }
   }
   const db = new FourStageDb({ ...checkpointedWorkerRow(body), story_material: null, planning_state: freshOutlinePlanningState(body) });
+  db.rpc=async(name,args)=>{
+    if(name==="settle_outline_provider_attempt"){
+      const row=attemptRows.get(String(args.p_attempt_key));
+      assertEquals(args,row.metadata.delegatedSettlement.payload);
+      if(row.status==="settled")return {error:null,data:[{settlement_status:"duplicate"}]};
+      if(balance<Number(args.p_charge_credits))return {error:{message:"insufficient credits"},data:null};
+      balance-=Number(args.p_charge_credits);replayDebits++;
+      row.status="settled";row.usage_event_id="usage";row.settled_charge_credits=args.p_charge_credits;
+      db.row.credit_cost_charged+=Number(args.p_charge_credits);db.row.remaining_credits=balance;
+      return {error:null,data:[{settlement_status:"settled"}]};
+    }
+    return {error:null};
+  };
   const model = (id: string, provider: string) => ({ id, provider, provider_model: id, billing_multiplier: 1, cacheMode: "none" });
   const models = { creative: model(DELEGATED_CREATIVE_MODEL, "xai"), development: model(FOUR_STAGE_ALLOCATION_MODEL, "openai"),
     metadata: model(FOUR_STAGE_PACKAGING_MODEL, "openai") } as any;
@@ -10139,31 +10181,67 @@ Deno.test("four stage durable correction: " + scenario, async () => {
   const slots = parseFourStageAllocation(body, parseFourStageCreative(creative), allocation);
   const actions: string[] = [];
   const billable = async (req: any) => {
-    actions.push(req.action);
     const stage = req.action.replace("outline-suggestions-delegated-", "");
+    if(scenario==="credit_pause_before"&&stage==="allocation"&&balance<20)throw new BillableLLMError("insufficient_credits","Add credits",{requiredCredits:20,availableCredits:balance});
+    actions.push(req.action);
     assertEquals(req.model.id, stage === "creative" ? DELEGATED_CREATIVE_MODEL : "gpt-6-luna");
     assertEquals(req.providerOptions.reasoningEffort, stage === "creative" ? effort : stage === "packaging" ? "low" : "medium");
     assertEquals(req.usageContext.effectiveRequestConfiguration.reasoningEffort, req.providerOptions.reasoningEffort);
+    if (stage === "creative") {
+      assertEquals(req.maxOutputTokens, 32000);
+      assertEquals(req.usageContext.outputBudget, 32000);
+      assertEquals(req.usageContext.effectiveRequestConfiguration.outputLimit, 32000);
+      assertEquals(req.preflightUsageOverride.outputTokens, effort === "low" ? 6000 : effort === "medium" ? 14000 : 24000);
+      assertEquals(req.usageContext.effectiveRequestConfiguration.preflightEstimatedOutputTokens, req.preflightUsageOverride.outputTokens);
+    } else assertEquals(req.preflightUsageOverride, undefined);
     if (stage === "continuity_correction" && scenario === "unavailable") throw new Error("fixture correction unavailable");
     const raw = stage === "creative" ? creative : stage === "allocation" ? allocation : stage === "packaging" ? (effort === "low" ? JSON.stringify(slots.slice(0, 1)) : JSON.stringify({allocation:slots,facts:[fact],coreIssues:[]}))
       : stage === "continuity_correction" ? (scenario==="malformed"?"not json":JSON.stringify({corePatches:[],replacements:[{id:slots[0].sectionID+":0",beforeEventID:"E001",event:"New supporting event 0",change:"New supporting change 0",claims:[],stateChanges:[]}]}))
       : JSON.stringify(slots.map((slot, i) => ({ sectionID: slot.sectionID, movements: [{ beforeEventID: slot.eventIDs[0],
-        event: effort !== "low" && i === 0 ? "Helen dresses her burned hands." : "New supporting event " + i, change: "New supporting change " + i,
-        claims: effort !== "low" && i === 0 ? [{reference:fact.reference,fact:fact.fact}] : [],stateChanges:[] }] })));
+        event: !creditScenario && effort !== "low" && i === 0 ? "Helen dresses her burned hands." : "New supporting event " + i, change: "New supporting change " + i,
+        claims: !creditScenario && effort !== "low" && i === 0 ? [{reference:fact.reference,fact:fact.fact}] : [],stateChanges:[] }] })));
     const provider = { content: raw, finishReason: "stop" };
-    await req.beforeValidation(provider, { attemptKey: req.action, attemptID: req.action });
-    assertEquals(db.row.planning_state["delegatedRawArtifact_" + stage][0].content, raw);
-    assertEquals(db.row.planning_state["delegatedArtifact_" + stage], undefined);
+    const charge=scenario==="credit_pause_after"&&stage==="creative"?10:1;
+    const attempt={id:req.action,attempt_key:req.action,status:"provider_succeeded",metadata:{},model_name:req.model.provider_model,
+      user_id:"user-worker",feature_run_id:"run-worker-fixture",purpose:"outline-suggestion",action:req.action,logical_stage_key:"run-worker-fixture:"+req.action,usage_event_id:null,settled_charge_credits:0};
+    attemptRows.set(req.action,attempt);
+    const context={attemptKey:req.action,attemptID:req.action};
+    await req.beforeValidation?.(provider,context);
+    assertEquals(db.row.planning_state["delegatedArtifact_"+stage],undefined);
     const result = await req.onProviderSuccess(provider);
-    await req.beforeSettlement(result, provider, { attemptKey: req.action, attemptID: req.action });
-    assertEquals(db.row.planning_state["delegatedArtifact_" + stage].content, raw);
-    ledger.set(req.action, req.action);
-    db.row.credit_cost_charged++;
-    return { featureResult: result, providerResult: provider, charged: true, actualCharge: 1, remainingCredits: 99 };
+    const payload={p_user_id:"user-worker",p_feature_run_id:"run-worker-fixture",p_attempt_key:req.action,p_action:req.action,
+      p_purpose:"outline-suggestion",p_attempt_outcome:"settled",p_model_name:req.model.provider_model,p_charge_credits:charge,
+      p_output_tokens:charge===10?20000:1000,p_input_tokens:5000};
+    await req.beforeSettlement(result,provider,{...context,settlementPayload:payload});
+    assertEquals(attemptRows.get(req.action).metadata.delegatedSettlement.artifact.content,raw);
+    assertEquals(db.row.planning_state["delegatedArtifact_"+stage],undefined);
+    assertEquals(db.row.planning_state["delegatedRawArtifact_"+stage],undefined);
+    if(balance<charge){
+      attemptRows.get(req.action).status="settlement_failed";
+      throw new BillableLLMError("insufficient_credits","Add credits to settle saved response",{requiredCredits:charge,attemptKey:req.action,settlementPending:true});
+    }
+    attemptRows.get(req.action).status="settled";attemptRows.get(req.action).usage_event_id="usage";attemptRows.get(req.action).settled_charge_credits=charge;
+    balance-=charge;ledger.set(req.action,req.action);db.row.credit_cost_charged+=charge;db.row.remaining_credits=balance;
+    return { featureResult: result, providerResult: provider, charged: true, actualCharge: charge, remainingCredits: balance };
   };
   const correctionAction="outline-suggestions-delegated-continuity_correction";
-  const run=()=>runSuggestionJob("run-worker-fixture",body,"user-worker","test-key",0,"Bearer worker-token",{db,model:models.creative,delegatedModels:models,provider:{},creditStore:{},billableLLM:billable as any,scheduleContinuation:async()=>{}});
-  for(let i=0;i<8&&db.row.status==="pending";i++) {
+  const run=()=>runSuggestionJob("run-worker-fixture",body,"user-worker","test-key",0,"Bearer worker-token",{db,model:models.creative,delegatedModels:models,provider:{},creditStore:{loadOrDefault:async()=>({monthly_credit_allowance:balance,purchased_credit_balance:0})},billableLLM:billable as any,scheduleContinuation:async()=>{}});
+  let pauses=0;
+  for(let i=0;i<12&&(db.row.status==="pending"||(creditScenario&&db.row.status==="failed"));i++) {
+    if(db.row.status==="failed"){
+      assertEquals(db.row.diagnostics.stage,"paused_insufficient_credits");
+      assertEquals(db.row.error_code,"insufficient_credits");
+      assertEquals(db.row.completed_at,null);
+      assertEquals(db.row.lease_owner,null);
+      if(scenario==="credit_pause_after"){
+        assertEquals(db.row.credit_cost_charged,0);
+        assertEquals(db.row.planning_state.delegatedArtifact_creative,undefined);
+        assertEquals(actions.length,1);
+      }
+      pauses++;
+      if(pauses===2||scenario==="credit_pause_before")balance=100;
+      db.row.status="pending";db.row.lease_owner=null;db.row.lease_expires_at=null;
+    }
     if(actions.length===4 && scenario==="crash_before_dispatch") db.row.planning_state.fourStageCorrection={version:1,phase:"ready",logicalStageKey:"run-worker-fixture:"+correctionAction};
     if(actions.length===4 && scenario==="charged_without_artifact") {
       db.row.planning_state.fourStageCorrection={version:1,phase:"ready",logicalStageKey:"run-worker-fixture:"+correctionAction};
@@ -10173,7 +10251,8 @@ Deno.test("four stage durable correction: " + scenario, async () => {
   }
   assertEquals(db.row.status, "completed", db.row.error ?? "no error");
   assertEquals(actions, ["outline-suggestions-delegated-creative", "outline-suggestions-delegated-allocation",
-    "outline-suggestions-delegated-packaging", "outline-suggestions-delegated-expansion_001", ...(scenario==="clean"||scenario==="charged_without_artifact"?[]:[correctionAction])]);
+    "outline-suggestions-delegated-packaging", "outline-suggestions-delegated-expansion_001", ...(scenario==="clean"||scenario==="charged_without_artifact"||creditScenario?[]:[correctionAction])]);
+  if(creditScenario){assertEquals(pauses,scenario==="credit_pause_after"?2:1);assertEquals(replayDebits,scenario==="credit_pause_after"?1:0);assertEquals(db.row.credit_cost_charged,scenario==="credit_pause_after"?13:4);}
   assertEquals(db.row.suggestions.map((section: any) => section.sectionID), slots.map((slot) => slot.sectionID));
   assertEquals(db.row.diagnostics.fourStageExpandedSections, 2);
   if (effort === "low") {
