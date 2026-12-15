@@ -182,7 +182,21 @@ export function parseOfficialPricing(
   ) {
     return { ...base, error_code: "required_rate_missing" };
   }
-  const cacheWrite = cacheWriteRate(markdown, input.value);
+  // Newer model pages publish the cache-write rate as a separate table row.
+  // Respect the same exact unit/identity checks as other token rates.
+  const explicitCacheWrite = rateFromTable(table, "cache writes");
+  if (explicitCacheWrite.conflict) {
+    return { ...base, status: "conflict", error_code: "contradictory_pricing" };
+  }
+  if (explicitCacheWrite.found && (!explicitCacheWrite.unitValid || explicitCacheWrite.value == null)) {
+    return { ...base, error_code: "invalid_rate_unit" };
+  }
+  const legacyCacheWrite = cacheWriteRate(markdown, input.value);
+  if (explicitCacheWrite.found && legacyCacheWrite != null &&
+    Math.abs(explicitCacheWrite.value! - legacyCacheWrite) > 1e-9) {
+    return { ...base, status: "conflict", error_code: "contradictory_pricing" };
+  }
+  const cacheWrite = explicitCacheWrite.found ? explicitCacheWrite.value : legacyCacheWrite;
   if (cacheWriteRequired && cacheWrite == null) {
     return { ...base, error_code: "required_cache_write_rate_missing" };
   }
