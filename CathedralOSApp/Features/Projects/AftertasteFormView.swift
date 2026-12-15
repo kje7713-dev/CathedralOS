@@ -15,6 +15,22 @@ struct AftertasteFormView: View {
     @State private var emotionalProfile = ""
     @State private var endingCharacteristics = ""
     @State private var avoid = ""
+    private let readerPresets: [(label: String, reaction: String, emotions: String, characteristics: String, avoid: String)] = [
+        ("Sick", "Holy shit, that was insane.", "astonishment\ndark amusement\ndisbelief\nexhilaration", "audacious\nunexpected\nirreversible\nmemorable\nunconventional", "sentimental reflection\ngeneric moral lesson\nroutine restoration of normality\nanticlimactic explanation"),
+        ("Filthy", "I can’t believe they went there.", "disbelief\nshameless amusement", "irreverent\nprovocative", "generic tasteful resolution"),
+        ("Haunted", "I’m still thinking about that ending.", "unease\nlonging", "lingering\nresonant", "over-explanation"),
+        ("Devastated", "That absolutely destroyed me.", "grief\nloss", "emotionally consequential\nirreversible", "easy consolation"),
+        ("Mind-bent", "Everything means something different now.", "wonder\ndisorientation", "recontextualizing\nearned", "unsupported twists"),
+        ("Unhinged", "What the fuck did I just read?", "astonishment\ndisbelief", "unpredictable\naudacious", "randomness without consequence"),
+        ("Euphoric", "That was an incredible ride.", "exhilaration\njoy", "satisfying\nenergetic", "anticlimax"),
+        ("Disturbed", "That made me deeply uncomfortable.", "disquiet\nunease", "unsettling\nmemorable", "tidy reassurance"),
+        ("Bittersweet", "I’m happy and miserable simultaneously.", "joy\ngrief", "mixed\nearned", "one-note closure"),
+        ("Triumphant", "That was immensely satisfying.", "triumph\nsatisfaction", "earned\ndecisive", "unearned victory"),
+        ("Hilarious", "I couldn’t stop laughing.", "amusement\nsurprise", "comic\nironic", "explaining the joke"),
+        ("Awestruck", "I’ve never imagined anything like that.", "wonder\nawe", "expansive\nextraordinary", "mundane resolution"),
+        ("Hollow", "Everything feels strangely empty.", "emptiness\nloss", "quiet\nresonant", "obligatory reassurance"),
+        ("Vicious", "That was brutal and uncompromising.", "shock\nintensity", "uncompromising\nconsequential", "arbitrary cruelty without narrative consequence")
+    ]
 
     // Advanced
     @State private var emotionalResidue = ""
@@ -64,6 +80,18 @@ struct AftertasteFormView: View {
                 }
 
                 Section {
+                    Menu("Apply aftertaste preset") {
+                        ForEach(readerPresets.indices, id: \.self) { index in
+                            Button(readerPresets[index].label) {
+                                let preset = readerPresets[index]
+                                label = preset.label
+                                readerReaction = preset.reaction
+                                emotionalProfile = preset.emotions
+                                endingCharacteristics = preset.characteristics
+                                avoid = preset.avoid
+                            }
+                        }
+                    }
                     TextField("What should the reader say or feel?", text: $readerReaction, axis: .vertical)
                     TextField("Emotions, one per line", text: $emotionalProfile, axis: .vertical)
                     TextField("Ending characteristics, one per line", text: $endingCharacteristics, axis: .vertical)

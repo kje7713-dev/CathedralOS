@@ -272,6 +272,12 @@ struct PromptPackBuilderView: View {
 
                 // Independent creative directions, deliberately unspecified on existing packs.
                 Section {
+                    TextField("Genre (optional)", text: directionBinding("genre"))
+                    TextField("Tone and reader experience (optional)", text: directionBinding("tone"), axis: .vertical)
+                    Button("Apply wild adult satire preset") {
+                        let preset = ["originality": "extreme", "unconventionality": "extreme", "creativeRisk": "high", "absurdity": "extreme", "unpredictability": "high", "irreverence": "extreme", "vulgarity": "extreme", "profanity": "unrestrained", "darkHumor": "high", "sexualAtmosphere": "high", "violence": "high", "grotesqueness": "high", "moralAmbiguity": "high", "emotionalIntensity": "high", "shockValue": "extreme", "narrativeComplexity": "high", "tonalRestraint": "low", "narrativeSeriousness": "mixed"]
+                        creativeDirection.merge(preset) { _, selected in selected }
+                    }
                     ForEach(creativeDimensions.indices, id: \.self) { index in
                         let dimension = creativeDimensions[index]
                         Picker(dimension.title, selection: directionBinding(dimension.key)) {
@@ -296,6 +302,16 @@ struct PromptPackBuilderView: View {
                     CathedralFormSectionHeader("Creative Direction")
                 } footer: {
                     Text("These settings shape what happens, not just how it is written. Prose intensity is separate. Audience and intimacy settings still apply.")
+                }
+
+                Section {
+                    TextField("Canonical fictional facts and world rules", text: directionBinding("canonicalFictionalFacts"), axis: .vertical)
+                    TextField("Character beliefs (identify whose)", text: directionBinding("characterBeliefs"), axis: .vertical)
+                    TextField("Satirical ideas and thematic possibilities", text: directionBinding("satiricalIdeas"), axis: .vertical)
+                } header: {
+                    CathedralFormSectionHeader("Recipe Interpretation")
+                } footer: {
+                    Text("Separate facts of the fictional world from what characters believe and what the story satirizes. These fields do not alter your authored identities or required events.")
                 }
 
                 // Story non-negotiables

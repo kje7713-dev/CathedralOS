@@ -144,6 +144,8 @@ import {
   FOUR_STAGE_EXPANSION_MODEL,
   FOUR_STAGE_CONTRACT_VERSION,
   buildFourStageCreativePrompt,
+  buildFourStageCreativeRefinementPrompt,
+  selectFourStageRefinedLedger,
   fourStageCreativePrefix,
   buildFourStageCreativeContinuationPrompt,
   joinFourStageCreativeContinuation,
@@ -9658,7 +9660,7 @@ const holisticFixtureRecord = (beat: number, title: string, container = "scene")
 Deno.test("new normal app requests persist the delegated model identities; old runs retain their execution contract", () => {
   assertEquals(freshOutlinePlanningState({ planningPath: "legacy_v1", modelID: "grok-4.7", reasoningEffort: "high" }), {
     version: 2, phase: "start", generationMode: DELEGATED_OUTLINE_MODE,
-    stageModels: { creative: "grok-4.7", allocation: "gpt-6-luna", packaging: "gpt-6-luna", expansion: "gpt-6-luna" }, delegatedContractVersion: 4,
+    stageModels: { creative: "grok-4.7", refinement: "grok-4.7", allocation: "gpt-6-luna", packaging: "gpt-6-luna", expansion: "gpt-6-luna" }, delegatedContractVersion: 4,
   });
   assertEquals((freshOutlinePlanningState({ modelID: "gpt-6-luna" }).stageModels as any).creative, "gpt-6-luna");
   assertEquals(freshOutlinePlanningState({ planningPath: "integrated_blueprint_v1" }), { version: 2, phase: "start" });
@@ -10266,6 +10268,7 @@ Deno.test("four stage worker preserves creative contract: " + JSON.stringify(tes
     const action = "outline-suggestions-delegated-creative";
     const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(partial))),
       (byte) => byte.toString(16).padStart(2, "0")).join("");
+    delete (db.row.planning_state.stageModels as any).refinement;
     db.row.planning_state = { ...db.row.planning_state, phase: "delegated_creative", nextAction: "outline-suggestions",
       delegatedRawArtifact_creative: [{ content: partial, hash, attemptKey: action, finishReason: "length", modelID: creativeID }] };
     ledger.set(action, action);
@@ -10278,7 +10281,7 @@ Deno.test("four stage worker preserves creative contract: " + JSON.stringify(tes
   const billable = async (req: any) => {
     actions.push(req.action);
     const stage = req.action.replace("outline-suggestions-delegated-", "");
-    const creativeStage = stage === "creative" || stage === "creative_continuation_001";
+    const creativeStage = stage === "creative" || stage === "creative_continuation_001" || stage === "creative_refinement";
     assertEquals(req.model.id, creativeStage ? creativeID : "gpt-6-luna");
     assertEquals(req.providerOptions.reasoningEffort, creativeStage ? effort : stage === "packaging" ? "low" : "medium");
     assertEquals(req.usageContext.effectiveRequestConfiguration.reasoningEffort, req.providerOptions.reasoningEffort);
@@ -10294,9 +10297,16 @@ Deno.test("four stage worker preserves creative contract: " + JSON.stringify(tes
       assertEquals(input.completedEvents, "E001 | Opening event | Opening change");
       assertEquals(input.unfinishedEventFragment, "E002 | Ending");
     }
-    if (stage === "allocation") assertEquals(JSON.parse(req.messages[1].content).events, parseFourStageCreative(creative));
+    const revised = "E001 | Stronger opening event | Opening change\nE002 | Ending event | Ending change";
+    if (stage === "creative_refinement") {
+      const input = JSON.parse(req.messages[1].content);
+      assertEquals(input.originalLedger, creative);
+      assertEquals(input.creativeBrief.recipe.project.summary, body.recipe.project.summary);
+    }
+    if (stage === "allocation") assertEquals(JSON.parse(req.messages[1].content).events, parseFourStageCreative(legacy || effort === "low" ? creative : revised));
     const raw = stage === "creative" ? (truncated ? partial : creative)
       : stage === "creative_continuation_001" ? "E002 | Ending event | Ending change"
+      : stage === "creative_refinement" ? (effort === "low" ? "malformed rewrite" : revised)
       : stage === "allocation" ? allocation : stage === "packaging" ? (effort === "low" ? JSON.stringify(slots.slice(0, 1)) : JSON.stringify(slots))
       : JSON.stringify(slots.map((slot, i) => ({ sectionID: slot.sectionID, movements: [{ beforeEventID: slot.eventIDs[0],
         event: "New supporting event " + i, change: "New supporting change " + i }] })));
@@ -10320,6 +10330,7 @@ Deno.test("four stage worker preserves creative contract: " + JSON.stringify(tes
   assertEquals(actions, [
     ...(legacy ? [] : ["outline-suggestions-delegated-creative"]),
     ...(truncated ? ["outline-suggestions-delegated-creative_continuation_001"] : []),
+    ...(legacy ? [] : ["outline-suggestions-delegated-creative_refinement"]),
     "outline-suggestions-delegated-allocation", "outline-suggestions-delegated-packaging", "outline-suggestions-delegated-expansion_001"]);
   if (truncated) {
     assertEquals(db.row.diagnostics.fourStageCreativeContinuation, true);
@@ -10332,7 +10343,8 @@ Deno.test("four stage worker preserves creative contract: " + JSON.stringify(tes
     assertEquals(db.row.diagnostics.fourStagePackagingNormalization.preservedSectionCount, 2);
   }
   assertStringIncludes(db.row.suggestions[0].expandedSummary, "New supporting event 0");
-  assertEquals(db.row.suggestions[0].coreSummary, "Opening event\nOpening change");
+  assertEquals(db.row.suggestions[0].coreSummary, (legacy || effort === "low" ? "Opening event" : "Stronger opening event") + "\nOpening change");
+  if (!legacy) assertEquals(db.row.diagnostics.creativeRefinement.status, effort === "low" ? "original_invalid" : "applied");
 });
 }
 
@@ -10390,4 +10402,23 @@ Deno.test("four stage expansion groups out-of-order owned anchors without replay
   assertEquals(summary.indexOf("Second support") < summary.indexOf("Later event"), true);
   assertEquals(summary.match(/First support/g)?.length, 1);
   assertEquals(result[0].coreSummary, locked[0].coreSummary);
+});
+
+Deno.test("creative refinement uses the complete author brief and ledger; rejected editor artifacts preserve original", () => {
+  const req = { ...sparseRequest, requestedFormat: "shortStory", recipe: { ...sparseRequest.recipe,
+    creativeDirection: { genre: "absurdist satire", vulgarity: "high", violence: "low", canonicalFictionalFacts: "The moon is a machine", characterBeliefs: "Rin believes it is cheese" },
+    storyNonNegotiables: ["A moon festival"], selectedAftertaste: { label: "Hilarious", readerReaction: "laughter" },
+  } } as any;
+  const original = parseFourStageCreative("E001 | First act | First change\nE002 | Final act | Last change");
+  const prompt = buildFourStageCreativeRefinementPrompt(req, "E001 | First act | First change\nE002 | Final act | Last change");
+  const input = JSON.parse(prompt.user);
+  assertEquals(input.creativeBrief.recipe.creativeDirection, req.recipe.creativeDirection);
+  assertEquals(input.creativeBrief.recipe.selectedAftertaste, req.recipe.selectedAftertaste);
+  assertStringIncludes(input.requiredCommitments, "A moon festival");
+  assertStringIncludes(prompt.system, "Retain strong existing developments");
+  assertStringIncludes(prompt.system, "Return no commentary");
+  const valid = "E001 | A strange first act | First change\nE002 | An ironic finale | Last change";
+  assertEquals(selectFourStageRefinedLedger(req, original, valid, "stop"), { events: parseFourStageCreative(valid), status: "applied" });
+  assertEquals(selectFourStageRefinedLedger(req, original, valid, "length"), { events: original, status: "original_truncated" });
+  assertEquals(selectFourStageRefinedLedger(req, original, "E003 | Bad | Bad", "stop"), { events: original, status: "original_invalid" });
 });

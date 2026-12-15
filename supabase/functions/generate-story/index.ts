@@ -714,6 +714,7 @@ interface PromptPackPayloadShape {
     reversalPotential?: string;
     falseResolution?: string;
   } | null;
+  creativeDirection?: Record<string, string>;
   selectedAftertaste?: {
     label?: string;
     note?: string;
@@ -722,6 +723,10 @@ interface PromptPackPayloadShape {
     desiredAmbiguityLevel?: string;
     readerQuestionLeftOpen?: string;
     lastImageFeeling?: string;
+    readerReaction?: string;
+    emotionalProfile?: string[];
+    endingCharacteristics?: string[];
+    avoid?: string[];
   } | null;
   promptPack?: {
     notes?: string;
@@ -1026,6 +1031,10 @@ function buildStructuredPromptBody(p: PromptPackPayloadShape): string[] {
       "The Ending Instruction is subordinate to established Project State and the current Section Contract; shape the residue without redirecting the scene.",
     );
     if (nonEmpty(at.note)) atLines.push(at.note!);
+    if (nonEmpty(at.readerReaction)) atLines.push("Intended reader reaction: " + at.readerReaction);
+    for (const [label, values] of [["Emotional profile", at.emotionalProfile], ["Ending characteristics", at.endingCharacteristics], ["Avoid ending qualities", at.avoid]] as const) {
+      if (Array.isArray(values) && values.length) atLines.push(label + ": " + values.filter(nonEmpty).join("; "));
+    }
     if (nonEmpty(at.emotionalResidue)) {
       atLines.push(`Emotional residue: ${at.emotionalResidue}`);
     }
@@ -1042,6 +1051,19 @@ function buildStructuredPromptBody(p: PromptPackPayloadShape): string[] {
       atLines.push(`Last image: ${at.lastImageFeeling}`);
     }
     out.push(...section("## Ending Instruction", atLines));
+  }
+
+  // Narrative intensity shaped the accepted outline. Prose intensity is a
+  // distinct author selection governing language and presentation.
+  if (p.creativeDirection && typeof p.creativeDirection === "object") {
+    const narrative = Object.entries(p.creativeDirection).filter(([key, value]) => key !== "proseIntensity" && nonEmpty(value));
+    const lines: string[] = [];
+    if (narrative.length) {
+      lines.push("Honor the author's creative direction through the locked Section Contract; do not invent replacement major events or add intensity merely to satisfy a setting.");
+      for (const [key, value] of narrative.sort(([a], [b]) => a.localeCompare(b))) lines.push(key + ": " + value);
+    }
+    if (nonEmpty(p.creativeDirection.proseIntensity)) lines.push("Prose intensity (language and presentation, independent of the events): " + p.creativeDirection.proseIntensity);
+    out.push(...section("## Creative Direction", lines));
   }
 
   // 9. Pack-level notes and instruction bias
