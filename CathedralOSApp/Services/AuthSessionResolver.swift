@@ -122,6 +122,15 @@ final class AuthSessionResolver: SupabaseSessionProvider {
         guard let http = response as? HTTPURLResponse, http.statusCode == 401 else {
             return false
         }
+        // outline-from-recipe rejects an expired access token via auth.getUser()
+        // before processing the request, returning this exact 401 envelope.
+        // Recognize it without treating unrelated authorization failures as expiry.
+        if let error = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           error["errorCode"] as? String == "not_authenticated",
+           error["message"] as? String == "Invalid token" {
+            return true
+        }
+
         guard let body = String(data: data, encoding: .utf8)?.lowercased() else {
             return false
         }
