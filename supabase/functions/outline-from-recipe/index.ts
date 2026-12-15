@@ -6332,6 +6332,17 @@ export interface PlannerCharacterIntegration {
   withCausalAnchor: string[];
 }
 
+/** Preserve a known quality finding when later packaging stages have no
+ * semantic reviewer. A missing obligation is never equivalent to not_run. */
+export function finalSemanticAssessment(diagnostics: Record<string, unknown>): "passed" | "quality_pending" | "not_run" {
+  if (diagnostics.semanticAssessment === "quality_pending") return "quality_pending";
+  const nested = [diagnostics.inventionQuality, (diagnostics.creativeRefinement as Record<string, unknown> | undefined)?.quality];
+  if (nested.some((value) => value && typeof value === "object" && (value as Record<string, unknown>).status === "quality_pending")) {
+    return "quality_pending";
+  }
+  return diagnostics.semanticAssessment === "passed" ? "passed" : "not_run";
+}
+
 export interface OutlineQualityDiagnostic {
   distinctnessIssues: string[];
   causalScaleIssues: string[];
@@ -8777,8 +8788,51 @@ export async function runSuggestionJob(
       completedSuggestions: Suggestion[],
       completionWarnings: string[],
     ) => {
-      const finalScale = evaluateNovelScale(completedSuggestions, body.existingSections ?? []);
-      const belowLengthTolerance = needsNovelExpansion(completedSuggestions, body.existingSections ?? []);
+      // Required recipe IDs are an acceptance obligation, not advisory metadata.
+      // Reconcile once from the already-paid outline pipeline; if that bounded
+      // repair cannot be validated, retain the best valid outline and expose the
+      // unresolved state instead of turning it into a user-facing failure.
+      let finalSuggestions = completedSuggestions;
+      let missingRecipeObligations = obligationCoverage(
+        [...(body.existingSections ?? []), ...finalSuggestions],
+        recipeObligations,
+      ).missingRequired;
+      let recipeObligationRepair: Record<string, unknown> | undefined;
+      if (missingRecipeObligations.length > 0) {
+        try {
+          const repaired = await repairRequiredRecipeObligations(
+            finalSuggestions, body, recipeObligations, billableCall, allocation,
+          );
+          finalSuggestions = repaired.suggestions;
+          missingRecipeObligations = repaired.missing;
+          recipeObligationRepair = {
+            status: missingRecipeObligations.length === 0 ? "repaired" : "quality_pending",
+            missingRequired: missingRecipeObligations.map((obligation) => obligation.id),
+          };
+        } catch (error) {
+          recipeObligationRepair = {
+            status: "quality_pending",
+            missingRequired: missingRecipeObligations.map((obligation) => obligation.id),
+            error: error instanceof Error ? error.message.slice(0, 500) : "repair unavailable",
+          };
+        }
+        const priorQuality = finalSemanticAssessment(diagnostics);
+        diagnostics = {
+          ...diagnostics,
+          recipeObligationRepair,
+          // A successful bounded repair resolves the obligation finding. Keep
+          // an independent creative quality finding, but do not leave a
+          // repaired outline permanently marked pending.
+          semanticAssessment: missingRecipeObligations.length > 0 || priorQuality === "quality_pending"
+            ? "quality_pending"
+            : "passed",
+        };
+        // Persist the repaired (or deliberately retained) candidate before any
+        // terminal update so a worker interruption cannot lose the checkpoint.
+        await updateRun({ suggestions: finalSuggestions, diagnostics });
+      }
+      const finalScale = evaluateNovelScale(finalSuggestions, body.existingSections ?? []);
+      const belowLengthTolerance = needsNovelExpansion(finalSuggestions, body.existingSections ?? []);
       // A projected-length shortfall is internal QA, not a reason to rewrite
       // the narrative or show a warning to the user after deduplication.
       if (requestedStoryMaterialFormat(body) === "novel" && finalScale.exceedsMaximum) {
@@ -8787,13 +8841,13 @@ export async function runSuggestionJob(
           `Novel outline exceeds the ${NOVEL_ACCEPTED_MAX_WORDS.toLocaleString()}-word accepted ceiling`,
         );
       }
-      const remainingAllocationDeficits = sectionAllocationDeficits(completedSuggestions);
+      const remainingAllocationDeficits = sectionAllocationDeficits(finalSuggestions);
       const effectiveAllocation = allocation ?? new Map<string, Allocation>(
         Array.isArray(planningState.allocationEntries)
           ? planningState.allocationEntries as Array<[string, Allocation]>
           : [],
       );
-      const allocationShortfallReport = allocationShortfalls(completedSuggestions, effectiveAllocation);
+      const allocationShortfallReport = allocationShortfalls(finalSuggestions, effectiveAllocation);
       diagnostics = { ...diagnostics, allocationShortfalls: allocationShortfallReport };
       if (remainingAllocationDeficits.length > 0) {
         diagnostics = {
@@ -8805,14 +8859,16 @@ export async function runSuggestionJob(
       const finalWarnings = completionWarnings;
       await updateRun({
         status: "completed",
-        suggestions: completedSuggestions,
+        suggestions: finalSuggestions,
         warnings: finalWarnings,
         completed_at: new Date().toISOString(),
         planning_state: { ...planningState, phase: "completed", nextAction: "completed" },
         diagnostics: {
           ...diagnostics,
           stage: "completed",
-          finalSectionCounts: countSuggestionsByBeat(completedSuggestions),
+          semanticAssessment: missingRecipeObligations.length > 0 ? "quality_pending" : finalSemanticAssessment(diagnostics),
+          ...(recipeObligationRepair ? { recipeObligationRepair } : {}),
+          finalSectionCounts: countSuggestionsByBeat(finalSuggestions),
           allocationDeficits: remainingAllocationDeficits,
           novelScale: finalScale,
           ...(requestedStoryMaterialFormat(body) === "novel" && belowLengthTolerance

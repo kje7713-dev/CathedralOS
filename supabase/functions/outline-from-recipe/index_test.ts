@@ -186,6 +186,7 @@ import {
   mergeObligationRepairOperations,
   buildObligationRepairResponseSchema,
   repairRequiredRecipeObligations,
+  finalSemanticAssessment,
   STORY_MATERIAL_ENRICHMENT_SCHEMA,
   calculateRepairAllocation,
   ExpansionValidationError,
@@ -7848,6 +7849,18 @@ Deno.test("required-obligation repair inserts additions in canonical beat order"
     template,
   );
   assertEquals(finalBeatRepair.map((item) => item.title), ["Beat 1 A", "Beat 2 B", "Beat 2 C"]);
+});
+
+Deno.test("missing required recipe IDs are not treated as clean and quality_pending survives finalization", () => {
+  const obligations = deriveRecipeObligations(sparseRequest.recipe as any);
+  const coverage = obligationCoverage([{ recipeRequirementIDs: [] }], obligations);
+  assertEquals(coverage.missingRequired.length > 0, true);
+  assertEquals(finalSemanticAssessment({ semanticAssessment: "quality_pending" }), "quality_pending");
+  assertEquals(finalSemanticAssessment({
+    semanticAssessment: "not_run",
+    inventionQuality: { status: "quality_pending", issues: ["required_anchor_missing"] },
+  }), "quality_pending");
+  assertEquals(finalSemanticAssessment({ semanticAssessment: "not_run" }), "not_run");
 });
 
 Deno.test("required-obligation repair is one billable stage and rechecks coverage", async () => {
