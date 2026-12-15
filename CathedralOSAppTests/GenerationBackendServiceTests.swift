@@ -89,6 +89,32 @@ final class OutlinePlanningModelPickerTests: XCTestCase {
         }
     }
 
+    func testGPT62OutlineModelsRequireCatalogEligibilityAndPreserveReasoningChoices() {
+        for id in ["gpt-6.2-sol", "gpt-6.2-astra"] {
+            XCTAssertTrue(OutlineSectionsModelCatalog.supportsReasoning(for: id))
+            let absent = OutlineSectionsModelCatalog.options(catalogModels: []).first(where: { $0.id == id })
+            XCTAssertNotNil(absent)
+            XCTAssertFalse(absent?.isAvailable ?? true)
+            let model = GenerationModelOption(
+                id: id, displayName: id, description: nil,
+                inputCreditRate: 1, outputCreditRate: 1, minimumChargeCredits: 0.25,
+                maxOutputTokens: nil, sortOrder: 65, provider: "openai", providerModel: id,
+                reasoningEfforts: ["low", "medium", "high"], defaultReasoningEffort: "low",
+                supportsOutline: true, supportsProse: true
+            )
+            let option = OutlineSectionsModelCatalog.options(catalogModels: [model]).first(where: { $0.id == id })
+            XCTAssertEqual(option?.catalogModel?.id, id)
+            XCTAssertTrue(option?.isAvailable ?? false)
+            for effort in ["low", "medium", "high"] {
+                XCTAssertEqual(GenerationModelSelectionPolicy.resolvedReasoningEffort(
+                    explicit: effort, remembered: "low", catalogDefault: "low",
+                    supported: model.reasoningEfforts ?? []
+                ), effort)
+            }
+        }
+        XCTAssertEqual(OutlineSectionsModelCatalog.defaultID, "grok-4.7")
+    }
+
     func testOutlineCatalogExposesEligibleGrokModelsAndKeepsGrok47Default() {
         let grok43 = GenerationModelOption(
             id: "grok-4.3",
