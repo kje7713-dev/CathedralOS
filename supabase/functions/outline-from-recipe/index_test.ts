@@ -10179,13 +10179,13 @@ Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", ()
       intimacyMilestoneRoles: ["TEST_PRIVATE_MILESTONE_ROLE"],
     } };
     const relationshipPrompt = buildFourStageCreativePrompt(relationshipReq, 16000);
-    assertStringIncludes(relationshipPrompt.system, "Relationship focus: " + focus);
+    assertEquals(relationshipPrompt.system.includes("Relationship focus: " + focus), false);
     assertStringIncludes(relationshipPrompt.system, "Selected intimacy rating: open_door");
     assertStringIncludes(relationshipPrompt.system, "plan at least one meaningful consensual adult intimate encounter as an actual on-page story event");
-    assertStringIncludes(relationshipPrompt.system, "Relationship focus determines prominence");
+    assertStringIncludes(relationshipPrompt.system, "independently of sexual atmosphere, vulgarity, romance prominence, genre and Story Shape");
     assertEquals(relationshipPrompt.system.includes("TEST_PRIVATE_MILESTONE_ROLE"), false);
     assertEquals(JSON.parse(relationshipPrompt.user).storyShape.beats, undefined);
-    assertEquals(JSON.parse(relationshipPrompt.user).storyShape.guidance.length, req.arcTemplate.beats.length);
+    assertEquals(JSON.parse(relationshipPrompt.user).storyShape.guidance, undefined);
   }
   const mustDoReq = { ...req, recipe: { ...req.recipe,
     storyNonNegotiables: ["A surprise coronation", "Three distinct betrayals"],
@@ -10206,7 +10206,6 @@ Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", ()
   const creativeInput = JSON.parse(creative.user);
   const expectedStoryShape: Record<string, unknown> = { name: req.arcTemplate.name };
   if (req.arcTemplate.description !== undefined) expectedStoryShape.description = req.arcTemplate.description.replace(/Wild dust:\s*/gi, "Creative direction: ");
-  expectedStoryShape.guidance = req.arcTemplate.beats.map(({ label, description }: any) => ({ label, ...(description === undefined ? {} : { description }) }));
   assertEquals(creativeInput.storyShape, expectedStoryShape);
   assertStringIncludes(creative.system, "Narrative invention engine");
   assertStringIncludes(buildFourStageCreativePrompt({ ...req, requestedFormat: "novel" }, 32000).system, "approximately 65–90 substantial consequential narrative movements");
@@ -10434,7 +10433,7 @@ Deno.test("narrative invention carries independent creative intensity, author fa
   const input = JSON.parse(prompt.user);
   assertEquals(input.recipe.creativeDirection, req.recipe.creativeDirection);
   assertEquals(input.recipe.selectedAftertaste, req.recipe.selectedAftertaste);
-  assertEquals(input.storyShape.guidance.length, req.arcTemplate.beats.length);
+  assertEquals(input.storyShape.guidance, undefined);
   assertStringIncludes(prompt.system, "Narrative intensity controls what happens; proseIntensity is separate");
   assertEquals(JSON.parse(buildFourStageCreativePrompt(sparseRequest as any, 32000).user).recipe.creativeDirection, undefined);
 });
@@ -10566,4 +10565,89 @@ Deno.test("focused refinement targets actual recipe discrepancies, not local exp
   }
   assertStringIncludes(buildFourStageCreativeRefinementPrompt(req, ledger, true).system, "Increase specificity rather than merely increasing scale");
   assertStringIncludes(buildFourStageAllocationPrompt(req, parseFourStageCreative(ledger), true).system, "There is no outline expansion stage");
+});
+
+Deno.test("all creative prompts receive only high-level Story Shape; allocation retains complete beat guidance", () => {
+  const req = { ...sparseRequest, requestedFormat: "novel",
+    arcTemplate: { ...sparseRequest.arcTemplate, name: "SPECIFIC_SHAPE_NAME",
+      description: "BROAD_SHAPE_DESCRIPTION",
+      relationshipFocus: "primary", intimacyMilestoneRoles: ["PRIVATE_INTIMACY_ROLE"],
+      beats: [{ id: "PRIVATE_BEAT_ID", role: "PRIVATE_BEAT_ROLE",
+        label: "PRIVATE_BEAT_LABEL", description: "PRIVATE_BEAT_SPECIFIC_INSTRUCTION" }],
+    },
+  } as any;
+  const ledger = "E001 | First event | First consequence";
+  const creative = buildFourStageCreativePrompt(req, 32000);
+  const continuation = buildFourStageCreativeContinuationPrompt(req, 32000, { completed: ledger, unfinished: "" });
+  const refinement = buildFourStageCreativeRefinementPrompt(req, ledger);
+  const legacyRefinement = buildFourStageCreativeRefinementPrompt(req, ledger, true);
+  for (const prompt of [creative, continuation, refinement, legacyRefinement]) {
+    const input = JSON.parse(prompt.user);
+    assertEquals((input.creativeBrief ?? input).storyShape, {
+      name: "SPECIFIC_SHAPE_NAME", description: "BROAD_SHAPE_DESCRIPTION",
+    });
+    assertEquals(input.relationshipFocus, undefined);
+    assertEquals((input.creativeBrief ?? input).relationshipFocus, undefined);
+    for (const marker of ["PRIVATE_INTIMACY_ROLE", "PRIVATE_BEAT_ID", "PRIVATE_BEAT_ROLE",
+      "PRIVATE_BEAT_LABEL", "PRIVATE_BEAT_SPECIFIC_INSTRUCTION"]) {
+      assertEquals((prompt.system + prompt.user).includes(marker), false);
+    }
+    assertStringIncludes(prompt.system, "as light inspiration only");
+    assertStringIncludes(prompt.system, "Allocation owns those decisions");
+  }
+  const allocation = buildFourStageAllocationPrompt(req, parseFourStageCreative(ledger), true);
+  assertEquals(JSON.parse(allocation.user).storyShape[0].label, "PRIVATE_BEAT_LABEL");
+  assertEquals(JSON.parse(allocation.user).storyShape[0].description, "PRIVATE_BEAT_SPECIFIC_INSTRUCTION");
+  assertEquals(allocation.system.includes("## Author-selected editorial ratings"), false);
+});
+
+Deno.test("creative stages share editorial level definitions, selected intimacy and authoritative aftertaste", () => {
+  const aftertaste = {
+    label: "Sick", note: "Surprising, wild ending", readerReaction: "astonishment",
+    emotionalProfile: ["dark amusement"], endingCharacteristics: ["unconventional"],
+    avoid: ["sentimental reflection"], emotionalResidue: "disbelief", endingTexture: "abrupt",
+    desiredAmbiguityLevel: "low", readerQuestionLeftOpen: "What next?", lastImageFeeling: "audacious",
+  };
+  const creativeDirection = {
+    absurdity: "extreme", humor: "high", narrativeSeriousness: "low",
+    violence: "none", profanity: "unrestrained", sexualAtmosphere: "high", proseIntensity: "moderate",
+  };
+  for (const rating of ["unspecified", "romantic", "fade_to_black", "open_door", "explicit"]) {
+    const req = { ...sparseRequest, requestedFormat: "novel", recipe: {
+      ...sparseRequest.recipe, project: { ...sparseRequest.recipe.project, contentRating: "18_plus", intimacyRating: rating },
+      selectedAftertaste: aftertaste, creativeDirection,
+    } } as any;
+    const ledger = "E001 | A unique event | A consequence";
+    for (const prompt of [buildFourStageCreativePrompt(req, 32000),
+      buildFourStageCreativeRefinementPrompt(req, ledger),
+      buildFourStageCreativeRefinementPrompt(req, ledger, true)]) {
+      const input = JSON.parse(prompt.user);
+      assertEquals((input.creativeBrief ?? input).recipe.selectedAftertaste, aftertaste);
+      assertEquals((input.creativeBrief ?? input).recipe.creativeDirection, creativeDirection);
+      assertStringIncludes(prompt.system, "Selected intimacy rating: " + rating);
+      assertStringIncludes(prompt.system, "Active author-selected narrative ratings:");
+      for (const [dimension, level] of Object.entries(creativeDirection)) {
+        if (dimension === "proseIntensity") continue;
+        assertStringIncludes(prompt.system, dimension + "=" + level);
+      }
+      assertEquals(prompt.system.includes("proseIntensity=moderate"), false);
+      for (const definition of ["None:", "Low:", "Moderate:", "High:", "Extreme:", "Unrestrained profanity:",
+        "Mixed narrative seriousness:", "Unspecified:", "Romantic:", "Fade to black:", "Open door:", "Explicit:",
+        "A low or none selection is as deliberate as a high or extreme selection",
+        "not merely a permission ceiling", "Narrative intensity controls what happens; proseIntensity is separate",
+        "governing creative target for the climax, resolution and final image",
+        "it takes precedence over the Story Shape", "reader's intended emotional or conceptual reaction",
+        "desiredAmbiguityLevel", "readerQuestionLeftOpen", "lastImageFeeling", "endingCharacteristics",
+        "If no aftertaste was selected, follow the recipe without imposing one"]) {
+        assertStringIncludes(prompt.system, definition);
+      }
+      assertEquals(prompt.system.includes("Relationship focus:"), false);
+    }
+    assertStringIncludes(buildFourStageCreativeRefinementPrompt(req, ledger).system,
+      "not a numeric score, quota, or new failure condition");
+  }
+  const defaultReq = { ...sparseRequest, recipe: { ...sparseRequest.recipe, selectedAftertaste: null, creativeDirection: {} } } as any;
+  const defaultInput = JSON.parse(buildFourStageCreativePrompt(defaultReq, 32000).user);
+  assertEquals(defaultInput.recipe.creativeDirection, undefined);
+  assertEquals(defaultInput.recipe.selectedAftertaste, undefined);
 });
