@@ -1854,7 +1854,7 @@ interface Suggestion {
 
 export function freshOutlinePlanningState(request: Pick<OutlineFromRecipeRequest, "planningPath" | "modelID" | "reasoningEffort">): Record<string, unknown> {
   return { version: 2, phase: "start",
-    ...(request.planningPath !== INTEGRATED_BLUEPRINT_PATH ? { generationMode: DELEGATED_OUTLINE_MODE,
+    ...(request.planningPath !== INTEGRATED_BLUEPRINT_PATH ? { generationMode: DELEGATED_OUTLINE_MODE, flexibleCreativeLedger: true,
       stageModels: { creative: request.modelID ?? DELEGATED_CREATIVE_MODEL, refinement: request.modelID ?? DELEGATED_CREATIVE_MODEL, allocation: FOUR_STAGE_ALLOCATION_MODEL, packaging: FOUR_STAGE_PACKAGING_MODEL, expansion: FOUR_STAGE_EXPANSION_MODEL }, delegatedContractVersion: FOUR_STAGE_CONTRACT_VERSION } : {}) };
 }
 
@@ -2046,8 +2046,7 @@ Never plan sexual intimacy involving minors.`,
       renderStoryNonNegotiableMustDos(deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>)),
       novel ? `## 12. Narrative scope and density
 Invent sufficient distinct narrative material for the supplied format and requested word range.
-For a fresh novel of approximately 115,000–125,000 words, develop approximately 65–90 substantial consequential narrative movements, with additional movements where complexity requires them. Treat fewer than 65 fresh movements as incomplete development, not a complete novel plan.
-Treat this as a flexible density target, not a quota.
+For a fresh novel of approximately 115,000–125,000 words, develop approximately 65–90 substantial consequential narrative movements, with additional movements where complexity requires them. Treat this as a flexible density target, not a quota. Prefer a complete, consequential narrative to artificial subdivisions or padding.
 Adjust the amount of narrative invention for shorter works, existing accepted material and requested continuation length.
 Remaining target: ${Math.max(0, NOVEL_PREFERRED_MIN_WORDS - existingWords)}–${Math.max(0, NOVEL_MAX_WORDS - existingWords)} finished-prose words.
 A substantial movement contains one or more meaningfully connected actions, decisions, encounters, discoveries, confrontations or reversals that advance the narrative and produce a consequential change.
@@ -2084,7 +2083,7 @@ export function buildFourStageCreativeRefinementPrompt(req: OutlineFromRecipeReq
       "Do not automatically sanitize morally complicated characters, normalize eccentric behavior, impose conventional relationship arcs or introduce corrective moral resolutions.",
       "Preserve all author-required events and outcomes.",
       "Retain strong existing developments. Do not alter material merely to demonstrate editorial activity.",
-      "Every original event and resulting change must remain visibly present in the revised ledger. You may expand around an accepted event with additional specificity, but never delete its distinctive event or consequence and never replace it with a generic equivalent.",
+      "The newly invented ledger is provisional, not previously accepted continuity. Preserve the author's facts, characters, non-negotiables and previously accepted sections. Freely replace, combine, remove, add or reorder newly invented developments when this improves the complete narrative; preserve causal coherence and all material author commitments. Lock the narrative only after this refinement.",
       "Ensure revised events remain causally compatible with subsequent developments. Where necessary, update affected downstream events.",
       "Preserve the intended reader experience and strengthen the defining climax and selected aftertaste. Apply independent narrative intensity settings and the selected intimacy direction; keep adult intimacy non-graphic in this ledger. Respect restrained recipes and established character knowledge. Do not confuse prose intensity with narrative intensity.",
       "Preserve the complete story and sufficient distinct material for the requested length. Return the complete revised event ledger using the existing output contract, with sequential event identifiers in narrative presentation order. Exactly one physical line per movement: E001 | concrete narrative event | resulting change. No embedded pipes, headings, code fences, sections, containers or word allocations.",
@@ -2099,16 +2098,19 @@ export function buildFourStageCreativeRefinementPrompt(req: OutlineFromRecipeReq
 
 // A returned editorial artifact is settled/checkpointed before selection. A
 // truncated or malformed rewrite cannot destroy a valid original narrative.
-export function selectFourStageRefinedLedger(req: OutlineFromRecipeRequest, original: FourStageEvent[], content: string, finishReason?: string): {
+export function selectFourStageRefinedLedger(req: OutlineFromRecipeRequest, original: FourStageEvent[], content: string, finishReason?: string, legacyStrict = false): {
   events: FourStageEvent[]; status: "applied" | "original_truncated" | "original_invalid" | "refinement_rejected";
 } {
   if (isExhaustedDelegatedArtifact(finishReason)) return { events: original, status: "original_truncated" };
   try {
-    const events = parseFourStageCreative(content);
-    assertFourStageCreativeCapacity(req, events);
-    const quality = assessFourStageCreativeQuality(req, original, events);
-    if (quality.issues.length > 0) {
-      return { events: original, status: "refinement_rejected" };
+    const events = legacyStrict ? parseFourStageCreative(content) : normalizeFourStageCreative(content);
+    // Historical checkpoint replay retains its original selection policy.
+    // New runs do not confuse lexical overlap or event count with creative fidelity.
+    if (legacyStrict) {
+      assertFourStageCreativeCapacity(req, events);
+      if (assessFourStageCreativeQuality(req, original, events).issues.length > 0) {
+        return { events: original, status: "refinement_rejected" };
+      }
     }
     return { events, status: "applied" };
   } catch {
@@ -2130,6 +2132,33 @@ export function parseFourStageCreative(content: string): FourStageEvent[] {
   if (!events.length) fourStageError("empty creative ledger");
   return events;
 }
+// Normalize mechanical ID/duplicate defects without inventing a narrative.
+// A malformed non-record is not silently converted into an authored event.
+export function normalizeFourStageCreative(content: string): FourStageEvent[] {
+  const events: FourStageEvent[] = [];
+  const seen = new Map<string, FourStageEvent>();
+  for (const line of fourStageLines(content)) {
+    const fields = line.split("|").map((field) => field.trim());
+    if (fields.length !== 3 || !/^(?:[-*]\s*)?(?:\*\*)?E\d+(?:\*\*)?$/i.test(fields[0]) || !fields[1] || !fields[2]) {
+      fourStageError("unreadable creative record");
+    }
+    const key = fourStageTextKey(fields[1]);
+    const previous = seen.get(key);
+    if (previous) {
+      // Keep all distinct resulting changes, but do not replay the same event.
+      if (!previous.change.split("\n").some((change) => fourStageTextKey(change) === fourStageTextKey(fields[2]))) {
+        previous.change += "\n" + fields[2];
+      }
+      continue;
+    }
+    const event = { id: "E" + String(events.length + 1).padStart(3, "0"), event: fields[1], change: fields[2] };
+    events.push(event);
+    seen.set(key, event);
+  }
+  if (!events.length) fourStageError("empty creative ledger");
+  return events;
+}
+
 export function buildFourStageAllocationPrompt(req: OutlineFromRecipeRequest, events: FourStageEvent[]) {
   const existingWords = projectedExpectedWords(req.existingSections ?? []);
   return {
@@ -2202,6 +2231,93 @@ export function parseFourStageAllocation(req: OutlineFromRecipeRequest, events: 
   }
   return slots;
 }
+// Recover structural transport defects without asking a model to reinvent
+// the plot or charging for another allocation. Valid allocations pass unchanged.
+export function resolveFourStageAllocation(req: OutlineFromRecipeRequest, events: FourStageEvent[], content: string,
+  diagnostics: FourStageMetadataDiagnostics & { normalizationReason?: string }, finishReason?: string): FourStageSlot[] {
+  try {
+    if (isExhaustedDelegatedArtifact(finishReason)) throw new OutlineOutputExhaustedError();
+    return parseFourStageAllocation(req, events, content, diagnostics);
+  } catch (error) {
+    diagnostics.normalizationReason = error instanceof Error ? error.message : "invalid allocation transport";
+  }
+  if (!events.length || !req.arcTemplate.beats.length) fourStageError("missing narrative or Story Shape");
+  const existingWords = projectedExpectedWords(req.existingSections ?? []);
+  const novel = requestedStoryMaterialFormat(req) === "novel";
+  const remaining = Math.max(0, NOVEL_FIRST_PASS_WORD_GOAL - existingWords);
+  const beatCount = req.arcTemplate.beats.length;
+  const coveredByExisting = new Set((req.existingSections ?? []).map((section) => section.storyArcBeatID));
+  const uncoveredBeatIndexes = req.arcTemplate.beats
+    .map((beat, index) => coveredByExisting.has(beat.id) ? -1 : index)
+    .filter((index) => index >= 0);
+  const uncoveredBeatCount = req.arcTemplate.beats.filter((beat) => !coveredByExisting.has(beat.id)).length;
+  // A fallback must never silently manufacture a completed Story Shape from
+  // too little creative material. Empty sections cannot be packaged safely,
+  // and duplicating an event would violate the immutable ledger contract.
+  if (events.length < uncoveredBeatCount) {
+    fourStageError("allocation cannot cover every uncovered Story Shape beat with the supplied events");
+  }
+  // Prefer the provider's meaningful boundaries when they form a complete
+  // ordered partition; otherwise construct an ordered partition of ALL events.
+  const proposed = fourStageLines(content).map((line) => line.split("|").map((value) => value.trim()));
+  const proposedIDs = proposed.map((row) => (row[4] ?? "").split(",").map((id) => id.trim()).filter(Boolean));
+  const validPartition = proposed.length > 0 && proposed.length <= MAX_PLANNED_SECTIONS &&
+    proposedIDs.every((ids) => ids.length > 0) &&
+    JSON.stringify(proposedIDs.flat()) === JSON.stringify(events.map((event) => event.id));
+  const minCount = novel ? Math.ceil(Math.max(0, NOVEL_PREFERRED_MIN_WORDS - existingWords) / 4200) : 1;
+  const maxCount = novel ? Math.max(1, Math.floor(Math.max(0, NOVEL_MAX_WORDS - existingWords) / 1000)) : MAX_PLANNED_SECTIONS;
+  const desired = validPartition ? proposed.length : novel ? Math.round(remaining / NOVEL_MIXED_SECTION_ESTIMATE_WORDS) : beatCount;
+  const count = Math.max(1, Math.min(events.length, MAX_PLANNED_SECTIONS, maxCount, Math.max(beatCount, minCount, desired)));
+  const groups = validPartition && count === proposed.length ? proposedIDs :
+    Array.from({ length: count }, (_, i) => events.slice(Math.floor(i * events.length / count), Math.floor((i + 1) * events.length / count)).map((event) => event.id));
+  const byID = new Map(events.map((event) => [event.id, event]));
+  const titles = new Set<string>();
+  const required = new Set(deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>).map((obligation) => obligation.id));
+  const slots: FourStageSlot[] = groups.map((ids, i) => {
+    const row = validPartition && count === proposed.length ? proposed[i] : undefined;
+    const beat = i < uncoveredBeatIndexes.length
+      ? uncoveredBeatIndexes[i]
+      : Math.min(beatCount - 1, Math.floor(i * beatCount / count));
+    const base = row?.[3]?.slice(0, 180) || byID.get(ids[0])!.event.slice(0, 100).trim() || "Narrative movement";
+    let title = base;
+    if (titles.has(fourStageTextKey(title))) title += " (" + (i + 1) + ")";
+    titles.add(fourStageTextKey(title));
+    const preferred = ids.length >= 4 ? "chapter" : ids.length === 3 ? "sceneSequence" : ids.length === 2 ? "setPiece" : "developedScene";
+    const container = (NOVEL_LEAF_CONTAINERS as readonly string[]).includes(row?.[1] ?? "") ? row![1] as FourStageSlot["container"] : preferred;
+    const normalizedFunction = row && arcRoleContract(req.arcTemplate.beats[beat], req.arcTemplate.name).allowedFunctions.includes(row[5] as DramaticFunction)
+      ? row[5] : "";
+    const rawRequirements = (row?.[6] ?? "").split(",").map((id) => id.trim()).filter(Boolean);
+    return { sectionID: allocationSectionID(i), beat, title, container,
+      pov: ALLOWED_POVS.has(row?.[2] ?? "") ? row![2] : "thirdPersonLimited",
+      eventIDs: ids, function: normalizedFunction, requirements: [...new Set(rawRequirements.filter((id) => required.has(id)))] };
+  });
+  // Adjust only container labels, not events. Prefer the smallest change
+  // needed to fit the requested range. If an unusually thin ledger cannot
+  // fill the requested novel without inventing events, report its shortfall.
+  if (novel) {
+    let total = existingWords + slots.reduce((sum, slot) => sum + NOVEL_CONTAINER_WORD_TARGETS[slot.container], 0);
+    const levels = [...NOVEL_LEAF_CONTAINERS].sort((a, b) => NOVEL_CONTAINER_WORD_TARGETS[a] - NOVEL_CONTAINER_WORD_TARGETS[b]);
+    while (total > NOVEL_MAX_WORDS || total < NOVEL_PREFERRED_MIN_WORDS) {
+      const grow = total < NOVEL_PREFERRED_MIN_WORDS;
+      const choices = slots.flatMap((slot, i) => {
+        const index = levels.indexOf(slot.container), next = levels[index + (grow ? 1 : -1)];
+        if (!next) return [];
+        const delta = NOVEL_CONTAINER_WORD_TARGETS[next] - NOVEL_CONTAINER_WORD_TARGETS[slot.container];
+        if (grow && total + delta > NOVEL_MAX_WORDS || !grow && total + delta < NOVEL_PREFERRED_MIN_WORDS) return [];
+        return [{ i, next, delta, density: slot.eventIDs.length }];
+      }).sort((a, b) => (grow ? b.density - a.density : a.density - b.density) || Math.abs(a.delta) - Math.abs(b.delta) || a.i - b.i);
+      if (!choices.length) break;
+      const choice = choices[0];
+      slots[choice.i].container = choice.next;
+      total += choice.delta;
+    }
+  }
+  diagnostics.normalizedRows = slots.map((_, i) => i + 1);
+  const mapped = new Set(slots.flatMap((slot) => slot.requirements));
+  diagnostics.unmappedRequirementIDs = deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>).filter((o) => o.required && !mapped.has(o.id)).map((o) => o.id);
+  return slots;
+}
+
 export function buildFourStagePackagingPrompt(slots: FourStageSlot[]) {
   return {
     system: "You are a format converter only. Return the supplied locked allocation as a JSON array with one object per section, in exactly the supplied order, with exactly these keys: sectionID, beat, title, container, pov, eventIDs, function, requirements. Copy values exactly, including empty strings and arrays. No narrative, new fields, additions, deletion, merging, splitting, resizing, reordering, classification or summary. Do not alter any value.",
@@ -2284,6 +2400,50 @@ export function applyFourStageExpansion(events: FourStageEvent[], slots: FourSta
   });
   for (const key of used) usedSupportingEvents.add(key);
   return next;
+}
+
+// Treat supporting developments as local additions, not a reason to throw
+// away a complete locked story. Preserve every valid owned movement; never
+// move a foreign anchor, copy a core event, or fabricate missing development.
+export function applyFlexibleFourStageExpansion(events: FourStageEvent[], slots: FourStageSlot[], sections: Suggestion[], offset: number,
+  content: string, usedSupportingEvents = new Set<string>()): { sections: Suggestion[]; issues: string[] } {
+  const targets = slots.slice(offset, offset + FOUR_STAGE_EXPANSION_BATCH_SIZE);
+  const issues: string[] = [];
+  let parsed: unknown;
+  try { parsed = parseOutlineJSON(content); }
+  catch { issues.push("unreadable_expansion"); }
+  if (!Array.isArray(parsed)) return { sections, issues: [...issues, "missing_expansion_rows"] };
+  const byID = new Map(events.map((event) => [event.id, event]));
+  const sourceKeys = new Set(events.map((event) => fourStageTextKey(event.event)));
+  const next = [...sections];
+  for (const row of parsed) {
+    if (!row || typeof row !== "object" || !targets.some((slot) => slot.sectionID === row.sectionID)) issues.push("foreign_or_invalid_section");
+  }
+  targets.forEach((slot, index) => {
+    const groups = new Map<string, string[]>();
+    let count = 0;
+    const rows = parsed.filter((row) => row && typeof row === "object" && row.sectionID === slot.sectionID);
+    for (const row of rows) {
+      if (!Array.isArray(row.movements)) { issues.push("invalid_movements:" + slot.sectionID); continue; }
+      for (const movement of row.movements) {
+        if (!movement || typeof movement.beforeEventID !== "string" || !slot.eventIDs.includes(movement.beforeEventID) ||
+            typeof movement.event !== "string" || typeof movement.change !== "string" || !movement.event.trim() || !movement.change.trim()) {
+          issues.push("invalid_or_foreign_movement:" + slot.sectionID);
+          continue;
+        }
+        const key = fourStageTextKey(movement.event);
+        if (sourceKeys.has(key) || usedSupportingEvents.has(key)) continue;
+        usedSupportingEvents.add(key);
+        groups.set(movement.beforeEventID, [...(groups.get(movement.beforeEventID) ?? []), movement.event.trim() + "\n" + movement.change.trim()]);
+        count++;
+      }
+    }
+    if (count < fourStageExpansionMinimum(slot.container)) issues.push("development_below_target:" + slot.sectionID);
+    if (!count) return;
+    const expanded = slot.eventIDs.flatMap((id) => [...(groups.get(id) ?? []), byID.get(id)!.event + "\n" + byID.get(id)!.change]).join("\n\n");
+    next[offset + index] = { ...sections[offset + index], summary: expanded, expandedSummary: expanded };
+  });
+  return { sections: next, issues };
 }
 
 /** Call 1: create the creative outline in narrative form. The model receives
@@ -8811,7 +8971,7 @@ export async function runSuggestionJob(
         recipeObligations,
       ).missingRequired;
       let recipeObligationRepair: Record<string, unknown> | undefined;
-      if (missingRecipeObligations.length > 0) {
+      if (missingRecipeObligations.length > 0 && !(planningState.delegatedContractVersion === FOUR_STAGE_CONTRACT_VERSION && planningState.flexibleCreativeLedger === true)) {
         const stored = diagnostics.recipeObligationRepairArtifact;
         const storedArtifact = stored && typeof stored === "object" ? stored as Record<string, unknown> : undefined;
         const hasSettledArtifact = storedArtifact && typeof storedArtifact.content === "string" &&
@@ -8907,6 +9067,7 @@ export async function runSuggestionJob(
     if (planningState.generationMode === DELEGATED_OUTLINE_MODE) {
       const expected = planningState.stageModels as Record<string, string> | undefined;
       const fourStage = planningState.delegatedContractVersion === FOUR_STAGE_CONTRACT_VERSION;
+      const flexible = fourStage && planningState.flexibleCreativeLedger === true;
       const modernDelegatedContract = planningState.delegatedContractVersion === 3;
       const technicalModelID = fourStage ? FOUR_STAGE_PACKAGING_MODEL : modernDelegatedContract ? DELEGATED_METADATA_MODEL : (expected?.metadata ?? DELEGATED_METADATA_MODEL);
       const models = dependencies.delegatedModels ?? await resolveDelegatedModels(db, selectedModelID!, technicalModelID);
@@ -8988,7 +9149,8 @@ export async function runSuggestionJob(
         const creative = legacyPartial ?? await getStage("creative", models.creative, buildFourStageCreativePrompt(body, creativeOutput), creativeOutput,
           (content, finish) => {
             if (isExhaustedDelegatedArtifact(finish)) { fourStageCreativePrefix(content); return; }
-            assertFourStageCreativeCapacity(body, parseFourStageCreative(content));
+            if (flexible) normalizeFourStageCreative(content);
+            else assertFourStageCreativeCapacity(body, parseFourStageCreative(content));
           });
         let creativeContent = creative.content;
         if (isExhaustedDelegatedArtifact(creative.finishReason)) {
@@ -8998,7 +9160,8 @@ export async function runSuggestionJob(
             (content, finish) => {
               const joined = joinFourStageCreativeContinuation(prefix, content);
               if (isExhaustedDelegatedArtifact(finish)) { fourStageCreativePrefix(joined); return; }
-              assertFourStageCreativeCapacity(body, parseFourStageCreative(joined));
+              if (flexible) normalizeFourStageCreative(joined);
+              else assertFourStageCreativeCapacity(body, parseFourStageCreative(joined));
             });
           checkComplete(continuation.finishReason);
           creativeContent = joinFourStageCreativeContinuation(prefix, continuation.content);
@@ -9007,29 +9170,30 @@ export async function runSuggestionJob(
         }
         // Fresh runs pin refinement in stageModels. Historical runs never insert
         // a new paid stage or replace an already-allocated ledger.
-        const originalEvents = parseFourStageCreative(creativeContent);
+        const originalEvents = flexible ? normalizeFourStageCreative(creativeContent) : parseFourStageCreative(creativeContent);
         const inventionQuality = assessFourStageCreativeQuality(body, originalEvents, originalEvents);
         let events = originalEvents;
         if (expected.refinement) {
           const refined = await getStage("creative_refinement", models.creative,
-            buildFourStageCreativeRefinementPrompt(body, creativeContent), creativeOutput);
-          const selection = selectFourStageRefinedLedger(body, originalEvents, refined.content, refined.finishReason);
+            buildFourStageCreativeRefinementPrompt(body, flexible ? originalEvents.map((event) => `${event.id} | ${event.event} | ${event.change.replace(/\r?\n/g, " ")}`).join("\n") : creativeContent), creativeOutput);
+          const selection = selectFourStageRefinedLedger(body, originalEvents, refined.content, refined.finishReason, !flexible);
           events = selection.events;
-          const quality = assessFourStageCreativeQuality(body, originalEvents, events);
+          const quality = assessFourStageCreativeQuality(body, flexible ? events : originalEvents, events);
           diagnostics = { ...diagnostics, creativeRefinement: {
             status: selection.status, originalEventCount: originalEvents.length, selectedEventCount: events.length,
             originalHash: await sha256Hex(creativeContent), refinementHash: refined.hash,
             selectedSource: selection.status === "applied" ? "refinement" : "invention",
             quality,
           }, inventionQuality,
-            semanticAssessment: quality.status === "ready" ? "passed" : "quality_pending",
+            semanticAssessment: quality.status === "ready" ? (flexible ? "not_run" : "passed") : "quality_pending",
           };
           await updateRun({ diagnostics });
         }
         const allocated = await getStage("allocation", models.development, buildFourStageAllocationPrompt(body, events), cappedDelegatedBudget(models.development, 12_000),
-          (content, finish) => { checkComplete(finish); parseFourStageAllocation(body, events, content); });
-        const metadataDiagnostics: FourStageMetadataDiagnostics = { normalizedRows: [], unmappedRequirementIDs: [] };
-        const slots = parseFourStageAllocation(body, events, allocated.content, metadataDiagnostics);
+          flexible ? undefined : (content, finish) => { checkComplete(finish); parseFourStageAllocation(body, events, content); });
+        const metadataDiagnostics: FourStageMetadataDiagnostics & { normalizationReason?: string } = { normalizedRows: [], unmappedRequirementIDs: [] };
+        const slots = flexible ? resolveFourStageAllocation(body, events, allocated.content, metadataDiagnostics, allocated.finishReason)
+          : parseFourStageAllocation(body, events, allocated.content, metadataDiagnostics);
         diagnostics = { ...diagnostics, fourStageAllocationMetadata: metadataDiagnostics,
           fourStageCreativeEvents: events.length, fourStageLockedSections: slots.length,
           fourStageLockedWords: projectedExpectedWords(body.existingSections ?? []) + slots.reduce((n, slot) => n + NOVEL_CONTAINER_WORD_TARGETS[slot.container], 0) };
@@ -9056,12 +9220,18 @@ export async function runSuggestionJob(
         latestProviderCandidate = latestValidSuggestions = expanded;
         await updateRun({ suggestions: expanded, diagnostics });
         const usedSupportingEvents = new Set<string>();
+        const developmentIssues: string[] = [];
         for (let offset = 0; offset < slots.length; offset += FOUR_STAGE_EXPANSION_BATCH_SIZE) {
           const batch = "expansion_" + String(Math.floor(offset / FOUR_STAGE_EXPANSION_BATCH_SIZE) + 1).padStart(3, "0");
           const artifact = await getStage(batch, models.development,
             buildFourStageExpansionPrompt(body, events, slots, expanded, offset), cappedDelegatedBudget(models.development, 8_000),
-            (content, finish) => { checkComplete(finish); applyFourStageExpansion(events, slots, expanded, offset, content, new Set(usedSupportingEvents)); });
-          expanded = applyFourStageExpansion(events, slots, expanded, offset, artifact.content, usedSupportingEvents);
+            flexible ? undefined : (content, finish) => { checkComplete(finish); applyFourStageExpansion(events, slots, expanded, offset, content, new Set(usedSupportingEvents)); });
+          if (flexible) {
+            const result = applyFlexibleFourStageExpansion(events, slots, expanded, offset, artifact.content, usedSupportingEvents);
+            expanded = result.sections;
+            developmentIssues.push(...result.issues);
+            if (isExhaustedDelegatedArtifact(artifact.finishReason)) developmentIssues.push("truncated:" + batch);
+          } else expanded = applyFourStageExpansion(events, slots, expanded, offset, artifact.content, usedSupportingEvents);
           latestProviderCandidate = latestValidSuggestions = expanded;
           diagnostics = { ...diagnostics, fourStageExpandedSections: Math.min(offset + FOUR_STAGE_EXPANSION_BATCH_SIZE, slots.length),
             fourStageExpansionBatches: Math.ceil(slots.length / FOUR_STAGE_EXPANSION_BATCH_SIZE) };
@@ -9069,7 +9239,8 @@ export async function runSuggestionJob(
         }
         diagnostics = markCompletedStage({ ...diagnostics, stage: "delegated_packaged", sectionContractValidated: true,
           automaticExpansion: "four_stage_section_development", fourStageSupportingMovements: usedSupportingEvents.size,
-          semanticAssessment: "not_run" }, "expansion");
+          semanticAssessment: flexible ? (developmentIssues.length ? "quality_pending" : finalSemanticAssessment(diagnostics)) : "not_run",
+          ...(flexible ? { developmentIssues } : {}) }, "expansion");
         await updateRun({ suggestions: expanded, diagnostics, planning_state: planningState });
         await completeValidatedOutline(expanded, []);
         return;

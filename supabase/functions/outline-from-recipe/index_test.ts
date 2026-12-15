@@ -146,6 +146,9 @@ import {
   buildFourStageCreativePrompt,
   buildFourStageCreativeRefinementPrompt,
   selectFourStageRefinedLedger,
+  normalizeFourStageCreative,
+  resolveFourStageAllocation,
+  applyFlexibleFourStageExpansion,
   fourStageCreativePrefix,
   buildFourStageCreativeContinuationPrompt,
   joinFourStageCreativeContinuation,
@@ -9698,7 +9701,7 @@ const holisticFixtureRecord = (beat: number, title: string, container = "scene")
 
 Deno.test("new normal app requests persist the delegated model identities; old runs retain their execution contract", () => {
   assertEquals(freshOutlinePlanningState({ planningPath: "legacy_v1", modelID: "grok-4.7", reasoningEffort: "high" }), {
-    version: 2, phase: "start", generationMode: DELEGATED_OUTLINE_MODE,
+    version: 2, phase: "start", generationMode: DELEGATED_OUTLINE_MODE, flexibleCreativeLedger: true,
     stageModels: { creative: "grok-4.7", refinement: "grok-4.7", allocation: "gpt-6-luna", packaging: "gpt-6-luna", expansion: "gpt-6-luna" }, delegatedContractVersion: 4,
   });
   assertEquals((freshOutlinePlanningState({ modelID: "gpt-6-luna" }).stageModels as any).creative, "gpt-6-luna");
@@ -10308,6 +10311,7 @@ Deno.test("four stage worker preserves creative contract: " + JSON.stringify(tes
     const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(partial))),
       (byte) => byte.toString(16).padStart(2, "0")).join("");
     delete (db.row.planning_state.stageModels as any).refinement;
+    delete db.row.planning_state.flexibleCreativeLedger;
     db.row.planning_state = { ...db.row.planning_state, phase: "delegated_creative", nextAction: "outline-suggestions",
       delegatedRawArtifact_creative: [{ content: partial, hash, attemptKey: action, finishReason: "length", modelID: creativeID }] };
     ledger.set(action, action);
@@ -10342,7 +10346,7 @@ Deno.test("four stage worker preserves creative contract: " + JSON.stringify(tes
       assertEquals(input.originalLedger, creative);
       assertEquals(input.creativeBrief.recipe.project.summary, body.recipe.project.summary);
     }
-    if (stage === "allocation") assertEquals(JSON.parse(req.messages[1].content).events, parseFourStageCreative(creative));
+    if (stage === "allocation") assertEquals(JSON.parse(req.messages[1].content).events, parseFourStageCreative(legacy || effort === "low" ? creative : revised));
     const raw = stage === "creative" ? (truncated ? partial : creative)
       : stage === "creative_continuation_001" ? "E002 | Ending event | Ending change"
       : stage === "creative_refinement" ? (effort === "low" ? "malformed rewrite" : revised)
@@ -10382,8 +10386,8 @@ Deno.test("four stage worker preserves creative contract: " + JSON.stringify(tes
     assertEquals(db.row.diagnostics.fourStagePackagingNormalization.preservedSectionCount, 2);
   }
   assertStringIncludes(db.row.suggestions[0].expandedSummary, "New supporting event 0");
-  assertEquals(db.row.suggestions[0].coreSummary, "Opening event\nOpening change");
-  if (!legacy) assertEquals(db.row.diagnostics.creativeRefinement.status, effort === "low" ? "original_invalid" : "refinement_rejected");
+  assertEquals(db.row.suggestions[0].coreSummary, (legacy || effort === "low" ? "Opening event" : "Stronger opening event") + "\nOpening change");
+  if (!legacy) assertEquals(db.row.diagnostics.creativeRefinement.status, effort === "low" ? "original_invalid" : "applied");
 });
 }
 
@@ -10460,7 +10464,8 @@ Deno.test("creative refinement uses the complete author brief and ledger; reject
   const validationReq = { ...req, recipe: { ...req.recipe, project: { ...req.recipe.project, summary: "" }, storyNonNegotiables: [], selectedCharacters: [], selectedAftertaste: null } } as any;
   assertEquals(selectFourStageRefinedLedger(validationReq, original, valid, "stop"), { events: parseFourStageCreative(valid), status: "applied" });
   assertEquals(selectFourStageRefinedLedger(validationReq, original, valid, "length"), { events: original, status: "original_truncated" });
-  assertEquals(selectFourStageRefinedLedger(validationReq, original, "E003 | Bad | Bad", "stop"), { events: original, status: "original_invalid" });
+  assertEquals(selectFourStageRefinedLedger(validationReq, original, "E003 | Bad | Bad", "stop"), { events: [{ id: "E001", event: "Bad", change: "Bad" }], status: "applied" });
+  assertEquals(selectFourStageRefinedLedger(validationReq, original, "unreadable", "stop"), { events: original, status: "original_invalid" });
 });
 
 Deno.test("fresh novel creative quality records the 65-movement floor without affecting short stories", () => {
@@ -10470,14 +10475,15 @@ Deno.test("fresh novel creative quality records the 65-movement floor without af
   assertEquals(quality.status, "quality_pending");
   assertEquals(quality.issues.some((issue) => issue.startsWith("novel_event_count_below_minimum:64/65")), true);
   assertEquals(assessFourStageCreativeQuality({ ...novel, requestedFormat: "shortStory" }, events, events).status, "ready");
-  assertStringIncludes(buildFourStageCreativePrompt(novel, 32000).system, "fewer than 65 fresh movements as incomplete development");
+  assertStringIncludes(buildFourStageCreativePrompt(novel, 32000).system, "flexible density target, not a quota");
 });
 
-Deno.test("creative refinement rejects a valid-looking rewrite that drops paid events", () => {
+Deno.test("creative refinement permits provisional event replacement; legacy replay retains old policy", () => {
   const req = { ...sparseRequest, requestedFormat: "shortStory" } as any;
   const original = parseFourStageCreative("E001 | Doctor Spanktorious opens the machine | The machine becomes active\nE002 | Rin steals the key | The group loses control");
   const replacement = "E001 | A new protagonist opens a different machine | A different machine becomes active\nE002 | The city celebrates | Everyone feels safe";
-  assertEquals(selectFourStageRefinedLedger(req, original, replacement, "stop"), { events: original, status: "refinement_rejected" });
+  assertEquals(selectFourStageRefinedLedger(req, original, replacement, "stop"), { events: parseFourStageCreative(replacement), status: "applied" });
+  assertEquals(selectFourStageRefinedLedger(req, original, replacement, "stop", true), { events: original, status: "refinement_rejected" });
 });
 
 Deno.test("refined fresh delegated quote includes five stages and selected creative model twice", () => {
@@ -10491,4 +10497,41 @@ Deno.test("refined fresh delegated quote includes five stages and selected creat
   assertEquals(estimate.model, "gpt-6.2-sol+gpt-6.2-sol+gpt-6-luna+gpt-6-luna+gpt-6-luna");
   assertEquals(estimate.allowed, estimate.availableCredits >= estimate.upperBoundCredits);
   assertEquals(estimate.upperBoundCredits > estimate.lowerBoundCredits, true);
+});
+
+Deno.test("mechanical creative normalization preserves unique events and distinct consequences", () => {
+  const events = normalizeFourStageCreative("E010 | A discovery | First consequence\nE010 | A discovery | Second consequence\nE015 | A finale | Last consequence");
+  assertEquals(events.map((event) => event.id), ["E001", "E002"]);
+  assertStringIncludes(events[0].change, "First consequence");
+  assertStringIncludes(events[0].change, "Second consequence");
+});
+Deno.test("flexible allocation recovers missing and repeated IDs without inventing events", () => {
+  const req = { ...sparseRequest, requestedFormat: "novel", existingSections: [] } as any;
+  const events = Array.from({ length: 73 }, (_, i) => ({ id: "E" + String(i + 1).padStart(3, "0"), event: "Distinct movement " + i, change: "Consequence " + i }));
+  const metadata = { normalizedRows: [], unmappedRequirementIDs: [] };
+  const slots = resolveFourStageAllocation(req, events, "0 | scene | thirdPersonLimited | First | E001,E001 | - | -", metadata);
+  assertEquals(slots.flatMap((slot) => slot.eventIDs), events.map((event) => event.id));
+  const locked = packageFourStageAllocation(req, events, slots, JSON.stringify(slots));
+  assertEquals(projectedExpectedWords(locked) >= 115000 && projectedExpectedWords(locked) <= 125000, true);
+});
+Deno.test("flexible allocation fails closed when the ledger cannot cover every Story Shape beat", () => {
+  const req = { ...sparseRequest, requestedFormat: "shortStory", existingSections: [] } as any;
+  const events = [{ id: "E001", event: "Only movement", change: "Only consequence" }];
+  assertEquals(req.arcTemplate.beats.length > events.length, true);
+  assertThrows(() => resolveFourStageAllocation(req, events, "bad allocation", { normalizedRows: [], unmappedRequirementIDs: [] }),
+    Error, "cannot cover every uncovered Story Shape beat");
+});
+Deno.test("flexible expansion retains valid owned rows despite missing sections and foreign movements", () => {
+  const req = { ...sparseRequest, requestedFormat: "shortStory" } as any;
+  const events = parseFourStageCreative("E001 | Opening event | Opening change\nE002 | Ending event | Ending change");
+  const slots = resolveFourStageAllocation(req, events, "bad allocation", { normalizedRows: [], unmappedRequirementIDs: [] });
+  const locked = packageFourStageAllocation(req, events, slots, JSON.stringify(slots));
+  const result = applyFlexibleFourStageExpansion(events, slots, locked, 0, JSON.stringify([{ sectionID: slots[0].sectionID, movements: [
+    { beforeEventID: slots[0].eventIDs[0], event: "Useful new incident", change: "Useful consequence" },
+    { beforeEventID: "UNKNOWN", event: "Foreign incident", change: "Foreign consequence" }
+  ] }]));
+  assertStringIncludes(result.sections[0].expandedSummary!, "Useful new incident");
+  assertEquals(result.sections[0].expandedSummary!.includes("Foreign incident"), false);
+  assertEquals(result.sections.map((s) => s.coreSummary), locked.map((s) => s.coreSummary));
+  assertEquals(result.issues.length > 0, true);
 });
