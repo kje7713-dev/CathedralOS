@@ -259,3 +259,24 @@ Deno.test("pricing: unauthorized invocation is rejected before catalog access", 
   assertEquals(response.status, 401);
   assertEquals(await response.json(), { errorCode: "unauthenticated" });
 });
+
+Deno.test("GPT-6.2 official cache writes table is parsed with exact units and identity", () => {
+  for (const [model, input, cached, write, output] of [
+    ["gpt-6.2-sol", "2", "0.1", "2.5", "10"],
+    ["gpt-6.2-astra", "8", "0.4", "10", "40"],
+  ]) {
+    const page = [
+      "Model ID: " + model, "## Pricing", "### Text tokens",
+      "| Metric | Price | Unit |", "| --- | ---: | --- |",
+      "| Input | $" + input + " | 1M tokens |",
+      "| Cached input | $" + cached + " | 1M tokens |",
+      "| Cache writes | $" + write + " | 1M tokens |",
+      "| Output | $" + output + " | 1M tokens |",
+    ].join("\n");
+    const parsed = parseOfficialPricing(page, model, true);
+    assertEquals(parsed.status, "verified");
+    assertEquals(parsed.cache_write_usd_per_1m, Number(write));
+    assertEquals(parseOfficialPricing(page.replace("| Cache writes | $" + write + " | 1M tokens |",
+      "| Cache writes | $" + write + " | 1K tokens |"), model, true).status, "incomplete");
+  }
+});

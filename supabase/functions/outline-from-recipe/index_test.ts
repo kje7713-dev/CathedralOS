@@ -732,6 +732,11 @@ Deno.test("reasoningEffort accepts supported Sol levels and rejects invalid/non-
   assertEquals(validateRequest({ ...sparseRequest, modelID: "gpt-6.1-sol", reasoningEffort: "high" }), null);
   assertEquals(validateRequest({ ...sparseRequest, modelID: "gpt-6-luna", reasoningEffort: "medium" }), null);
   assertEquals(validateRequest({ ...sparseRequest, modelID: "gpt-6-astra", reasoningEffort: "low" }), null);
+  for (const modelID of ["gpt-6.2-sol", "gpt-6.2-astra"]) {
+    for (const reasoningEffort of ["low", "medium", "high"] as const) {
+      assertEquals(validateRequest({ ...sparseRequest, modelID, reasoningEffort }), null);
+    }
+  }
   assertEquals(validateRequest({ ...sparseRequest, modelID: "gpt-6.1-sol", reasoningEffort: "xhigh" }), "reasoningEffort must be low, medium, or high");
   assertEquals(validateRequest({ ...sparseRequest, modelID: "gpt-5.6-luna", reasoningEffort: "low" }), "reasoningEffort is not supported for the selected model");
 });
@@ -10168,6 +10173,10 @@ Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", ()
   assertEquals(fourStageCreativeBudget({ provider_model: "grok-4.7", max_output_tokens: 16000 } as any), 16000);
   assertEquals(fourStageCreativeBudget({ provider_model: "gpt-6-luna", max_output_tokens: null } as any), 32000);
   assertEquals(fourStageCreativeBudget({ provider_model: "gpt-6-luna", max_output_tokens: 24000 } as any), 24000);
+  for (const provider_model of ["gpt-6.2-sol", "gpt-6.2-astra"]) {
+    assertEquals(fourStageCreativeBudget({ provider_model, max_output_tokens: null } as any), 32000);
+    assertEquals(fourStageCreativeBudget({ provider_model, max_output_tokens: 24000 } as any), 24000);
+  }
   assertEquals(fourStageCreativeBudget({ provider_model: "gpt-5.4-mini", max_output_tokens: null } as any), 16000);
 });
 
@@ -10207,6 +10216,12 @@ for (const testCase of [
   { effort: "medium", creativeID: DELEGATED_CREATIVE_MODEL, truncated: false, legacy: false },
   { effort: "high", creativeID: DELEGATED_CREATIVE_MODEL, truncated: false, legacy: false },
   { effort: "high", creativeID: "gpt-6-luna", truncated: false, legacy: false },
+  { effort: "low", creativeID: "gpt-6.2-sol", truncated: false, legacy: false },
+  { effort: "medium", creativeID: "gpt-6.2-sol", truncated: false, legacy: false },
+  { effort: "high", creativeID: "gpt-6.2-sol", truncated: true, legacy: false },
+  { effort: "low", creativeID: "gpt-6.2-astra", truncated: false, legacy: false },
+  { effort: "medium", creativeID: "gpt-6.2-astra", truncated: false, legacy: false },
+  { effort: "high", creativeID: "gpt-6.2-astra", truncated: true, legacy: false },
   { effort: "high", creativeID: "gpt-6-luna", truncated: true, legacy: false },
   { effort: "high", creativeID: "gpt-6-luna", truncated: true, legacy: true },
 ] as const) {

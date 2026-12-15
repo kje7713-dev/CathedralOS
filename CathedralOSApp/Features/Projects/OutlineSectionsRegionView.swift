@@ -44,7 +44,7 @@ enum OutlineSectionsModelCatalog {
     }
     static let reasoningPreferenceKey = "cathedralos.outline.selectedReasoningEffort"
     static let reasoningEfforts = ["low", "medium", "high"]
-    static let reasoningModelIDs: Set<String> = ["gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra", "grok-4.3", "grok-4.7"]
+    static let reasoningModelIDs: Set<String> = ["gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra", "grok-4.3", "grok-4.7"]
 
     static func supportsReasoning(for modelID: String) -> Bool {
         reasoningModelIDs.contains(modelID)
@@ -67,6 +67,8 @@ enum OutlineSectionsModelCatalog {
         ("gpt-6-luna", "Economy", "GPT-6 Luna", "Fast, economical planning for high-volume outlines."),
         ("gpt-6.1-sol", "Balanced", "GPT-6.1 Sol", "Strong planning quality at a middle cost for most novels."),
         ("gpt-6-astra", "Premium", "GPT-6 Astra", "Highest-capability planning for complex story architecture."),
+        ("gpt-6.2-sol", "Balanced", "GPT-6.2 Sol", "GPT-6.2 creative planning with selectable reasoning effort."),
+        ("gpt-6.2-astra", "Premium", "GPT-6.2 Astra", "GPT-6.2 premium creative planning with selectable reasoning effort."),
         ("grok-4.3", "Experimental", "Grok 4.3", "xAI planning; available only when the server reports the model eligible."),
         ("grok-4.7", "Experimental", "Grok 4.7", "xAI planning; available only when the server reports the model eligible."),
     ]

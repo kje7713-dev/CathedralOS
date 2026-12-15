@@ -513,7 +513,7 @@ export function reasoningEffortForModel(
   requested?: ReasoningEffort,
 ): ReasoningEffort | undefined {
   const normalizedModel = model.trim().toLowerCase();
-  if (!new Set(["gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra"]).has(normalizedModel)) return undefined;
+  if (!new Set(["gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra"]).has(normalizedModel)) return undefined;
   return requested ?? "low";
 }
 

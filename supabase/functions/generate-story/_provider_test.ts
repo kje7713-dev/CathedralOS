@@ -1163,3 +1163,23 @@ Deno.test("OpenAIProvider: selected Luna reasoning effort reaches plain-text Res
     uninstallFetchStub();
   }
 });
+
+Deno.test("GPT-6.2 Sol and Astra send exact model identity and selected reasoning in plain-text Responses", async () => {
+  installFetchStub(responsesApiResponse("ok"));
+  try {
+    for (const model of ["gpt-6.2-sol", "gpt-6.2-astra"]) {
+      const provider = new OpenAIProvider("test-key", model, PROVIDER_TIMEOUT_MS);
+      for (const effort of ["low", "medium", "high"] as const) {
+        await provider.complete([{ role: "user", content: "outline" }], 32000, model, {
+          enforceOutputLimit: true, reasoningEffort: effort,
+        });
+        assertExists(lastRequest);
+        assertStringIncludes(lastRequest.url, "/v1/responses");
+        assertEquals(lastRequest.body.model, model);
+        assertEquals(lastRequest.body.reasoning, { effort });
+        assertEquals(lastRequest.body.reasoning_effort, undefined);
+        assertEquals(lastRequest.body.max_output_tokens, 32000);
+      }
+    }
+  } finally { uninstallFetchStub(); }
+});
