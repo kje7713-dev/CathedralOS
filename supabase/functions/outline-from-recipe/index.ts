@@ -1884,6 +1884,85 @@ export function assertFourStageCreativeCapacity(req: OutlineFromRecipeRequest, e
     fourStageError("creative event inventory cannot support novel-scale allocation without inventing events");
   }
 }
+
+const FOUR_STAGE_NOVEL_MIN_MOVEMENTS = 65;
+
+function creativeLedgerTokens(value: string): string[] {
+  return value.toLowerCase().match(/[a-z0-9][a-z0-9'’-]{3,}/g) ?? [];
+}
+
+function distinctiveLedgerTokens(value: string): Set<string> {
+  const stop = new Set(["that", "this", "with", "from", "into", "their", "there", "which", "when", "where", "would", "could", "should", "after", "before", "while", "about", "then", "than", "they", "them", "will", "have", "been", "were", "being", "story", "event", "change"]);
+  return new Set(creativeLedgerTokens(value).filter((token) => !stop.has(token)));
+}
+
+interface CreativeRequirementEvidence { source: string; anchors: string[]; matchedAnchors: string[]; matched: boolean }
+
+function requiredCreativeAnchors(req: OutlineFromRecipeRequest): Array<{ source: string; anchors: string[] }> {
+  const recipe = req.recipe as unknown as Record<string, unknown>;
+  return deriveRecipeObligations(recipe)
+    .filter((obligation) => obligation.required)
+    .map((obligation) => {
+      const authoredStatement = obligation.statement.includes(":")
+        ? obligation.statement.slice(obligation.statement.lastIndexOf(":") + 1)
+        : obligation.statement;
+      const anchors = [...distinctiveLedgerTokens(authoredStatement)].filter((token) => token.length >= 5).slice(0, 6);
+      return { source: obligation.source, anchors };
+    })
+    .filter(({ anchors }) => anchors.length > 0);
+}
+
+export interface FourStageCreativeQuality {
+  status: "ready" | "quality_pending";
+  issues: string[];
+  requirements: CreativeRequirementEvidence[];
+}
+
+/** Deterministic admission evidence for creative output. This never turns a
+ * recoverable quality defect into a user-facing failure; it prevents a
+ * refinement from silently replacing good material and records what the next
+ * downstream stage still needs to preserve or develop. */
+export function assessFourStageCreativeQuality(req: OutlineFromRecipeRequest, original: FourStageEvent[], candidate: FourStageEvent[]): FourStageCreativeQuality {
+  const issues: string[] = [];
+  const novel = requestedStoryMaterialFormat(req) === "novel";
+  const existingWords = projectedExpectedWords(req.existingSections ?? []);
+  const minimumMovements = novel && existingWords < NOVEL_PREFERRED_MIN_WORDS
+    ? Math.min(FOUR_STAGE_NOVEL_MIN_MOVEMENTS, Math.max(0, FOUR_STAGE_NOVEL_MIN_MOVEMENTS - Math.floor(existingWords / 2000)))
+    : 0;
+  if (candidate.length < minimumMovements) issues.push(`novel_event_count_below_minimum:${candidate.length}/${minimumMovements}`);
+
+  const candidateText = candidate.map((event) => `${event.event} ${event.change}`).join(" ");
+  const candidateTokens = distinctiveLedgerTokens(candidateText);
+  for (const [index, event] of original.entries()) {
+    // Refinement may add specificity around an accepted movement, but may not
+    // replace its actual event or resulting change. Exact anchors are the
+    // durable continuity contract; token overlap alone would allow a rewrite
+    // to retain only generic nouns while deleting the paid narrative.
+    const eventAnchors = distinctiveLedgerTokens(event.event);
+    const changeAnchors = distinctiveLedgerTokens(event.change);
+    const eventPreserved = candidate.some((item) => {
+      const candidateEvent = distinctiveLedgerTokens(item.event);
+      const candidateChange = distinctiveLedgerTokens(item.change);
+      const eventOverlap = [...eventAnchors].filter((token) => candidateEvent.has(token)).length;
+      const changeOverlap = [...changeAnchors].filter((token) => candidateChange.has(token)).length;
+      return eventAnchors.size > 0 && changeAnchors.size > 0 &&
+        eventOverlap >= Math.min(2, eventAnchors.size) && changeOverlap >= Math.min(2, changeAnchors.size);
+    });
+    if (!eventPreserved) issues.push(`continuity_event_${index + 1}_not_preserved`);
+  }
+  const requirements = requiredCreativeAnchors(req).map(({ source, anchors }) => {
+    const matchedAnchors = anchors.filter((anchor) => candidateTokens.has(anchor.toLowerCase()) || candidateText.toLowerCase().includes(anchor.toLowerCase()));
+    const matched = matchedAnchors.length >= Math.min(2, anchors.length);
+    if (!matched) issues.push(`required_anchor_missing:${source}`);
+    return { source, anchors, matchedAnchors, matched };
+  });
+  for (const section of req.existingSections ?? []) {
+    const anchors = distinctiveLedgerTokens(`${section.title ?? ""} ${section.summary ?? ""}`);
+    const overlap = [...anchors].filter((token) => candidateTokens.has(token)).length;
+    if (anchors.size > 0 && overlap < Math.min(2, anchors.size)) issues.push(`existing_continuity_not_preserved:${section.title ?? "section"}`);
+  }
+  return { status: issues.length ? "quality_pending" : "ready", issues, requirements };
+}
 export function fourStageCreativeBudget(model: GenerationModel): number {
   // The schema-free novelist needs room for both reasoning and visible story
   // text. Do not inherit the legacy GPT-5.4 Mini structured-response default.
@@ -1967,7 +2046,7 @@ Never plan sexual intimacy involving minors.`,
       renderStoryNonNegotiableMustDos(deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>)),
       novel ? `## 12. Narrative scope and density
 Invent sufficient distinct narrative material for the supplied format and requested word range.
-For a fresh novel of approximately 115,000–125,000 words, ordinarily develop approximately 65–90 substantial consequential narrative movements, with additional movements where complexity requires them.
+For a fresh novel of approximately 115,000–125,000 words, develop approximately 65–90 substantial consequential narrative movements, with additional movements where complexity requires them. Treat fewer than 65 fresh movements as incomplete development, not a complete novel plan.
 Treat this as a flexible density target, not a quota.
 Adjust the amount of narrative invention for shorter works, existing accepted material and requested continuation length.
 Remaining target: ${Math.max(0, NOVEL_PREFERRED_MIN_WORDS - existingWords)}–${Math.max(0, NOVEL_MAX_WORDS - existingWords)} finished-prose words.
@@ -2005,6 +2084,7 @@ export function buildFourStageCreativeRefinementPrompt(req: OutlineFromRecipeReq
       "Do not automatically sanitize morally complicated characters, normalize eccentric behavior, impose conventional relationship arcs or introduce corrective moral resolutions.",
       "Preserve all author-required events and outcomes.",
       "Retain strong existing developments. Do not alter material merely to demonstrate editorial activity.",
+      "Every original event and resulting change must remain visibly present in the revised ledger. You may expand around an accepted event with additional specificity, but never delete its distinctive event or consequence and never replace it with a generic equivalent.",
       "Ensure revised events remain causally compatible with subsequent developments. Where necessary, update affected downstream events.",
       "Preserve the intended reader experience and strengthen the defining climax and selected aftertaste. Apply independent narrative intensity settings and the selected intimacy direction; keep adult intimacy non-graphic in this ledger. Respect restrained recipes and established character knowledge. Do not confuse prose intensity with narrative intensity.",
       "Preserve the complete story and sufficient distinct material for the requested length. Return the complete revised event ledger using the existing output contract, with sequential event identifiers in narrative presentation order. Exactly one physical line per movement: E001 | concrete narrative event | resulting change. No embedded pipes, headings, code fences, sections, containers or word allocations.",
@@ -2020,12 +2100,16 @@ export function buildFourStageCreativeRefinementPrompt(req: OutlineFromRecipeReq
 // A returned editorial artifact is settled/checkpointed before selection. A
 // truncated or malformed rewrite cannot destroy a valid original narrative.
 export function selectFourStageRefinedLedger(req: OutlineFromRecipeRequest, original: FourStageEvent[], content: string, finishReason?: string): {
-  events: FourStageEvent[]; status: "applied" | "original_truncated" | "original_invalid";
+  events: FourStageEvent[]; status: "applied" | "original_truncated" | "original_invalid" | "refinement_rejected";
 } {
   if (isExhaustedDelegatedArtifact(finishReason)) return { events: original, status: "original_truncated" };
   try {
     const events = parseFourStageCreative(content);
     assertFourStageCreativeCapacity(req, events);
+    const quality = assessFourStageCreativeQuality(req, original, events);
+    if (quality.issues.length > 0) {
+      return { events: original, status: "refinement_rejected" };
+    }
     return { events, status: "applied" };
   } catch {
     return { events: original, status: "original_invalid" };
@@ -8847,17 +8931,22 @@ export async function runSuggestionJob(
         // Fresh runs pin refinement in stageModels. Historical runs never insert
         // a new paid stage or replace an already-allocated ledger.
         const originalEvents = parseFourStageCreative(creativeContent);
+        const inventionQuality = assessFourStageCreativeQuality(body, originalEvents, originalEvents);
         let events = originalEvents;
         if (expected.refinement) {
           const refined = await getStage("creative_refinement", models.creative,
             buildFourStageCreativeRefinementPrompt(body, creativeContent), creativeOutput);
           const selection = selectFourStageRefinedLedger(body, originalEvents, refined.content, refined.finishReason);
           events = selection.events;
+          const quality = assessFourStageCreativeQuality(body, originalEvents, events);
           diagnostics = { ...diagnostics, creativeRefinement: {
             status: selection.status, originalEventCount: originalEvents.length, selectedEventCount: events.length,
             originalHash: await sha256Hex(creativeContent), refinementHash: refined.hash,
             selectedSource: selection.status === "applied" ? "refinement" : "invention",
-          } };
+            quality,
+          }, inventionQuality,
+            semanticAssessment: quality.status === "ready" ? "passed" : "quality_pending",
+          };
           await updateRun({ diagnostics });
         }
         const allocated = await getStage("allocation", models.development, buildFourStageAllocationPrompt(body, events), cappedDelegatedBudget(models.development, 12_000),

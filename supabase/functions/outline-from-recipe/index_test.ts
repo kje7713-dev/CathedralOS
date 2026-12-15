@@ -151,6 +151,7 @@ import {
   joinFourStageCreativeContinuation,
   parseFourStageCreative,
   assertFourStageCreativeCapacity,
+  assessFourStageCreativeQuality,
   buildFourStageAllocationPrompt,
   parseFourStageAllocation,
   buildFourStagePackagingPrompt,
@@ -10303,7 +10304,7 @@ Deno.test("four stage worker preserves creative contract: " + JSON.stringify(tes
       assertEquals(input.originalLedger, creative);
       assertEquals(input.creativeBrief.recipe.project.summary, body.recipe.project.summary);
     }
-    if (stage === "allocation") assertEquals(JSON.parse(req.messages[1].content).events, parseFourStageCreative(legacy || effort === "low" ? creative : revised));
+    if (stage === "allocation") assertEquals(JSON.parse(req.messages[1].content).events, parseFourStageCreative(creative));
     const raw = stage === "creative" ? (truncated ? partial : creative)
       : stage === "creative_continuation_001" ? "E002 | Ending event | Ending change"
       : stage === "creative_refinement" ? (effort === "low" ? "malformed rewrite" : revised)
@@ -10343,8 +10344,8 @@ Deno.test("four stage worker preserves creative contract: " + JSON.stringify(tes
     assertEquals(db.row.diagnostics.fourStagePackagingNormalization.preservedSectionCount, 2);
   }
   assertStringIncludes(db.row.suggestions[0].expandedSummary, "New supporting event 0");
-  assertEquals(db.row.suggestions[0].coreSummary, (legacy || effort === "low" ? "Opening event" : "Stronger opening event") + "\nOpening change");
-  if (!legacy) assertEquals(db.row.diagnostics.creativeRefinement.status, effort === "low" ? "original_invalid" : "applied");
+  assertEquals(db.row.suggestions[0].coreSummary, "Opening event\nOpening change");
+  if (!legacy) assertEquals(db.row.diagnostics.creativeRefinement.status, effort === "low" ? "original_invalid" : "refinement_rejected");
 });
 }
 
@@ -10417,10 +10418,28 @@ Deno.test("creative refinement uses the complete author brief and ledger; reject
   assertStringIncludes(input.requiredCommitments, "A moon festival");
   assertStringIncludes(prompt.system, "Retain strong existing developments");
   assertStringIncludes(prompt.system, "Return no commentary");
-  const valid = "E001 | A strange first act | First change\nE002 | An ironic finale | Last change";
-  assertEquals(selectFourStageRefinedLedger(req, original, valid, "stop"), { events: parseFourStageCreative(valid), status: "applied" });
-  assertEquals(selectFourStageRefinedLedger(req, original, valid, "length"), { events: original, status: "original_truncated" });
-  assertEquals(selectFourStageRefinedLedger(req, original, "E003 | Bad | Bad", "stop"), { events: original, status: "original_invalid" });
+  const valid = "E001 | First act becomes strange | First change\nE002 | Final act becomes ironic | Last change";
+  const validationReq = { ...req, recipe: { ...req.recipe, project: { ...req.recipe.project, summary: "" }, storyNonNegotiables: [], selectedCharacters: [], selectedAftertaste: null } } as any;
+  assertEquals(selectFourStageRefinedLedger(validationReq, original, valid, "stop"), { events: parseFourStageCreative(valid), status: "applied" });
+  assertEquals(selectFourStageRefinedLedger(validationReq, original, valid, "length"), { events: original, status: "original_truncated" });
+  assertEquals(selectFourStageRefinedLedger(validationReq, original, "E003 | Bad | Bad", "stop"), { events: original, status: "original_invalid" });
+});
+
+Deno.test("fresh novel creative quality records the 65-movement floor without affecting short stories", () => {
+  const novel = { ...sparseRequest, requestedFormat: "novel", existingSections: [], recipe: { ...sparseRequest.recipe, project: { ...sparseRequest.recipe.project, summary: "" }, selectedCharacters: [] } } as any;
+  const events = Array.from({ length: 64 }, (_, index) => ({ id: `E${String(index + 1).padStart(3, "0")}`, event: `Distinct event ${index + 1}`, change: `Distinct consequence ${index + 1}` }));
+  const quality = assessFourStageCreativeQuality(novel, events, events);
+  assertEquals(quality.status, "quality_pending");
+  assertEquals(quality.issues.some((issue) => issue.startsWith("novel_event_count_below_minimum:64/65")), true);
+  assertEquals(assessFourStageCreativeQuality({ ...novel, requestedFormat: "shortStory" }, events, events).status, "ready");
+  assertStringIncludes(buildFourStageCreativePrompt(novel, 32000).system, "fewer than 65 fresh movements as incomplete development");
+});
+
+Deno.test("creative refinement rejects a valid-looking rewrite that drops paid events", () => {
+  const req = { ...sparseRequest, requestedFormat: "shortStory" } as any;
+  const original = parseFourStageCreative("E001 | Doctor Spanktorious opens the machine | The machine becomes active\nE002 | Rin steals the key | The group loses control");
+  const replacement = "E001 | A new protagonist opens a different machine | A different machine becomes active\nE002 | The city celebrates | Everyone feels safe";
+  assertEquals(selectFourStageRefinedLedger(req, original, replacement, "stop"), { events: original, status: "refinement_rejected" });
 });
 
 Deno.test("refined fresh delegated quote includes five stages and selected creative model twice", () => {
