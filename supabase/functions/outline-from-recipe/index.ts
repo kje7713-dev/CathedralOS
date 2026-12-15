@@ -2246,6 +2246,17 @@ export function resolveFourStageAllocation(req: OutlineFromRecipeRequest, events
   const novel = requestedStoryMaterialFormat(req) === "novel";
   const remaining = Math.max(0, NOVEL_FIRST_PASS_WORD_GOAL - existingWords);
   const beatCount = req.arcTemplate.beats.length;
+  const coveredByExisting = new Set((req.existingSections ?? []).map((section) => section.storyArcBeatID));
+  const uncoveredBeatIndexes = req.arcTemplate.beats
+    .map((beat, index) => coveredByExisting.has(beat.id) ? -1 : index)
+    .filter((index) => index >= 0);
+  const uncoveredBeatCount = req.arcTemplate.beats.filter((beat) => !coveredByExisting.has(beat.id)).length;
+  // A fallback must never silently manufacture a completed Story Shape from
+  // too little creative material. Empty sections cannot be packaged safely,
+  // and duplicating an event would violate the immutable ledger contract.
+  if (events.length < uncoveredBeatCount) {
+    fourStageError("allocation cannot cover every uncovered Story Shape beat with the supplied events");
+  }
   // Prefer the provider's meaningful boundaries when they form a complete
   // ordered partition; otherwise construct an ordered partition of ALL events.
   const proposed = fourStageLines(content).map((line) => line.split("|").map((value) => value.trim()));
@@ -2264,16 +2275,21 @@ export function resolveFourStageAllocation(req: OutlineFromRecipeRequest, events
   const required = new Set(deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>).map((obligation) => obligation.id));
   const slots: FourStageSlot[] = groups.map((ids, i) => {
     const row = validPartition && count === proposed.length ? proposed[i] : undefined;
-    const beat = Math.min(beatCount - 1, Math.floor(i * beatCount / count));
+    const beat = i < uncoveredBeatIndexes.length
+      ? uncoveredBeatIndexes[i]
+      : Math.min(beatCount - 1, Math.floor(i * beatCount / count));
     const base = row?.[3]?.slice(0, 180) || byID.get(ids[0])!.event.slice(0, 100).trim() || "Narrative movement";
     let title = base;
     if (titles.has(fourStageTextKey(title))) title += " (" + (i + 1) + ")";
     titles.add(fourStageTextKey(title));
     const preferred = ids.length >= 4 ? "chapter" : ids.length === 3 ? "sceneSequence" : ids.length === 2 ? "setPiece" : "developedScene";
     const container = (NOVEL_LEAF_CONTAINERS as readonly string[]).includes(row?.[1] ?? "") ? row![1] as FourStageSlot["container"] : preferred;
+    const normalizedFunction = row && arcRoleContract(req.arcTemplate.beats[beat], req.arcTemplate.name).allowedFunctions.includes(row[5] as DramaticFunction)
+      ? row[5] : "";
+    const rawRequirements = (row?.[6] ?? "").split(",").map((id) => id.trim()).filter(Boolean);
     return { sectionID: allocationSectionID(i), beat, title, container,
       pov: ALLOWED_POVS.has(row?.[2] ?? "") ? row![2] : "thirdPersonLimited",
-      eventIDs: ids, function: "", requirements: [...new Set((row?.[6] ?? "").split(",").filter((id) => required.has(id)))] };
+      eventIDs: ids, function: normalizedFunction, requirements: [...new Set(rawRequirements.filter((id) => required.has(id)))] };
   });
   // Adjust only container labels, not events. Prefer the smallest change
   // needed to fit the requested range. If an unusually thin ledger cannot

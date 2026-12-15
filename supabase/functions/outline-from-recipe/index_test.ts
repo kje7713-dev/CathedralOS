@@ -10514,6 +10514,13 @@ Deno.test("flexible allocation recovers missing and repeated IDs without inventi
   const locked = packageFourStageAllocation(req, events, slots, JSON.stringify(slots));
   assertEquals(projectedExpectedWords(locked) >= 115000 && projectedExpectedWords(locked) <= 125000, true);
 });
+Deno.test("flexible allocation fails closed when the ledger cannot cover every Story Shape beat", () => {
+  const req = { ...sparseRequest, requestedFormat: "shortStory", existingSections: [] } as any;
+  const events = [{ id: "E001", event: "Only movement", change: "Only consequence" }];
+  assertEquals(req.arcTemplate.beats.length > events.length, true);
+  assertThrows(() => resolveFourStageAllocation(req, events, "bad allocation", { normalizedRows: [], unmappedRequirementIDs: [] }),
+    Error, "cannot cover every uncovered Story Shape beat");
+});
 Deno.test("flexible expansion retains valid owned rows despite missing sections and foreign movements", () => {
   const req = { ...sparseRequest, requestedFormat: "shortStory" } as any;
   const events = parseFourStageCreative("E001 | Opening event | Opening change\nE002 | Ending event | Ending change");
