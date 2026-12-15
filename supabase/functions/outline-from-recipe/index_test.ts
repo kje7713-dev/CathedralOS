@@ -144,11 +144,14 @@ import {
   FOUR_STAGE_EXPANSION_MODEL,
   FOUR_STAGE_CONTRACT_VERSION,
   buildFourStageCreativePrompt,
+  buildFourStageCreativeRefinementPrompt,
+  selectFourStageRefinedLedger,
   fourStageCreativePrefix,
   buildFourStageCreativeContinuationPrompt,
   joinFourStageCreativeContinuation,
   parseFourStageCreative,
   assertFourStageCreativeCapacity,
+  assessFourStageCreativeQuality,
   buildFourStageAllocationPrompt,
   parseFourStageAllocation,
   buildFourStagePackagingPrompt,
@@ -180,9 +183,10 @@ import {
   plannedNovelContainerSlots,
   outstandingRequiredFunctionsByBeat,
   buildObligationRepairPrompt,
+  repairRequiredRecipeObligations,
   mergeObligationRepairOperations,
   buildObligationRepairResponseSchema,
-  repairRequiredRecipeObligations,
+  finalSemanticAssessment,
   STORY_MATERIAL_ENRICHMENT_SCHEMA,
   calculateRepairAllocation,
   ExpansionValidationError,
@@ -6559,7 +6563,8 @@ Deno.test("integrated worker interruption matrix replays durable identities with
     } else if (testCase.name !== "before provider dispatch") {
       assertEquals(db.row.status, "completed", testCase.name);
       const extractionExpected = ["immediately after provider response", "after raw response checkpoint", "before billing settlement", "after billing settlement"].includes(testCase.name);
-      assertEquals(actions, extractionExpected ? ["integrated-blueprint-extraction"] : [], testCase.name);
+      assertEquals(actions.filter((action) => action !== "outline-obligation-repair"), extractionExpected ? ["integrated-blueprint-extraction"] : [], testCase.name);
+      assertEquals(actions.filter((action) => action === "outline-obligation-repair").length <= 1, true, testCase.name);
       assertEquals(db.row.story_blueprint.identity.premise, "A route closes", testCase.name);
       assertEquals(db.row.suggestions.map((item: any) => item.blueprintSectionID), ["integrated-s1", "integrated-s2"], testCase.name);
     }
@@ -7847,6 +7852,18 @@ Deno.test("required-obligation repair inserts additions in canonical beat order"
   assertEquals(finalBeatRepair.map((item) => item.title), ["Beat 1 A", "Beat 2 B", "Beat 2 C"]);
 });
 
+Deno.test("missing required recipe IDs are not treated as clean and quality_pending survives finalization", () => {
+  const obligations = deriveRecipeObligations(sparseRequest.recipe as any);
+  const coverage = obligationCoverage([{ recipeRequirementIDs: [] }], obligations);
+  assertEquals(coverage.missingRequired.length > 0, true);
+  assertEquals(finalSemanticAssessment({ semanticAssessment: "quality_pending" }), "quality_pending");
+  assertEquals(finalSemanticAssessment({
+    semanticAssessment: "not_run",
+    inventionQuality: { status: "quality_pending", issues: ["required_anchor_missing"] },
+  }), "quality_pending");
+  assertEquals(finalSemanticAssessment({ semanticAssessment: "not_run" }), "not_run");
+});
+
 Deno.test("required-obligation repair is one billable stage and rechecks coverage", async () => {
   const obligations = deriveRecipeObligations(sparseRequest.recipe as any);
   const template = sparseRequest.arcTemplate as any;
@@ -7951,7 +7968,7 @@ Deno.test("missing recipe IDs remain internal QA and never discard a paid outlin
   assertEquals((db.row.warnings ?? []).some((warning: string) => /semantic|validation|obligation|recipe/i.test(warning)), false);
 });
 
-Deno.test("missing recipe ID coverage never schedules an obligation repair checkpoint", async () => {
+Deno.test("missing recipe ID coverage schedules bounded repair without failing the paid outline", async () => {
   const body = await executableWorkerBody();
   const row = {
     ...checkpointedWorkerRow(body),
@@ -7967,11 +7984,35 @@ Deno.test("missing recipe ID coverage never schedules an obligation repair check
     db, model: { provider_model: "fixture-model" }, provider: {}, creditStore: {},
     billableLLM: fakeWorkerBilling(actions) as any, scheduleContinuation: async () => {},
   });
-  assertEquals(actions, []);
+  assertEquals(actions, ["outline-obligation-repair"]);
   assertEquals(db.row.status !== "failed", true, db.row.error ?? "no error");
   assertEquals(db.row.error_code ?? null, null);
   assertEquals(db.row.diagnostics.missingRequiredRecipeObligations, undefined);
-  assertEquals(db.row.planning_state.nextAction !== "obligation-repair", true);
+  assertEquals(db.row.diagnostics.recipeObligationRepair.status, "quality_pending");
+});
+
+Deno.test("obligation repair checkpoints before settlement and reuses the paid artifact", async () => {
+  const req = { ...sparseRequest, requestedFormat: "shortStory" } as any;
+  const obligations = deriveRecipeObligations(req.recipe);
+  const checkpoint: any = { persisted: undefined };
+  let calls = 0;
+  const billable = async (...args: any[]) => {
+    calls++;
+    await args[8]?.('{"operations":[]}', { finishReason: "stop" }, { attemptKey: "repair-attempt-1", attemptID: "attempt-1" });
+    return { content: '{"operations":[]}', finishReason: "stop", creditCostCharged: 1, remainingCredits: 99 };
+  };
+  const first = await repairRequiredRecipeObligations([], req, obligations, billable as any, undefined, {
+    persist: async (artifact) => { checkpoint.persisted = artifact; },
+  });
+  assertEquals(first.missing.length > 0, true);
+  assertEquals(calls, 1);
+  assertEquals(checkpoint.persisted.attemptKey, "repair-attempt-1");
+  const replay = await repairRequiredRecipeObligations([], req, obligations, (async () => { throw new Error("must not redispatch"); }) as any, undefined, {
+    artifact: checkpoint.persisted,
+    persist: async () => { throw new Error("must not rewrite replay checkpoint"); },
+  });
+  assertEquals(replay.missing.length > 0, true);
+  assertEquals(calls, 1);
 });
 
 Deno.test("first-pass recipe coverage enters novel length controls without a narrative repair", async () => {
@@ -8146,7 +8187,7 @@ Deno.test("retired expansion checkpoints complete without another paid provider 
     creditStore: {},
     billableLLM: billable as any,
   });
-  assertEquals(actions, []);
+  assertEquals(actions, ["outline-obligation-repair"]);
   assertEquals(db.row.status, "completed");
   assertEquals(db.row.error_code ?? null, null);
   assertEquals(db.row.suggestions, suggestions);
@@ -9658,7 +9699,7 @@ const holisticFixtureRecord = (beat: number, title: string, container = "scene")
 Deno.test("new normal app requests persist the delegated model identities; old runs retain their execution contract", () => {
   assertEquals(freshOutlinePlanningState({ planningPath: "legacy_v1", modelID: "grok-4.7", reasoningEffort: "high" }), {
     version: 2, phase: "start", generationMode: DELEGATED_OUTLINE_MODE,
-    stageModels: { creative: "grok-4.7", allocation: "gpt-6-luna", packaging: "gpt-6-luna", expansion: "gpt-6-luna" }, delegatedContractVersion: 4,
+    stageModels: { creative: "grok-4.7", refinement: "grok-4.7", allocation: "gpt-6-luna", packaging: "gpt-6-luna", expansion: "gpt-6-luna" }, delegatedContractVersion: 4,
   });
   assertEquals((freshOutlinePlanningState({ modelID: "gpt-6-luna" }).stageModels as any).creative, "gpt-6-luna");
   assertEquals(freshOutlinePlanningState({ planningPath: "integrated_blueprint_v1" }), { version: 2, phase: "start" });
@@ -9858,7 +9899,7 @@ Deno.test("holistic replay is bound to the paid run and owner, and never redispa
     db, model: { provider_model: "gpt-6-luna" }, provider: {}, creditStore: {},
     billableLLM: (async () => { calls++; throw new Error("must not redispatch"); }) as any, scheduleContinuation: async () => {},
   });
-  assertEquals(calls, 0);
+  assertEquals(calls, 1); // The settled holistic artifact is not redispatched; only bounded obligation repair runs.
   assertEquals(db.row.status, "completed", db.row.error ?? "no error");
   assertEquals(db.row.diagnostics.holisticArtifactReused, true);
   assertEquals(db.row.suggestions.length, 2);
@@ -10091,7 +10132,11 @@ Deno.test("four stage allocation locks full novel coverage, packaging cannot com
   assertEquals(expanded[6], locked[6]);
   assertThrows(() => applyFourStageExpansion(events, slots, locked, 0, JSON.stringify(movements.slice(1))), Error, "cover every target");
   assertThrows(() => applyFourStageExpansion(events, slots, locked, 0, JSON.stringify([{ ...movements[0], title: "rewrite" }, ...movements.slice(1)])), Error, "invalid or insufficient");
-  assertThrows(() => applyFourStageExpansion(events, slots, locked, 0, JSON.stringify(movements), seen), Error, "duplicate or out-of-bound");
+  const deduped = applyFourStageExpansion(events, slots, expanded, 0, JSON.stringify(movements), seen);
+  assertEquals(seen.size, 24);
+  assertEquals(deduped[0].expandedSummary, locked[0].coreSummary);
+  const invalid = [{ ...movements[0], movements: [{ ...movements[0].movements[0], beforeEventID: "UNKNOWN" }, ...movements[0].movements.slice(1)] }, ...movements.slice(1)];
+  assertThrows(() => applyFourStageExpansion(events, slots, locked, 0, JSON.stringify(invalid)), Error, "out-of-bound expansion");
 });
 
 Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", () => {
@@ -10113,7 +10158,7 @@ Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", ()
   assertStringIncludes(creative.system, "This assignment is to develop a work of fiction");
   assertStringIncludes(creative.system, "not factual reporting, real-world advice or advocacy");
   assertStringIncludes(creative.system, "from authorial endorsement");
-  assertStringIncludes(creative.system, "a character arc need not be a redemption arc");
+  assertStringIncludes(creative.system, "A character arc need not be a redemption arc");
   assertStringIncludes(creative.system, "possible narrative outcomes, not mandatory resolutions");
   assertStringIncludes(creative.system, "Take meaningful creative risks");
   assertStringIncludes(creative.system, "independent ambitions, obsessions, habits, contradictions and agendas");
@@ -10134,9 +10179,10 @@ Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", ()
     assertStringIncludes(relationshipPrompt.system, "Relationship focus: " + focus);
     assertStringIncludes(relationshipPrompt.system, "Selected intimacy rating: open_door");
     assertStringIncludes(relationshipPrompt.system, "plan at least one meaningful consensual adult intimate encounter as an actual on-page story event");
-    assertStringIncludes(relationshipPrompt.system, "relationship focus determines prominence");
+    assertStringIncludes(relationshipPrompt.system, "Relationship focus determines prominence");
     assertEquals(relationshipPrompt.system.includes("TEST_PRIVATE_MILESTONE_ROLE"), false);
     assertEquals(JSON.parse(relationshipPrompt.user).storyShape.beats, undefined);
+    assertEquals(JSON.parse(relationshipPrompt.user).storyShape.guidance.length, req.arcTemplate.beats.length);
   }
   const mustDoReq = { ...req, recipe: { ...req.recipe,
     storyNonNegotiables: ["A surprise coronation", "Three distinct betrayals"],
@@ -10156,8 +10202,14 @@ Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", ()
   assertEquals(expansion.system.includes("a character arc need not be a redemption arc"), false);
   const creativeInput = JSON.parse(creative.user);
   const expectedStoryShape: Record<string, unknown> = { name: req.arcTemplate.name };
-  if (req.arcTemplate.description !== undefined) expectedStoryShape.description = req.arcTemplate.description;
+  if (req.arcTemplate.description !== undefined) expectedStoryShape.description = req.arcTemplate.description.replace(/Wild dust:\s*/gi, "Creative direction: ");
+  expectedStoryShape.guidance = req.arcTemplate.beats.map(({ label, description }: any) => ({ label, ...(description === undefined ? {} : { description }) }));
   assertEquals(creativeInput.storyShape, expectedStoryShape);
+  assertStringIncludes(creative.system, "Narrative invention engine");
+  assertStringIncludes(buildFourStageCreativePrompt({ ...req, requestedFormat: "novel" }, 32000).system, "approximately 65–90 substantial consequential narrative movements");
+  assertStringIncludes(creative.system, "intended narrative presentation order");
+  assertStringIncludes(creative.system, "Do not take an extraordinary premise and turn it into an ordinary story");
+  assertStringIncludes(creative.system, "Private narrative quality control");
   assertEquals(creativeInput.storyShape.beats, undefined);
   assertEquals(creativeInput.authoredRequirements, undefined);
   assertEquals(creativeInput.availableOutputTokens, undefined);
@@ -10255,6 +10307,7 @@ Deno.test("four stage worker preserves creative contract: " + JSON.stringify(tes
     const action = "outline-suggestions-delegated-creative";
     const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(partial))),
       (byte) => byte.toString(16).padStart(2, "0")).join("");
+    delete (db.row.planning_state.stageModels as any).refinement;
     db.row.planning_state = { ...db.row.planning_state, phase: "delegated_creative", nextAction: "outline-suggestions",
       delegatedRawArtifact_creative: [{ content: partial, hash, attemptKey: action, finishReason: "length", modelID: creativeID }] };
     ledger.set(action, action);
@@ -10267,7 +10320,7 @@ Deno.test("four stage worker preserves creative contract: " + JSON.stringify(tes
   const billable = async (req: any) => {
     actions.push(req.action);
     const stage = req.action.replace("outline-suggestions-delegated-", "");
-    const creativeStage = stage === "creative" || stage === "creative_continuation_001";
+    const creativeStage = stage === "creative" || stage === "creative_continuation_001" || stage === "creative_refinement";
     assertEquals(req.model.id, creativeStage ? creativeID : "gpt-6-luna");
     assertEquals(req.providerOptions.reasoningEffort, creativeStage ? effort : stage === "packaging" ? "low" : "medium");
     assertEquals(req.usageContext.effectiveRequestConfiguration.reasoningEffort, req.providerOptions.reasoningEffort);
@@ -10283,9 +10336,16 @@ Deno.test("four stage worker preserves creative contract: " + JSON.stringify(tes
       assertEquals(input.completedEvents, "E001 | Opening event | Opening change");
       assertEquals(input.unfinishedEventFragment, "E002 | Ending");
     }
+    const revised = "E001 | Stronger opening event | Opening change\nE002 | Ending event | Ending change";
+    if (stage === "creative_refinement") {
+      const input = JSON.parse(req.messages[1].content);
+      assertEquals(input.originalLedger, creative);
+      assertEquals(input.creativeBrief.recipe.project.summary, body.recipe.project.summary);
+    }
     if (stage === "allocation") assertEquals(JSON.parse(req.messages[1].content).events, parseFourStageCreative(creative));
     const raw = stage === "creative" ? (truncated ? partial : creative)
       : stage === "creative_continuation_001" ? "E002 | Ending event | Ending change"
+      : stage === "creative_refinement" ? (effort === "low" ? "malformed rewrite" : revised)
       : stage === "allocation" ? allocation : stage === "packaging" ? (effort === "low" ? JSON.stringify(slots.slice(0, 1)) : JSON.stringify(slots))
       : JSON.stringify(slots.map((slot, i) => ({ sectionID: slot.sectionID, movements: [{ beforeEventID: slot.eventIDs[0],
         event: "New supporting event " + i, change: "New supporting change " + i }] })));
@@ -10309,6 +10369,7 @@ Deno.test("four stage worker preserves creative contract: " + JSON.stringify(tes
   assertEquals(actions, [
     ...(legacy ? [] : ["outline-suggestions-delegated-creative"]),
     ...(truncated ? ["outline-suggestions-delegated-creative_continuation_001"] : []),
+    ...(legacy ? [] : ["outline-suggestions-delegated-creative_refinement"]),
     "outline-suggestions-delegated-allocation", "outline-suggestions-delegated-packaging", "outline-suggestions-delegated-expansion_001"]);
   if (truncated) {
     assertEquals(db.row.diagnostics.fourStageCreativeContinuation, true);
@@ -10322,6 +10383,7 @@ Deno.test("four stage worker preserves creative contract: " + JSON.stringify(tes
   }
   assertStringIncludes(db.row.suggestions[0].expandedSummary, "New supporting event 0");
   assertEquals(db.row.suggestions[0].coreSummary, "Opening event\nOpening change");
+  if (!legacy) assertEquals(db.row.diagnostics.creativeRefinement.status, effort === "low" ? "original_invalid" : "refinement_rejected");
 });
 }
 
@@ -10342,4 +10404,91 @@ Deno.test("four stage creative view preserves populated author facts and omits e
   assertEquals(input.recipe.enabledTest, false);
   assertEquals(input.recipe.numericTest, 0);
   assertEquals(JSON.stringify(req.recipe), snapshot);
+});
+
+Deno.test("narrative invention carries independent creative intensity, author facts and aftertaste without defaults", () => {
+  const req = { ...sparseRequest, requestedFormat: "novel", recipe: {
+    ...sparseRequest.recipe,
+    creativeDirection: { vulgarity: "extreme", violence: "low", proseIntensity: "low", narrativeComplexity: "high", fictionalization: "fictional_stand_ins" },
+    selectedAftertaste: { label: "Sick", readerReaction: "astonishment", emotionalProfile: ["dark amusement"], endingCharacteristics: ["irreversible"], avoid: ["tidy epilogue"] },
+  } } as any;
+  const prompt = buildFourStageCreativePrompt(req, 32000);
+  const input = JSON.parse(prompt.user);
+  assertEquals(input.recipe.creativeDirection, req.recipe.creativeDirection);
+  assertEquals(input.recipe.selectedAftertaste, req.recipe.selectedAftertaste);
+  assertEquals(input.storyShape.guidance.length, req.arcTemplate.beats.length);
+  assertStringIncludes(prompt.system, "Narrative intensity controls what happens; proseIntensity is separate");
+  assertEquals(JSON.parse(buildFourStageCreativePrompt(sparseRequest as any, 32000).user).recipe.creativeDirection, undefined);
+});
+
+Deno.test("four stage expansion groups out-of-order owned anchors without replaying locked events", () => {
+  const req = { ...sparseRequest, requestedFormat: "shortStory" } as any;
+  const events = parseFourStageCreative("E001 | Opening event | Opening change\nE002 | Later event | Later change\nE003 | Ending event | Ending change");
+  const required = deriveRecipeObligations(req.recipe).filter((r) => r.required).map((r) => r.id).join(",") || "-";
+  const slots = parseFourStageAllocation(req, events, "0 | scene | thirdPersonLimited | Opening | E001,E002 | - | " + required + "\n1 | scene | thirdPersonLimited | Ending | E003 | - | -");
+  const locked = packageFourStageAllocation(req, events, slots, JSON.stringify(slots));
+  const movements = [{ sectionID: slots[0].sectionID, movements: [
+    { beforeEventID: "E002", event: "Second support", change: "Second result" },
+    { beforeEventID: "E001", event: "First support", change: "First result" },
+    { beforeEventID: "E001", event: "First support", change: "First result" },
+  ] }, { sectionID: slots[1].sectionID, movements: [
+    { beforeEventID: "E003", event: "Final support", change: "Final result" },
+  ] }];
+  const result = applyFourStageExpansion(events, slots, locked, 0, JSON.stringify(movements));
+  const summary = result[0].expandedSummary!;
+  assertEquals(summary.indexOf("First support") < summary.indexOf("Opening event"), true);
+  assertEquals(summary.indexOf("Opening event") < summary.indexOf("Second support"), true);
+  assertEquals(summary.indexOf("Second support") < summary.indexOf("Later event"), true);
+  assertEquals(summary.match(/First support/g)?.length, 1);
+  assertEquals(result[0].coreSummary, locked[0].coreSummary);
+});
+
+Deno.test("creative refinement uses the complete author brief and ledger; rejected editor artifacts preserve original", () => {
+  const req = { ...sparseRequest, requestedFormat: "shortStory", recipe: { ...sparseRequest.recipe,
+    creativeDirection: { genre: "absurdist satire", vulgarity: "high", violence: "low", canonicalFictionalFacts: "The moon is a machine", characterBeliefs: "Rin believes it is cheese" },
+    storyNonNegotiables: ["A moon festival"], selectedAftertaste: { label: "Hilarious", readerReaction: "laughter" },
+  } } as any;
+  const original = parseFourStageCreative("E001 | First act | First change\nE002 | Final act | Last change");
+  const prompt = buildFourStageCreativeRefinementPrompt(req, "E001 | First act | First change\nE002 | Final act | Last change");
+  const input = JSON.parse(prompt.user);
+  assertEquals(input.creativeBrief.recipe.creativeDirection, req.recipe.creativeDirection);
+  assertEquals(input.creativeBrief.recipe.selectedAftertaste, req.recipe.selectedAftertaste);
+  assertStringIncludes(input.requiredCommitments, "A moon festival");
+  assertStringIncludes(prompt.system, "Retain strong existing developments");
+  assertStringIncludes(prompt.system, "Return no commentary");
+  const valid = "E001 | First act becomes strange | First change\nE002 | Final act becomes ironic | Last change";
+  const validationReq = { ...req, recipe: { ...req.recipe, project: { ...req.recipe.project, summary: "" }, storyNonNegotiables: [], selectedCharacters: [], selectedAftertaste: null } } as any;
+  assertEquals(selectFourStageRefinedLedger(validationReq, original, valid, "stop"), { events: parseFourStageCreative(valid), status: "applied" });
+  assertEquals(selectFourStageRefinedLedger(validationReq, original, valid, "length"), { events: original, status: "original_truncated" });
+  assertEquals(selectFourStageRefinedLedger(validationReq, original, "E003 | Bad | Bad", "stop"), { events: original, status: "original_invalid" });
+});
+
+Deno.test("fresh novel creative quality records the 65-movement floor without affecting short stories", () => {
+  const novel = { ...sparseRequest, requestedFormat: "novel", existingSections: [], recipe: { ...sparseRequest.recipe, project: { ...sparseRequest.recipe.project, summary: "" }, selectedCharacters: [] } } as any;
+  const events = Array.from({ length: 64 }, (_, index) => ({ id: `E${String(index + 1).padStart(3, "0")}`, event: `Distinct event ${index + 1}`, change: `Distinct consequence ${index + 1}` }));
+  const quality = assessFourStageCreativeQuality(novel, events, events);
+  assertEquals(quality.status, "quality_pending");
+  assertEquals(quality.issues.some((issue) => issue.startsWith("novel_event_count_below_minimum:64/65")), true);
+  assertEquals(assessFourStageCreativeQuality({ ...novel, requestedFormat: "shortStory" }, events, events).status, "ready");
+  assertStringIncludes(buildFourStageCreativePrompt(novel, 32000).system, "fewer than 65 fresh movements as incomplete development");
+});
+
+Deno.test("creative refinement rejects a valid-looking rewrite that drops paid events", () => {
+  const req = { ...sparseRequest, requestedFormat: "shortStory" } as any;
+  const original = parseFourStageCreative("E001 | Doctor Spanktorious opens the machine | The machine becomes active\nE002 | Rin steals the key | The group loses control");
+  const replacement = "E001 | A new protagonist opens a different machine | A different machine becomes active\nE002 | The city celebrates | Everyone feels safe";
+  assertEquals(selectFourStageRefinedLedger(req, original, replacement, "stop"), { events: original, status: "refinement_rejected" });
+});
+
+Deno.test("refined fresh delegated quote includes five stages and selected creative model twice", () => {
+  const request = { ...sparseRequest, planningPath: "legacy_v1", requestedFormat: "novel", existingSections: [] } as any;
+  const entitlement = { user_id: "u", plan_name: "pro", is_pro: true, monthly_credit_allowance: 10000, purchased_credit_balance: 0, current_period_start: null, current_period_end: null, entitlement_source: "test", updated_at: new Date().toISOString() } as any;
+  const priced = (id: string, outputPrice: number) => ({ id, provider_model: id, provider: "openai", billing_multiplier: 1, max_output_tokens: 32000, provider_input_usd_per_1m: 1, provider_cached_input_usd_per_1m: 0.5, provider_cache_write_usd_per_1m: 1, provider_output_usd_per_1m: outputPrice, pricing_state: "verified", pricing_verified_at: new Date().toISOString(), cache_write_pricing_required: false, minimum_charge_credits: 0 });
+  const technical = priced("gpt-6-luna", 2) as any;
+  const creative = priced("gpt-6.2-sol", 20) as any;
+  const estimate = estimateOutlinePlanningCost(request, creative, entitlement, undefined, false, { creative, development: technical, metadata: technical });
+  assertEquals(estimate.expectedStages, 5);
+  assertEquals(estimate.model, "gpt-6.2-sol+gpt-6.2-sol+gpt-6-luna+gpt-6-luna+gpt-6-luna");
+  assertEquals(estimate.allowed, estimate.availableCredits >= estimate.upperBoundCredits);
+  assertEquals(estimate.upperBoundCredits > estimate.lowerBoundCredits, true);
 });

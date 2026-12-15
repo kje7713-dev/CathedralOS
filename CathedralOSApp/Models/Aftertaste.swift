@@ -17,6 +17,11 @@ class Aftertaste {
     // MARK: Literary
     var readerQuestionLeftOpen: String?
     var lastImageFeeling: String?
+    // Reader-facing outcome, independent of the protagonist's emotional state.
+    var readerReaction: String?
+    var emotionalProfile: [String]?
+    var endingCharacteristics: [String]?
+    var avoid: [String]?
 
     // MARK: Field depth
     var fieldLevel: String

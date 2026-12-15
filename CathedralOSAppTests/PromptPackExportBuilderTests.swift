@@ -13,6 +13,30 @@ final class PromptPackExportBuilderTests: XCTestCase {
         PromptPack(name: name)
     }
 
+    func testCreativeDirectionAndReaderAftertasteRoundTrip() throws {
+        let project = makeProject()
+        let pack = makePack()
+        let aftertaste = Aftertaste(label: "Unhinged")
+        aftertaste.readerReaction = "I cannot believe that happened."
+        aftertaste.emotionalProfile = ["astonishment", "dark amusement"]
+        aftertaste.endingCharacteristics = ["irreversible"]
+        aftertaste.avoid = ["tidy epilogue"]
+        project.aftertastes = [aftertaste]
+        pack.selectedAftertasteID = aftertaste.id
+        XCTAssertNil(PromptPackExportBuilder.build(pack: pack, project: project).creativeDirection)
+        pack.creativeDirection = ["vulgarity": "extreme", "violence": "low", "proseIntensity": "moderate"]
+        let payload = PromptPackExportBuilder.build(pack: pack, project: project)
+        let decoded = try JSONDecoder().decode(PromptPackExportPayload.self, from: JSONEncoder().encode(payload))
+        XCTAssertEqual(decoded.creativeDirection, pack.creativeDirection)
+        XCTAssertEqual(decoded.selectedAftertaste?.readerReaction, aftertaste.readerReaction)
+        XCTAssertEqual(decoded.selectedAftertaste?.emotionalProfile, aftertaste.emotionalProfile)
+        XCTAssertEqual(decoded.selectedAftertaste?.endingCharacteristics, aftertaste.endingCharacteristics)
+        XCTAssertEqual(decoded.selectedAftertaste?.avoid, aftertaste.avoid)
+        pack.creativeDirection = [:]
+        XCTAssertNil(pack.creativeDirectionJSON)
+        XCTAssertNil(PromptPackExportBuilder.build(pack: pack, project: project).creativeDirection)
+    }
+
     // MARK: Envelope
 
     func testEnvelopeSchemaAndVersion() {

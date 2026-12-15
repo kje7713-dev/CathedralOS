@@ -181,6 +181,10 @@ enum PromptPackAssembler {
             var lines = ["## Ending Instruction"]
             lines.append("Leave the reader with \(aftertaste.label) — shape the final image, tone, and consequence to produce this emotional residue.")
             if !aftertaste.note.isEmpty                    { lines.append(aftertaste.note) }
+            if let value = aftertaste.readerReaction { lines.append("Intended reader reaction: \(value)") }
+            if let values = aftertaste.emotionalProfile { lines.append("Reader emotional profile: \(values.joined(separator: ", "))") }
+            if let values = aftertaste.endingCharacteristics { lines.append("Ending characteristics: \(values.joined(separator: ", "))") }
+            if let values = aftertaste.avoid { lines.append("Avoid ending qualities: \(values.joined(separator: ", "))") }
             if !aftertaste.emotionalResidue.isEmpty        { lines.append("Emotional residue: \(aftertaste.emotionalResidue)") }
             if !aftertaste.endingTexture.isEmpty           { lines.append("Ending texture: \(aftertaste.endingTexture)") }
             if !aftertaste.desiredAmbiguityLevel.isEmpty   { lines.append("Ambiguity: \(aftertaste.desiredAmbiguityLevel)") }
@@ -199,6 +203,17 @@ enum PromptPackAssembler {
         }
         if !payload.promptPack.instructionBias.isEmpty {
             sections.append("## Instruction Bias\n\(payload.promptPack.instructionBias)")
+        }
+
+        if let direction = payload.creativeDirection, !direction.isEmpty {
+            var lines = ["## Creative Direction"]
+            for key in direction.keys.sorted() where key != "proseIntensity" {
+                if let value = direction[key] { lines.append("\(key): \(value)") }
+            }
+            if let intensity = direction["proseIntensity"] {
+                lines.append("Prose intensity (language and presentation, independent of what happens): \(intensity)")
+            }
+            sections.append(lines.joined(separator: "\n"))
         }
 
         // 8. Writing Task — explicit statement of what to produce

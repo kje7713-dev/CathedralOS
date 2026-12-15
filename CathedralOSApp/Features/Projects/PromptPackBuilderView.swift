@@ -15,6 +15,17 @@ struct PromptPackBuilderView: View {
     @State private var includeProjectSetting = true
     @State private var notes = ""
     @State private var instructionBias = ""
+    @State private var creativeDirection: [String: String] = [:]
+    private let creativeDimensions: [(key: String, title: String)] = [
+        ("originality", "Originality"), ("unconventionality", "Unconventionality"),
+        ("creativeRisk", "Creative risk"), ("absurdity", "Absurdity"), ("unpredictability", "Unpredictability"),
+        ("irreverence", "Irreverence"), ("vulgarity", "Vulgarity"), ("profanity", "Profanity"),
+        ("humor", "Humor"), ("darkHumor", "Dark humor"), ("horror", "Horror"), ("sexualAtmosphere", "Sexual atmosphere"), ("violence", "Violence"),
+        ("grotesqueness", "Grotesqueness"), ("moralAmbiguity", "Moral ambiguity"),
+        ("emotionalIntensity", "Emotional intensity"), ("shockValue", "Shock value"),
+        ("narrativeComplexity", "Narrative complexity"), ("tonalRestraint", "Tonal restraint"),
+        ("narrativeSeriousness", "Narrative seriousness"), ("proseIntensity", "Prose intensity")
+    ]
     @State private var storyNonNegotiables = ""
     @State private var selectedRelationshipIDs: Set<UUID> = []
     @State private var selectedThemeQuestionIDs: Set<UUID> = []
@@ -23,6 +34,12 @@ struct PromptPackBuilderView: View {
     @State private var saveAlertTitle = "Recipe Save"
     @State private var pendingCreatedPack: PromptPack?
     @State private var isSaving = false
+
+    private func directionBinding(_ key: String) -> Binding<String> {
+        Binding(get: { creativeDirection[key] ?? "" }, set: { value in
+            creativeDirection[key] = value.isEmpty ? nil : value
+        })
+    }
 
     private var isEditing: Bool { pack != nil }
 
@@ -253,6 +270,50 @@ struct PromptPackBuilderView: View {
                     CathedralFormSectionHeader("Instruction Bias")
                 }
 
+                // Independent creative directions, deliberately unspecified on existing packs.
+                Section {
+                    TextField("Genre (optional)", text: directionBinding("genre"))
+                    TextField("Tone and reader experience (optional)", text: directionBinding("tone"), axis: .vertical)
+                    Button("Apply wild adult satire preset") {
+                        let preset = ["originality": "extreme", "unconventionality": "extreme", "creativeRisk": "high", "absurdity": "extreme", "unpredictability": "high", "irreverence": "extreme", "vulgarity": "extreme", "profanity": "unrestrained", "darkHumor": "high", "sexualAtmosphere": "high", "violence": "high", "grotesqueness": "high", "moralAmbiguity": "high", "emotionalIntensity": "high", "shockValue": "extreme", "narrativeComplexity": "high", "tonalRestraint": "low", "narrativeSeriousness": "mixed"]
+                        creativeDirection.merge(preset) { _, selected in selected }
+                    }
+                    ForEach(creativeDimensions.indices, id: \.self) { index in
+                        let dimension = creativeDimensions[index]
+                        Picker(dimension.title, selection: directionBinding(dimension.key)) {
+                            Text("Recipe default").tag("")
+                            ForEach(["none", "low", "moderate", "high", "extreme"], id: \.self) { level in
+                                Text(level.capitalized).tag(level)
+                            }
+                            if dimension.key == "profanity" {
+                                Text("Unrestrained").tag("unrestrained")
+                            }
+                            if dimension.key == "narrativeSeriousness" {
+                                Text("Mixed").tag("mixed")
+                            }
+                        }
+                    }
+                    Picker("Real-person depiction", selection: directionBinding("fictionalization")) {
+                        Text("Follow authored recipe").tag("")
+                        Text("Fictionalized named appearances").tag("fictionalized_named_appearances")
+                        Text("Fictional stand-ins (where not explicitly required)").tag("fictional_stand_ins")
+                    }
+                } header: {
+                    CathedralFormSectionHeader("Creative Direction")
+                } footer: {
+                    Text("These settings shape what happens, not just how it is written. Prose intensity is separate. Audience and intimacy settings still apply.")
+                }
+
+                Section {
+                    TextField("Canonical fictional facts and world rules", text: directionBinding("canonicalFictionalFacts"), axis: .vertical)
+                    TextField("Character beliefs (identify whose)", text: directionBinding("characterBeliefs"), axis: .vertical)
+                    TextField("Satirical ideas and thematic possibilities", text: directionBinding("satiricalIdeas"), axis: .vertical)
+                } header: {
+                    CathedralFormSectionHeader("Recipe Interpretation")
+                } footer: {
+                    Text("Separate facts of the fictional world from what characters believe and what the story satirizes. These fields do not alter your authored identities or required events.")
+                }
+
                 // Story non-negotiables
                 Section {
                     TextField("One must-happen requirement per line…", text: $storyNonNegotiables, axis: .vertical)
@@ -321,6 +382,7 @@ struct PromptPackBuilderView: View {
         includeProjectSetting = p.includeProjectSetting
         notes = p.notes ?? ""
         instructionBias = p.instructionBias ?? ""
+        creativeDirection = p.creativeDirection
         storyNonNegotiables = p.storyNonNegotiables.joined(separator: "\n")
         selectedRelationshipIDs = Set(p.selectedRelationshipIDs)
         selectedThemeQuestionIDs = Set(p.selectedThemeQuestionIDs)
@@ -369,6 +431,7 @@ struct PromptPackBuilderView: View {
         p.includeProjectSetting = includeProjectSetting
         p.notes = notes.trimmingCharacters(in: .whitespaces).nilIfEmpty
         p.instructionBias = instructionBias.trimmingCharacters(in: .whitespaces).nilIfEmpty
+        p.creativeDirection = creativeDirection
         p.storyNonNegotiables = storyNonNegotiables
             .split(whereSeparator: { $0.isNewline })
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }

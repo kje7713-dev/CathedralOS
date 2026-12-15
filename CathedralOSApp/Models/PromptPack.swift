@@ -10,6 +10,8 @@ class PromptPack {
     var selectedAftertasteID: UUID?
     var notes: String?
     var instructionBias: String?
+    // Optional additive storage; nil preserves the recipe-driven defaults of existing packs.
+    var creativeDirectionJSON: String?
     var storyNonNegotiables: [String]
     var includeProjectSetting: Bool = true
     var selectedRelationshipIDs: [UUID]
@@ -102,5 +104,21 @@ extension PromptPack {
         let original = selectedMotifIDs
         selectedMotifIDs = original.filter { $0 != motifID }
         return selectedMotifIDs.count != original.count
+    }
+}
+
+extension PromptPack {
+    var creativeDirection: [String: String] {
+        get {
+            guard let data = creativeDirectionJSON?.data(using: .utf8),
+                  let values = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
+            return values
+        }
+        set {
+            let values = newValue.filter { !$0.value.isEmpty }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            creativeDirectionJSON = values.isEmpty ? nil : (try? encoder.encode(values)).flatMap { String(data: $0, encoding: .utf8) }
+        }
     }
 }

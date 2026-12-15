@@ -225,6 +225,10 @@ struct ProjectImportExportPayload: Codable {
         let lastImageFeeling: String
         let fieldLevel: String
         let enabledFieldGroups: [String]
+        var readerReaction: String? = nil
+        var emotionalProfile: [String]? = nil
+        var endingCharacteristics: [String]? = nil
+        var avoid: [String]? = nil
     }
 
     struct RelationshipPayload: Codable {
@@ -388,6 +392,7 @@ struct ProjectImportExportPayload: Codable {
         let notes: String?
         let instructionBias: String?
         let storyNonNegotiables: [String]?
+        var creativeDirection: [String: String]? = nil
         let includeProjectSetting: Bool
         let selectedRelationshipIDs: [String]
         let selectedThemeQuestionIDs: [String]

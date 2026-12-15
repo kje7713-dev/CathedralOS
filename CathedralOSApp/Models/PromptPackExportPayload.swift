@@ -32,6 +32,7 @@ struct PromptPackExportPayload: Codable {
     let selectedMotifs: [MotifPayload]
     /// User-authored requirements that must be materially realized by the outline.
     let storyNonNegotiables: [String]
+    let creativeDirection: [String: String]?
     let promptPack: PromptPackPayload
 
     // MARK: Memberwise initializer
@@ -48,6 +49,7 @@ struct PromptPackExportPayload: Codable {
         selectedThemeQuestions: [ThemeQuestionPayload] = [],
         selectedMotifs: [MotifPayload] = [],
         storyNonNegotiables: [String] = [],
+        creativeDirection: [String: String]? = nil,
         promptPack: PromptPackPayload
     ) {
         self.schema = schema
@@ -61,6 +63,7 @@ struct PromptPackExportPayload: Codable {
         self.selectedThemeQuestions = selectedThemeQuestions
         self.selectedMotifs = selectedMotifs
         self.storyNonNegotiables = storyNonNegotiables
+        self.creativeDirection = creativeDirection
         self.promptPack = promptPack
     }
 
@@ -68,7 +71,7 @@ struct PromptPackExportPayload: Codable {
 
     private enum CodingKeys: String, CodingKey {
         case schema, version, project, setting, selectedCharacters
-        case selectedStorySpark, selectedAftertaste, selectedRelationships, selectedThemeQuestions, selectedMotifs, storyNonNegotiables, promptPack
+        case selectedStorySpark, selectedAftertaste, selectedRelationships, selectedThemeQuestions, selectedMotifs, storyNonNegotiables, creativeDirection, promptPack
     }
 
     init(from decoder: Decoder) throws {
@@ -84,6 +87,7 @@ struct PromptPackExportPayload: Codable {
         selectedThemeQuestions = try c.decode([ThemeQuestionPayload].self,  forKey: .selectedThemeQuestions)
         selectedMotifs         = try c.decode([MotifPayload].self,          forKey: .selectedMotifs)
         storyNonNegotiables    = try c.decodeIfPresent([String].self,       forKey: .storyNonNegotiables) ?? []
+        creativeDirection = try c.decodeIfPresent([String: String].self, forKey: .creativeDirection)
         promptPack         = try c.decode(PromptPackPayload.self,  forKey: .promptPack)
     }
 
@@ -103,6 +107,7 @@ struct PromptPackExportPayload: Codable {
         try c.encode(selectedThemeQuestions, forKey: .selectedThemeQuestions)
         try c.encode(selectedMotifs,         forKey: .selectedMotifs)
         try c.encode(storyNonNegotiables,    forKey: .storyNonNegotiables)
+        try c.encodeIfPresent(creativeDirection, forKey: .creativeDirection)
         try c.encode(promptPack, forKey: .promptPack)
     }
 
@@ -301,6 +306,10 @@ struct PromptPackExportPayload: Codable {
         // Literary
         let readerQuestionLeftOpen: String
         let lastImageFeeling: String
+        var readerReaction: String? = nil
+        var emotionalProfile: [String]? = nil
+        var endingCharacteristics: [String]? = nil
+        var avoid: [String]? = nil
     }
 
     struct RelationshipPayload: Codable {

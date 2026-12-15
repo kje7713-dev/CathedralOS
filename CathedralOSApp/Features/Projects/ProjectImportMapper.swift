@@ -130,6 +130,10 @@ enum ProjectImportMapper {
             at.desiredAmbiguityLevel = ap.desiredAmbiguityLevel.nilIfEmpty
             at.readerQuestionLeftOpen = ap.readerQuestionLeftOpen.nilIfEmpty
             at.lastImageFeeling = ap.lastImageFeeling.nilIfEmpty
+            at.readerReaction = ap.readerReaction
+            at.emotionalProfile = ap.emotionalProfile
+            at.endingCharacteristics = ap.endingCharacteristics
+            at.avoid = ap.avoid
             at.fieldLevel = validatedFieldLevel(ap.fieldLevel)
             at.enabledFieldGroups = ap.enabledFieldGroups
             return at
@@ -321,6 +325,7 @@ enum ProjectImportMapper {
             pack.notes = pp.notes
             pack.instructionBias = pp.instructionBias
             pack.storyNonNegotiables = pp.storyNonNegotiables ?? []
+            pack.creativeDirection = pp.creativeDirection ?? [:]
             pack.includeProjectSetting = pp.includeProjectSetting
             pack.selectedRelationshipIDs = pp.selectedRelationshipIDs.compactMap {
                 asIndependentRecoveryCopy ? relationshipIDMap[$0] : UUID(uuidString: $0)

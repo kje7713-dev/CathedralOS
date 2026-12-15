@@ -6110,3 +6110,19 @@ Deno.test("planned development targets are rendered as bounded generation guidan
   assertStringIncludes(prompt, "615–1,385 words");
   assertStringIncludes(prompt, "container hard cap and Section Contract remain authoritative");
 });
+
+Deno.test("prose receives separate narrative and language direction plus reader aftertaste without rewriting locked events", () => {
+  const prompt = buildPrompt({
+    sourcePayloadJSON: { project: { name: "Test" }, creativeDirection: { vulgarity: "extreme", violence: "low", proseIntensity: "moderate" }, selectedAftertaste: { label: "Sick", readerReaction: "astonishment", emotionalProfile: ["dark amusement"], endingCharacteristics: ["irreversible"], avoid: ["generic lesson"] } },
+    generationAction: "generate", generationLengthMode: "long", container: "scene", pov: "thirdPersonLimited", outputBudget: 1000, projectName: "Test", promptPackName: "Pack", sectionCoreSummary: "Locked event",
+  } as any);
+  const rendered = [...prompt.stableBlocks, ...prompt.volatileBlocks].join("\n");
+  assertStringIncludes(rendered, "vulgarity: extreme");
+  assertStringIncludes(rendered, "violence: low");
+  assertStringIncludes(rendered, "Prose intensity (language and presentation, independent of the events): moderate");
+  assertStringIncludes(rendered, "Intended reader reaction: astonishment");
+  assertStringIncludes(rendered, "Emotional profile: dark amusement");
+  assertStringIncludes(rendered, "Ending characteristics: irreversible");
+  assertStringIncludes(rendered, "Avoid ending qualities: generic lesson");
+  assertStringIncludes(rendered, "Locked event");
+});
