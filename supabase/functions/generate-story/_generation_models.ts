@@ -495,10 +495,13 @@ export class SupabaseGenerationModelStore implements GenerationModelStore {
         sort_order: model.sort_order,
         provider: model.provider,
         provider_model: model.provider_model,
-        reasoning_efforts: model.provider === "xai"
+        reasoning_efforts: model.provider === "xai" ||
+            (model.provider === "openai" && ["gpt-6.2-sol", "gpt-6.2-astra"].includes(model.provider_model))
           ? ["low", "medium", "high"]
           : undefined,
-        default_reasoning_effort: model.provider === "xai" ? "low" : undefined,
+        default_reasoning_effort: model.provider === "xai" ||
+            (model.provider === "openai" && ["gpt-6.2-sol", "gpt-6.2-astra"].includes(model.provider_model))
+          ? "low" : undefined,
         supports_outline: model.model_kind === "text_generation",
         supports_prose: model.model_kind === "text_generation",
         context_window_tokens: model.context_window_tokens,
