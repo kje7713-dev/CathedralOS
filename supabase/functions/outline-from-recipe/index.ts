@@ -1882,7 +1882,8 @@ export function assertFourStageCreativeCapacity(req: OutlineFromRecipeRequest, e
 export function fourStageCreativeBudget(model: GenerationModel): number {
   // The schema-free novelist needs room for both reasoning and visible story
   // text. Do not inherit the legacy GPT-5.4 Mini structured-response default.
-  return model.provider_model === DELEGATED_CREATIVE_MODEL || model.provider_model === "gpt-6-luna"
+  return model.provider_model === DELEGATED_CREATIVE_MODEL ||
+      ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra"].includes(model.provider_model)
     ? cappedDelegatedBudget(model, 32_000) : delegatedCreativeOutputBudget(model);
 }
 
@@ -3263,7 +3264,7 @@ export function validateRequest(req: unknown): string | null {
   if (
     r.reasoningEffort !== undefined &&
     (typeof r.modelID !== "string" ||
-      !["gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra", "grok-4.3", "grok-4.7"].includes(r.modelID.trim().toLowerCase()))
+      !["gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra", "grok-4.3", "grok-4.7"].includes(r.modelID.trim().toLowerCase()))
   ) return "reasoningEffort is not supported for the selected model";
   if (r.idempotencyKey !== undefined && (typeof r.idempotencyKey !== "string" || r.idempotencyKey.trim() === "" || r.idempotencyKey.length > 512)) return "idempotencyKey must be a non-empty string of at most 512 characters";
   if (r.storyMaterialEnrichment) {
