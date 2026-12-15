@@ -9701,8 +9701,8 @@ const holisticFixtureRecord = (beat: number, title: string, container = "scene")
 
 Deno.test("new normal app requests persist the delegated model identities; old runs retain their execution contract", () => {
   assertEquals(freshOutlinePlanningState({ planningPath: "legacy_v1", modelID: "grok-4.7", reasoningEffort: "high" }), {
-    version: 2, phase: "start", generationMode: DELEGATED_OUTLINE_MODE, flexibleCreativeLedger: true,
-    stageModels: { creative: "grok-4.7", refinement: "grok-4.7", allocation: "gpt-6-luna", packaging: "gpt-6-luna", expansion: "gpt-6-luna" }, delegatedContractVersion: 4,
+    version: 2, phase: "start", generationMode: DELEGATED_OUTLINE_MODE, flexibleCreativeLedger: true, sectionExpansion: false,
+    stageModels: { creative: "grok-4.7", refinement: "grok-4.7", allocation: "gpt-6-luna", packaging: "gpt-6-luna" }, delegatedContractVersion: 4,
   });
   assertEquals((freshOutlinePlanningState({ modelID: "gpt-6-luna" }).stageModels as any).creative, "gpt-6-luna");
   assertEquals(freshOutlinePlanningState({ planningPath: "integrated_blueprint_v1" }), { version: 2, phase: "start" });
@@ -10279,9 +10279,11 @@ for (const testCase of [
   { effort: "high", creativeID: "gpt-6.2-astra", truncated: true, legacy: false },
   { effort: "high", creativeID: "gpt-6-luna", truncated: true, legacy: false },
   { effort: "high", creativeID: "gpt-6-luna", truncated: true, legacy: true },
+  { effort: "medium", creativeID: "gpt-6.2-sol", truncated: false, legacy: false, priorExpansion: true },
 ] as const) {
 Deno.test("four stage worker preserves creative contract: " + JSON.stringify(testCase), async () => {
   const { effort, creativeID, truncated, legacy } = testCase;
+  const priorExpansion = legacy || ("priorExpansion" in testCase && testCase.priorExpansion);
   const full = await executableWorkerBody();
   const body = { ...full, planningPath: "legacy_v1", requestedFormat: "shortStory", modelID: creativeID,
     reasoningEffort: effort, outline_id: undefined } as any;
@@ -10299,6 +10301,10 @@ Deno.test("four stage worker preserves creative contract: " + JSON.stringify(tes
     }
   }
   const db = new FourStageDb({ ...checkpointedWorkerRow(body), story_material: null, planning_state: freshOutlinePlanningState(body) });
+  if (priorExpansion) {
+    delete db.row.planning_state.sectionExpansion;
+    db.row.planning_state.stageModels.expansion = FOUR_STAGE_ALLOCATION_MODEL;
+  }
   const model = (id: string, provider: string) => ({ id, provider, provider_model: id, billing_multiplier: 1, cacheMode: "none" });
   const models = { creative: model(creativeID, creativeID === DELEGATED_CREATIVE_MODEL ? "xai" : "openai"),
     development: model(FOUR_STAGE_ALLOCATION_MODEL, "openai"),
@@ -10345,6 +10351,7 @@ Deno.test("four stage worker preserves creative contract: " + JSON.stringify(tes
       const input = JSON.parse(req.messages[1].content);
       assertEquals(input.originalLedger, creative);
       assertEquals(input.creativeBrief.recipe.project.summary, body.recipe.project.summary);
+      if (!priorExpansion) assertStringIncludes(req.messages[0].content, "correct the largest differences");
     }
     if (stage === "allocation") assertEquals(JSON.parse(req.messages[1].content).events, parseFourStageCreative(legacy || effort === "low" ? creative : revised));
     const raw = stage === "creative" ? (truncated ? partial : creative)
@@ -10374,18 +10381,25 @@ Deno.test("four stage worker preserves creative contract: " + JSON.stringify(tes
     ...(legacy ? [] : ["outline-suggestions-delegated-creative"]),
     ...(truncated ? ["outline-suggestions-delegated-creative_continuation_001"] : []),
     ...(legacy ? [] : ["outline-suggestions-delegated-creative_refinement"]),
-    "outline-suggestions-delegated-allocation", "outline-suggestions-delegated-packaging", "outline-suggestions-delegated-expansion_001"]);
+    "outline-suggestions-delegated-allocation", "outline-suggestions-delegated-packaging",
+    ...(priorExpansion ? ["outline-suggestions-delegated-expansion_001"] : [])]);
   if (truncated) {
     assertEquals(db.row.diagnostics.fourStageCreativeContinuation, true);
     assertEquals(db.row.planning_state.delegatedRawArtifact_creative[0].content, partial);
   }
   assertEquals(db.row.suggestions.map((section: any) => section.sectionID), slots.map((slot) => slot.sectionID));
-  assertEquals(db.row.diagnostics.fourStageExpandedSections, 2);
+  assertEquals(db.row.diagnostics.fourStageExpandedSections, priorExpansion ? 2 : 0);
+  if (!priorExpansion) {
+    assertEquals(db.row.diagnostics.fourStageExpansionBatches, 0);
+    assertEquals(db.row.diagnostics.sectionDevelopment, "core_only");
+    assertEquals(db.row.planning_state.delegatedArtifact_expansion_001, undefined);
+    assertEquals(db.row.suggestions.every((section: any) => section.summary === section.coreSummary && section.expandedSummary === section.coreSummary), true);
+  }
   if (effort === "low") {
     assertEquals(db.row.diagnostics.fourStagePackagingNormalization.source, "locked_allocation");
     assertEquals(db.row.diagnostics.fourStagePackagingNormalization.preservedSectionCount, 2);
   }
-  assertStringIncludes(db.row.suggestions[0].expandedSummary, "New supporting event 0");
+  if (priorExpansion) assertStringIncludes(db.row.suggestions[0].expandedSummary, "New supporting event 0");
   assertEquals(db.row.suggestions[0].coreSummary, (legacy || effort === "low" ? "Opening event" : "Stronger opening event") + "\nOpening change");
   if (!legacy) assertEquals(db.row.diagnostics.creativeRefinement.status, effort === "low" ? "original_invalid" : "applied");
 });
@@ -10486,15 +10500,15 @@ Deno.test("creative refinement permits provisional event replacement; legacy rep
   assertEquals(selectFourStageRefinedLedger(req, original, replacement, "stop", true), { events: original, status: "refinement_rejected" });
 });
 
-Deno.test("refined fresh delegated quote includes five stages and selected creative model twice", () => {
+Deno.test("refined fresh delegated quote includes four stages and selected creative model twice", () => {
   const request = { ...sparseRequest, planningPath: "legacy_v1", requestedFormat: "novel", existingSections: [] } as any;
   const entitlement = { user_id: "u", plan_name: "pro", is_pro: true, monthly_credit_allowance: 10000, purchased_credit_balance: 0, current_period_start: null, current_period_end: null, entitlement_source: "test", updated_at: new Date().toISOString() } as any;
   const priced = (id: string, outputPrice: number) => ({ id, provider_model: id, provider: "openai", billing_multiplier: 1, max_output_tokens: 32000, provider_input_usd_per_1m: 1, provider_cached_input_usd_per_1m: 0.5, provider_cache_write_usd_per_1m: 1, provider_output_usd_per_1m: outputPrice, pricing_state: "verified", pricing_verified_at: new Date().toISOString(), cache_write_pricing_required: false, minimum_charge_credits: 0 });
   const technical = priced("gpt-6-luna", 2) as any;
   const creative = priced("gpt-6.2-sol", 20) as any;
   const estimate = estimateOutlinePlanningCost(request, creative, entitlement, undefined, false, { creative, development: technical, metadata: technical });
-  assertEquals(estimate.expectedStages, 5);
-  assertEquals(estimate.model, "gpt-6.2-sol+gpt-6.2-sol+gpt-6-luna+gpt-6-luna+gpt-6-luna");
+  assertEquals(estimate.expectedStages, 4);
+  assertEquals(estimate.model, "gpt-6.2-sol+gpt-6.2-sol+gpt-6-luna+gpt-6-luna");
   assertEquals(estimate.allowed, estimate.availableCredits >= estimate.upperBoundCredits);
   assertEquals(estimate.upperBoundCredits > estimate.lowerBoundCredits, true);
 });
@@ -10534,4 +10548,22 @@ Deno.test("flexible expansion retains valid owned rows despite missing sections 
   assertEquals(result.sections[0].expandedSummary!.includes("Foreign incident"), false);
   assertEquals(result.sections.map((s) => s.coreSummary), locked.map((s) => s.coreSummary));
   assertEquals(result.issues.length > 0, true);
+});
+
+Deno.test("focused refinement targets actual recipe discrepancies, not local expansion or a mandatory rewrite", () => {
+  const req = { ...sparseRequest, requestedFormat: "novel", recipe: { ...sparseRequest.recipe,
+    creativeDirection: { absurdity: "extreme", narrativeSeriousness: "low", violence: "low", proseIntensity: "moderate" },
+    selectedAftertaste: { label: "Unhinged", readerReaction: "astonishment" },
+  } } as any;
+  const ledger = "E001 | A unique event | A consequence";
+  const prompt = buildFourStageCreativeRefinementPrompt(req, ledger);
+  const input = JSON.parse(prompt.user);
+  assertEquals(input.originalLedger, ledger);
+  assertEquals(input.creativeBrief.recipe.creativeDirection, req.recipe.creativeDirection);
+  assertEquals(input.creativeBrief.recipe.selectedAftertaste, req.recipe.selectedAftertaste);
+  for (const instruction of ["correct the largest differences", "not merely how the same events are described", "Prioritize the most consequential mismatches", "If the original already realizes the brief, retain it", "including their outcomes", "no outline expansion pass", "not a quota", "not a mechanical keyword check"]) {
+    assertStringIncludes(prompt.system, instruction);
+  }
+  assertStringIncludes(buildFourStageCreativeRefinementPrompt(req, ledger, true).system, "Increase specificity rather than merely increasing scale");
+  assertStringIncludes(buildFourStageAllocationPrompt(req, parseFourStageCreative(ledger), true).system, "There is no outline expansion stage");
 });

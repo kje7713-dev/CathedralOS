@@ -2265,6 +2265,9 @@ Structural limits:
   }
 
   if (hasSectionContext) {
+    const core = req.sectionCoreSummary?.trim();
+    const expandedMaterial = nonEmpty(req.sectionExpandedSummary) ? req.sectionExpandedSummary! : req.sectionSummary;
+    const coreOnly = !!core && (!expandedMaterial?.trim() || expandedMaterial.trim() === core);
     contextLines.push(
       "## Section Contract",
       "",
@@ -2274,11 +2277,13 @@ Structural limits:
           ? req.sectionCoreSummary!
           : "(no summary provided)"
       }`,
-      `Expanded material to dramatize: ${
+      ...(coreOnly ? [
+        "Local creative development: The core narrative commitment is the complete planning input for this section; there is no separate expanded outline to follow. Invent the scene-level actions, dialogue, complications, humor, tension, sensory details, reactions and transitions necessary to fully dramatize every owned core event at the container's scale, consistent with the selected creative direction and applicable content constraints. Keep character identities, established Project State, core events, resulting changes, future obligations and the terminal state intact. Do not invent replacement major plot events, repeat prior events, or add routine procedural filler merely to reach a word target.",
+      ] : [`Expanded material to dramatize: ${
         nonEmpty(req.sectionExpandedSummary) || nonEmpty(req.sectionSummary)
           ? req.sectionExpandedSummary ?? req.sectionSummary!
           : "(no expanded summary provided)"
-      }`,
+      }`]),
       ...(nonEmpty(req.sectionEntryState)
         ? [`Entry state: ${req.sectionEntryState}`]
         : []),

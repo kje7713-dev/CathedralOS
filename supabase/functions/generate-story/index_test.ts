@@ -6126,3 +6126,22 @@ Deno.test("prose receives separate narrative and language direction plus reader 
   assertStringIncludes(rendered, "Avoid ending qualities: generic lesson");
   assertStringIncludes(rendered, "Locked event");
 });
+
+Deno.test("core-only prose contract develops locally without inventing replacement major events", () => {
+  const core = "Rin opens the sealed door. The city loses power.";
+  for (const expanded of [undefined, core, ""]) {
+    const prompt = buildPrompt({
+      sourcePayloadJSON: { project: { name: "Test" }, promptPack: { name: "Pack" }, creativeDirection: { absurdity: "high" } },
+      generationAction: "generate", generationLengthMode: "long", container: "scene", pov: "thirdPersonLimited",
+      outputBudget: 1000, projectName: "Test", promptPackName: "Pack",
+      sectionTitle: "The door", sectionCoreSummary: core, sectionSummary: core, sectionExpandedSummary: expanded,
+      sectionTerminalState: "The city loses power.",
+    } as any);
+    const rendered = [...prompt.stableBlocks, ...prompt.volatileBlocks].join("\n");
+    assertStringIncludes(rendered, "Core narrative commitment: " + core);
+    assertStringIncludes(rendered, "Local creative development:");
+    assertStringIncludes(rendered, "Do not invent replacement major plot events");
+    assertStringIncludes(rendered, "Required terminal state: The city loses power.");
+    assertEquals(rendered.includes("Expanded material to dramatize: " + core), false);
+  }
+});

@@ -1285,17 +1285,12 @@ export function estimateOutlinePlanningCost(
       const creativeOutput = fourStageCreativeBudget(delegated.creative);
       const creativePrompt = buildFourStageCreativePrompt(request, creativeOutput);
       const creativeInput = estimateTokensFromMessages([{ content: creativePrompt.system }, { content: creativePrompt.user }]);
-      const novel = requestedStoryMaterialFormat(request) === "novel";
-      const remainingWords = Math.max(0, NOVEL_PREFERRED_MIN_WORDS - projectedExpectedWords(request.existingSections ?? []));
-      const expectedSections = novel ? Math.max(1, Math.ceil(remainingWords / NOVEL_MIXED_SECTION_ESTIMATE_WORDS)) : Math.max(1, request.arcTemplate.beats.length);
-      const batches = Math.ceil(expectedSections / FOUR_STAGE_EXPANSION_BATCH_SIZE);
       const allocationOutput = cappedDelegatedBudget(delegated.development, 12_000);
       const packagingOutput = cappedDelegatedBudget(delegated.metadata, 16_000);
-      const expansionOutput = cappedDelegatedBudget(delegated.development, 8_000);
       const creativeBilling = integratedStageExecutionConfig(delegated.creative).billingModel;
       const lunaBilling = integratedStageExecutionConfig(delegated.development).billingModel;
       // A projection, not a reservation: account for the complete creative ledger
-      // and locked context reused by each expected expansion batch.
+      // and locked context used by allocation and packaging. New runs stop at packaging.
       // Allow one optional creative continuation in the affordability
       // projection; only actual dispatched/settled usage is charged.
       const continuationPrompt = buildFourStageCreativeContinuationPrompt(request, creativeOutput, { completed: "", unfinished: "" });
@@ -1308,12 +1303,11 @@ export function estimateOutlinePlanningCost(
         + (upper ? stage(creativeBilling, continuationInput + creativeOutput, creativeOutput) : 0)
         + stage(creativeBilling, refinementInput + (upper ? creativeInventoryUpper : 0), upper ? creativeOutput : 0)
         + stage(lunaBilling, inputTokens + (upper ? creativeInventoryUpper : 0), upper ? allocationOutput : 0)
-        + stage(lunaBilling, inputTokens + (upper ? allocationOutput : 0), upper ? packagingOutput : 0)
-        + batches * stage(lunaBilling, inputTokens + (upper ? creativeInventoryUpper + allocationOutput + expansionOutput : 0), upper ? expansionOutput : 0);
+        + stage(integratedStageExecutionConfig(delegated.metadata).billingModel, inputTokens + (upper ? allocationOutput : 0), upper ? packagingOutput : 0);
       const lowerBoundCredits = costs(false), upperBoundCredits = costs(true), available = availableCredits(entitlement);
       return { estimatedCredits: upperBoundCredits, lowerBoundCredits, upperBoundCredits,
         availableCredits: available, projectedBalance: available - upperBoundCredits, allowed: available >= upperBoundCredits,
-        model: [delegated.creative.id, delegated.creative.id, delegated.development.id, delegated.metadata.id, delegated.development.id].join("+"), expectedStages: 5 };
+        model: [delegated.creative.id, delegated.creative.id, delegated.development.id, delegated.metadata.id].join("+"), expectedStages: 4 };
     }
     const creativeOutput = delegatedCreativeOutputBudget(delegated.creative);
     const developmentOutput = delegatedDevelopmentOutputBudget(delegated.development);
@@ -1854,8 +1848,8 @@ interface Suggestion {
 
 export function freshOutlinePlanningState(request: Pick<OutlineFromRecipeRequest, "planningPath" | "modelID" | "reasoningEffort">): Record<string, unknown> {
   return { version: 2, phase: "start",
-    ...(request.planningPath !== INTEGRATED_BLUEPRINT_PATH ? { generationMode: DELEGATED_OUTLINE_MODE, flexibleCreativeLedger: true,
-      stageModels: { creative: request.modelID ?? DELEGATED_CREATIVE_MODEL, refinement: request.modelID ?? DELEGATED_CREATIVE_MODEL, allocation: FOUR_STAGE_ALLOCATION_MODEL, packaging: FOUR_STAGE_PACKAGING_MODEL, expansion: FOUR_STAGE_EXPANSION_MODEL }, delegatedContractVersion: FOUR_STAGE_CONTRACT_VERSION } : {}) };
+    ...(request.planningPath !== INTEGRATED_BLUEPRINT_PATH ? { generationMode: DELEGATED_OUTLINE_MODE, flexibleCreativeLedger: true, sectionExpansion: false,
+      stageModels: { creative: request.modelID ?? DELEGATED_CREATIVE_MODEL, refinement: request.modelID ?? DELEGATED_CREATIVE_MODEL, allocation: FOUR_STAGE_ALLOCATION_MODEL, packaging: FOUR_STAGE_PACKAGING_MODEL }, delegatedContractVersion: FOUR_STAGE_CONTRACT_VERSION } : {}) };
 }
 
 // V4 separates narrative ownership, allocation, transport, and local development.
@@ -2068,10 +2062,10 @@ Cover the complete intended ending.` : "## 12. Narrative scope and density\nInve
         maximumNewWords: Math.max(0, NOVEL_MAX_WORDS - existingWords) } : {}) }),
   };
 }
-export function buildFourStageCreativeRefinementPrompt(req: OutlineFromRecipeRequest, ledger: string) {
+export function buildFourStageCreativeRefinementPrompt(req: OutlineFromRecipeRequest, ledger: string, legacyExpansion = false) {
   const brief = buildFourStageCreativePrompt(req, 0);
   return {
-    system: [
+    system: legacyExpansion ? [
       "You are a creative narrative development editor specializing in distinctive, unconventional and memorable fiction.",
       "Review the supplied event ledger against the governing author recipe.",
       "Your assignment is to strengthen the story’s creative realization without replacing its authored identity, violating established continuity or sacrificing coherent causality.",
@@ -2088,6 +2082,22 @@ export function buildFourStageCreativeRefinementPrompt(req: OutlineFromRecipeReq
       "Preserve the intended reader experience and strengthen the defining climax and selected aftertaste. Apply independent narrative intensity settings and the selected intimacy direction; keep adult intimacy non-graphic in this ledger. Respect restrained recipes and established character knowledge. Do not confuse prose intensity with narrative intensity.",
       "Preserve the complete story and sufficient distinct material for the requested length. Return the complete revised event ledger using the existing output contract, with sequential event identifiers in narrative presentation order. Exactly one physical line per movement: E001 | concrete narrative event | resulting change. No embedded pipes, headings, code fences, sections, containers or word allocations.",
       "Return no commentary, audit, explanation or editorial notes.",
+    ].join("\n\n") : [
+      "## Role: narrative correction and creative rewrite",
+      "You are the second creative pass, not a copy editor, prose writer, structural allocator or scene expander. Your job is to correct the largest differences between the author's intended novel and the invented narrative. Improve what actually happens, not merely how the same events are described.",
+      RECIPE_CREATIVE_AUTHORITY_DIRECTIVE,
+      "## Diagnose the actual recipe-to-story gaps",
+      "Privately compare the entire original ledger against the specific premise, story spark, required events, authored characters, selected creativeDirection values, genre and tone, intimacy, intended reader experience, and aftertaste in the supplied creative brief. Identify the few highest-impact shortcomings. Do not apply a generic standard of literary seriousness, morality or conventional resolution. Unselected dimensions are not requirements.",
+      "For each deliberately selected intensity, assess whether it is materially expressed by character behavior, events, consequences and the ending, not by adjectives or isolated token gestures. Prioritize the most consequential mismatches. Respect low or restrained settings just as deliberately as high or extreme settings. A high setting is positive direction, not a word-frequency quota.",
+      "## Make substantive creative corrections",
+      "When the plot underdelivers the author's premise or selected intensity, replace the weak causal developments with better ones. Explore meaningfully different possible choices, conflicts, consequences and outcomes before selecting the strongest. Prefer surprising developments rooted in these specific characters and this premise. Do not settle for rephrasing, added descriptive detail or a more elaborate version of the same weak outcome.",
+      "If an extraordinary premise has become a routine investigation, bureaucracy, conspiracy or problem-solving exercise, shift the actual story toward its distinctive consequences where the recipe warrants it. Change the nature of repeated conflicts rather than adding another example of the same mechanism. Use independent personal ambitions, obsessions, foolish choices, rivalries, humor, desire, victories and failures to generate divergent subplots. Do not make the ensemble converge toward a single lesson, personality or moral conclusion unless that is the author's intended story.",
+      "Reconsider the defining climax and ending when they do not deliver the requested aftertaste. Build a concrete payoff and irreversible or otherwise meaningful consequence appropriate to the brief, not merely a more colorful description of the existing resolution. Retain strong existing developments. Do not alter material merely to demonstrate editorial activity. If the original already realizes the brief, retain it rather than inventing artificial differences.",
+      "## Final narrative before allocation",
+      "The newly invented ledger is provisional, not previously accepted continuity. Preserve the author's explicit facts, characters, non-negotiables, required outcomes and previously accepted sections. You may replace, combine, remove, add or reorder newly invented events, including their outcomes, when that improves the story. Carry changed causes and consequences through later events; preserve consistent fictional rules, character identities, relationships, knowledge, injuries and established chronology. Distinguish fictional character beliefs from real-world factual claims. Plan adult intimacy non-graphically according to the selected rating and applicable content constraints.",
+      "The revised ledger is the complete narrative that will be allocated directly to prose sections, with no outline expansion pass. Ensure major developments, independent subplots, reversals, necessary setup, payoff and the complete ending are concrete and sufficiently developed for the requested length. Strengthen thin narrative material with consequential events, not scene choreography, logistical filler or padding. For a fresh full novel approximately 65–90 substantial movements is flexible guidance, not a quota or a requirement to keep the original count. The prose novelist will invent local execution within the locked narrative; structural allocation and word budgets belong to the next call.",
+      "Privately check that the largest identified creative gaps are addressed, strong material and explicit commitments survive, changed events remain causally compatible, and the ending delivers the intended reader experience. This is creative judgment, not a mechanical keyword check.",
+      "Return the complete revised event ledger, in intended narrative presentation order. Exactly one physical line per movement: E001 | concrete narrative event | resulting change. Use sequential E IDs, no embedded pipes or line breaks within records. No headings, code fences, chapters, sections, containers, word allocations, audit or requirement mapping. Return no commentary, audit, explanation or editorial notes.",
     ].join("\n\n"),
     user: JSON.stringify({ creativeBrief: JSON.parse(brief.user), originalLedger: ledger,
       requiredCommitments: renderStoryNonNegotiableMustDos(deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>)),
@@ -2159,12 +2169,13 @@ export function normalizeFourStageCreative(content: string): FourStageEvent[] {
   return events;
 }
 
-export function buildFourStageAllocationPrompt(req: OutlineFromRecipeRequest, events: FourStageEvent[]) {
+export function buildFourStageAllocationPrompt(req: OutlineFromRecipeRequest, events: FourStageEvent[], coreOnly = false) {
   const existingWords = projectedExpectedWords(req.existingSections ?? []);
   return {
     system: [
       "You are the structural allocator, not the novelist or JSON editor. Organize the immutable creative event ledger into appropriately sized sections. Assign every event exactly once, in original order, to a section and ordered Story Shape beat. Never invent, rewrite, omit, duplicate or reorder events. A beat may have many sections; never default to one section per beat.",
       "Choose each container based on its dramatic workload and later local development needs. For a novel, the exact canonical container targets plus existing accepted words must total 115,000–125,000. Use distinct sections and a natural mix of containers, not inflated labels or arbitrary quotas. Check the arithmetic before returning.",
+      ...(coreOnly ? ["There is no outline expansion stage after allocation. Size containers to the actual dramatic workload of the owned events; the prose novelist will develop local action, dialogue, reactions and transitions. Prefer a natural mix of smaller and larger containers where warranted, not oversized chapters that rely on a later planner to invent major events. Preserve all source events and the novel's target scale."] : []),
       "Return only plain-text allocation rows, one per section: beat ordinal | container | pov | distinct section title | comma-separated event IDs | dramatic function or - | comma-separated realized recipe requirement IDs or -. No JSON, prose expansion, new events or commentary. Use only supplied container names, POV values, beat ordinals and event IDs. Dramatic function and recipe requirement tags are advisory: use - when uncertain; do not guess IDs or claim unsupported coverage. Every unfulfilled beat must receive coverage.",
     ].join("\n\n"),
     user: JSON.stringify({ events, storyShape: req.arcTemplate.beats.map((beat, index) => ({
@@ -9068,12 +9079,13 @@ export async function runSuggestionJob(
       const expected = planningState.stageModels as Record<string, string> | undefined;
       const fourStage = planningState.delegatedContractVersion === FOUR_STAGE_CONTRACT_VERSION;
       const flexible = fourStage && planningState.flexibleCreativeLedger === true;
+      const coreOnly = fourStage && planningState.sectionExpansion === false;
       const modernDelegatedContract = planningState.delegatedContractVersion === 3;
       const technicalModelID = fourStage ? FOUR_STAGE_PACKAGING_MODEL : modernDelegatedContract ? DELEGATED_METADATA_MODEL : (expected?.metadata ?? DELEGATED_METADATA_MODEL);
       const models = dependencies.delegatedModels ?? await resolveDelegatedModels(db, selectedModelID!, technicalModelID);
       if (!expected || expected.creative !== models.creative.id ||
         (fourStage ? expected.allocation !== models.development.id || expected.packaging !== models.metadata.id ||
-          expected.expansion !== models.development.id || (expected.refinement !== undefined && expected.refinement !== models.creative.id) || models.development.id !== FOUR_STAGE_ALLOCATION_MODEL ||
+          (!coreOnly && expected.expansion !== models.development.id) || (expected.refinement !== undefined && expected.refinement !== models.creative.id) || models.development.id !== FOUR_STAGE_ALLOCATION_MODEL ||
           models.metadata.id !== FOUR_STAGE_PACKAGING_MODEL : expected.development !== models.development.id ||
           expected.metadata !== models.metadata.id)) throw new Error("Persisted delegated model identity mismatch");
       type Artifact = { content: string; hash: string; attemptKey: string; finishReason?: string; modelID: string };
@@ -9175,7 +9187,7 @@ export async function runSuggestionJob(
         let events = originalEvents;
         if (expected.refinement) {
           const refined = await getStage("creative_refinement", models.creative,
-            buildFourStageCreativeRefinementPrompt(body, flexible ? originalEvents.map((event) => `${event.id} | ${event.event} | ${event.change.replace(/\r?\n/g, " ")}`).join("\n") : creativeContent), creativeOutput);
+            buildFourStageCreativeRefinementPrompt(body, flexible ? originalEvents.map((event) => `${event.id} | ${event.event} | ${event.change.replace(/\r?\n/g, " ")}`).join("\n") : creativeContent, !coreOnly), creativeOutput);
           const selection = selectFourStageRefinedLedger(body, originalEvents, refined.content, refined.finishReason, !flexible);
           events = selection.events;
           const quality = assessFourStageCreativeQuality(body, flexible ? events : originalEvents, events);
@@ -9189,7 +9201,7 @@ export async function runSuggestionJob(
           };
           await updateRun({ diagnostics });
         }
-        const allocated = await getStage("allocation", models.development, buildFourStageAllocationPrompt(body, events), cappedDelegatedBudget(models.development, 12_000),
+        const allocated = await getStage("allocation", models.development, buildFourStageAllocationPrompt(body, events, coreOnly), cappedDelegatedBudget(models.development, 12_000),
           flexible ? undefined : (content, finish) => { checkComplete(finish); parseFourStageAllocation(body, events, content); });
         const metadataDiagnostics: FourStageMetadataDiagnostics & { normalizationReason?: string } = { normalizedRows: [], unmappedRequirementIDs: [] };
         const slots = flexible ? resolveFourStageAllocation(body, events, allocated.content, metadataDiagnostics, allocated.finishReason)
@@ -9219,6 +9231,17 @@ export async function runSuggestionJob(
         }
         latestProviderCandidate = latestValidSuggestions = expanded;
         await updateRun({ suggestions: expanded, diagnostics });
+        if (coreOnly) {
+          // Packaging already materializes every locked event in coreSummary,
+          // summary and expandedSummary. Keep the existing wire contract; no
+          // expansion action, checkpoint or charge is manufactured.
+          diagnostics = { ...diagnostics, stage: "delegated_packaged", sectionContractValidated: true,
+            automaticExpansion: "disabled", sectionDevelopment: "core_only",
+            fourStageExpandedSections: 0, fourStageExpansionBatches: 0, fourStageSupportingMovements: 0 };
+          await updateRun({ suggestions: expanded, diagnostics, planning_state: planningState });
+          await completeValidatedOutline(expanded, []);
+          return;
+        }
         const usedSupportingEvents = new Set<string>();
         const developmentIssues: string[] = [];
         for (let offset = 0; offset < slots.length; offset += FOUR_STAGE_EXPANSION_BATCH_SIZE) {
