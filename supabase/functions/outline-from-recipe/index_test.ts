@@ -10613,7 +10613,7 @@ Deno.test("allocation range parsing handles mixed lists and dash variants but ne
 Deno.test("allocation fixes damaged title and POV without losing valid range grouping, beat assignments or other titles", () => {
   const req = { ...sparseRequest, requestedFormat: "shortStory", existingSections: [] } as any;
   const events = Array.from({ length: 5 }, (_, i) => ({
-    id: "E00" + (i + 1), event: "The ship encounters a dangerous cloud that threatens everyone on board and destroys its communications at the end of " + i, change: "Consequence " + i,
+    id: "E00" + (i + 1), event: "The ship encounters a dangerous cloud that threatens everyone on board and destroys its communications at the end of " + i, change: i === 2 ? 'The operator hears "The Last Transmission".' : "Consequence " + i,
   }));
   const reqID = deriveRecipeObligations(req.recipe).find((r) => r.required)!.id;
   const clipped = events[2].event.slice(0, 100);
@@ -10626,7 +10626,7 @@ Deno.test("allocation fixes damaged title and POV without losing valid range gro
   assertEquals(slots.map((slot) => slot.eventIDs), [["E001", "E002"], ["E003"], ["E004", "E005"]]);
   assertEquals(slots.map((slot) => slot.beat), [0, 0, 1]);
   assertEquals(slots.map((slot) => slot.container), ["sceneSequence", "developedScene", "setPiece"]);
-  assertEquals(slots.map((slot) => slot.title), ["The Door", "Section 2", "The Broken Compass"]);
+  assertEquals(slots.map((slot) => slot.title), ["The Door", "The Last Transmission", "The Broken Compass"]);
   assertEquals(slots.map((slot) => slot.pov), ["thirdPersonLimited", "thirdPersonLimited", "thirdPersonOmniscient"]);
   assertEquals(slots[0].requirements, [reqID]);
 });
@@ -10637,10 +10637,55 @@ Deno.test("unreadable novel allocation recovers every event and ordered beats wi
   assertEquals(slots.flatMap((slot) => slot.eventIDs), events.map((event) => event.id));
   assertEquals(slots.every((slot, i) => i === 0 || slot.beat >= slots[i - 1].beat), true);
   assertEquals([...new Set(slots.map((slot) => slot.beat))], Array.from({ length: 11 }, (_, i) => i));
-  assertEquals(slots.map((slot) => slot.title), slots.map((_, i) => "Chapter " + (i + 1)));
+  assertEquals(slots.every((slot) => !/^(?:chapter|scene|section)\b/i.test(slot.title)), true);
+  assertEquals(slots.every((slot) => slot.title.length < 60 &&
+    events.some((event) => event.event.toLowerCase().includes(slot.title.replace(/ \(\d+\)$/, "").toLowerCase()))), true);
   assertEquals(new Set(slots.map((slot) => slot.title)).size, slots.length);
   const words = projectedExpectedWords(packageFourStageAllocation(req, events, slots, JSON.stringify(slots)));
   assertEquals(words >= 115000 && words <= 125000, true);
+});
+
+Deno.test("placeholder allocation titles are repaired locally, including structural recovery, without losing real titles", () => {
+  const req = { ...sparseRequest, requestedFormat: "shortStory", existingSections: [] } as any;
+  const originalTitles = ["Chapter 1", "Scene 2", "SECTION #03", "Part IV", "Untitled",
+    "Chapter 4 (continued)", "Scene Two", "Chapter 8: The Glass Key"];
+  const groundedTitles = ["The Brass Bell", "The Flooded Street", "The Salt Mirror", "The Silent Depot",
+    "The Crooked Clock", "The Dark Ferry", "The Silver Ticket", "The Glass Key"];
+  const events = groundedTitles.map((title, i) => ({
+    id: "E00" + (i + 1), event: 'The traveler encounters "' + title + '".', change: "The route is permanently altered.",
+  }));
+  const reqID = deriveRecipeObligations(req.recipe).find((r) => r.required)!.id;
+  const render = (forceRecovery: boolean) => events.map((event, i) => [
+    i < 4 ? 0 : 1, "scene", i === 1 && forceRecovery ? "invalidPOV" : "thirdPersonLimited",
+    originalTitles[i], event.id, "-", i === 0 ? reqID : "-",
+  ].join(" | ")).join("\n");
+  for (const forceRecovery of [false, true]) {
+    const metadata = { normalizedRows: [] as number[], unmappedRequirementIDs: [] as string[], normalizationReason: undefined as string | undefined };
+    const slots = resolveFourStageAllocation(req, events, render(forceRecovery), metadata);
+    const expected = [...groundedTitles.slice(0, -1), originalTitles.at(-1)];
+    assertEquals(slots.map((slot) => slot.title), expected);
+    assertEquals(slots.map((slot) => slot.eventIDs), events.map((event) => [event.id]));
+    assertEquals(slots.map((slot) => slot.beat), [0, 0, 0, 0, 1, 1, 1, 1]);
+    assertEquals(slots.map((slot) => slot.container), events.map(() => "scene"));
+    assertEquals(slots[0].requirements, [reqID]);
+    assertEquals(!!metadata.normalizationReason, forceRecovery);
+    if (!forceRecovery) assertEquals(metadata.normalizedRows, [1, 2, 3, 4, 5, 6, 7]);
+    const packed = packageFourStageAllocation(req, events, slots, JSON.stringify(slots));
+    assertEquals(packed.map((section) => section.title), expected);
+  }
+});
+
+Deno.test("title recovery cannot steal a later genuine title or turn the outline into numbered sections", () => {
+  const req = { ...sparseRequest, requestedFormat: "shortStory", existingSections: [] } as any;
+  const events = [
+    { id: "E001", event: 'A traveler discovers "The Brass Bell" in an observatory.', change: "The observatory collapses." },
+    { id: "E002", event: "A survivor takes the brass bell.", change: "The survivor escapes." },
+  ];
+  const content = "0 | scene | thirdPersonLimited | Chapter 1 | E001 | - | -\n1 | scene | thirdPersonLimited | The Brass Bell | E002 | - | -";
+  const slots = parseFourStageAllocation(req, events, content);
+  assertEquals(slots[0].title, "Observatory");
+  assertEquals(slots[1].title, "The Brass Bell");
+  assertEquals(slots.map((slot) => slot.eventIDs), [["E001"], ["E002"]]);
 });
 
 Deno.test("allocator owns evocative book titles and prefers explicit canonical event IDs", () => {
