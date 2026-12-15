@@ -11,6 +11,10 @@ struct AftertasteFormView: View {
     // Basic
     @State private var label = ""
     @State private var note = ""
+    @State private var readerReaction = ""
+    @State private var emotionalProfile = ""
+    @State private var endingCharacteristics = ""
+    @State private var avoid = ""
 
     // Advanced
     @State private var emotionalResidue = ""
@@ -57,6 +61,17 @@ struct AftertasteFormView: View {
                         .lineLimit(3...8)
                 } header: {
                     CathedralFormSectionHeader("Note (optional)")
+                }
+
+                Section {
+                    TextField("What should the reader say or feel?", text: $readerReaction, axis: .vertical)
+                    TextField("Emotions, one per line", text: $emotionalProfile, axis: .vertical)
+                    TextField("Ending characteristics, one per line", text: $endingCharacteristics, axis: .vertical)
+                    TextField("Ending qualities to avoid, one per line", text: $avoid, axis: .vertical)
+                } header: {
+                    CathedralFormSectionHeader("Intended Reader Reaction")
+                } footer: {
+                    Text("Describe the reader's experience, not necessarily the protagonist's. These are creative targets, not mandatory plot events.")
                 }
 
                 // Advanced
@@ -134,6 +149,10 @@ struct AftertasteFormView: View {
         guard let a = aftertaste else { return }
         label                  = a.label
         note                   = a.note ?? ""
+        readerReaction         = a.readerReaction ?? ""
+        emotionalProfile       = (a.emotionalProfile ?? []).joined(separator: "\n")
+        endingCharacteristics  = (a.endingCharacteristics ?? []).joined(separator: "\n")
+        avoid                  = (a.avoid ?? []).joined(separator: "\n")
         emotionalResidue       = a.emotionalResidue ?? ""
         endingTexture          = a.endingTexture ?? ""
         desiredAmbiguityLevel  = a.desiredAmbiguityLevel ?? ""
@@ -155,7 +174,18 @@ struct AftertasteFormView: View {
         let trimmedLabel = label.trimmingCharacters(in: .whitespaces)
         guard !trimmedLabel.isEmpty else { return }
 
+        func list(_ value: String) -> [String]? {
+            let items = value.split(whereSeparator: { $0.isNewline })
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            return items.isEmpty ? nil : items
+        }
+
         func applyTo(_ a: Aftertaste) {
+            a.readerReaction = readerReaction.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            a.emotionalProfile = list(emotionalProfile)
+            a.endingCharacteristics = list(endingCharacteristics)
+            a.avoid = list(avoid)
             a.label                  = trimmedLabel
             a.note                   = note.trimmingCharacters(in: .whitespaces).nilIfEmpty
             a.emotionalResidue       = emotionalResidue.trimmingCharacters(in: .whitespaces).nilIfEmpty

@@ -699,7 +699,11 @@ enum ProjectSchemaTemplateBuilder {
                 readerQuestionLeftOpen: readerQuestionLeftOpen,
                 lastImageFeeling: lastImageFeeling,
                 fieldLevel: a.fieldLevel,
-                enabledFieldGroups: a.enabledFieldGroups
+                enabledFieldGroups: a.enabledFieldGroups,
+                readerReaction: a.readerReaction,
+                emotionalProfile: a.emotionalProfile,
+                endingCharacteristics: a.endingCharacteristics,
+                avoid: a.avoid
             )
         }
 
@@ -907,6 +911,7 @@ enum ProjectSchemaTemplateBuilder {
                 notes: pp.notes,
                 instructionBias: pp.instructionBias,
                 storyNonNegotiables: pp.storyNonNegotiables,
+                creativeDirection: pp.creativeDirection.isEmpty ? nil : pp.creativeDirection,
                 includeProjectSetting: pp.includeProjectSetting,
                 selectedRelationshipIDs: pp.selectedRelationshipIDs.map { $0.uuidString },
                 selectedThemeQuestionIDs: pp.selectedThemeQuestionIDs.map { $0.uuidString },

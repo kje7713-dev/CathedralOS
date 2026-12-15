@@ -142,7 +142,11 @@ enum PromptPackExportBuilder {
                 endingTexture:           aftertaste.endingTexture ?? "",
                 desiredAmbiguityLevel:   aftertaste.desiredAmbiguityLevel ?? "",
                 readerQuestionLeftOpen:  aftertaste.readerQuestionLeftOpen ?? "",
-                lastImageFeeling:        aftertaste.lastImageFeeling ?? ""
+                lastImageFeeling:        aftertaste.lastImageFeeling ?? "",
+                readerReaction:          aftertaste.readerReaction,
+                emotionalProfile:        aftertaste.emotionalProfile,
+                endingCharacteristics:   aftertaste.endingCharacteristics,
+                avoid:                   aftertaste.avoid
             )
         } else {
             aftertastePayload = nil
@@ -225,6 +229,7 @@ enum PromptPackExportBuilder {
             selectedThemeQuestions: themeQuestions,
             selectedMotifs:         motifs,
             storyNonNegotiables:    pack.storyNonNegotiables,
+            creativeDirection:      pack.creativeDirection.isEmpty ? nil : pack.creativeDirection,
             promptPack:         .init(
                 id:                    pack.id,
                 name:                  pack.name,

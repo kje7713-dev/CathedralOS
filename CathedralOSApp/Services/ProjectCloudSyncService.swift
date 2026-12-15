@@ -1413,6 +1413,10 @@ final class ProjectCloudSyncService: ProjectCloudSyncServiceProtocol {
                 if current.desiredAmbiguityLevel.nilIfEmpty == nil { current.desiredAmbiguityLevel = aftertaste.desiredAmbiguityLevel }
                 if current.readerQuestionLeftOpen.nilIfEmpty == nil { current.readerQuestionLeftOpen = aftertaste.readerQuestionLeftOpen }
                 if current.lastImageFeeling.nilIfEmpty == nil { current.lastImageFeeling = aftertaste.lastImageFeeling }
+                if current.readerReaction == nil { current.readerReaction = aftertaste.readerReaction }
+                if current.emotionalProfile == nil { current.emotionalProfile = aftertaste.emotionalProfile }
+                if current.endingCharacteristics == nil { current.endingCharacteristics = aftertaste.endingCharacteristics }
+                if current.avoid == nil { current.avoid = aftertaste.avoid }
                 if current.enabledFieldGroups.isEmpty { current.enabledFieldGroups = aftertaste.enabledFieldGroups }
             } else {
                 aftertaste.project = destination
@@ -1729,6 +1733,10 @@ final class ProjectCloudSyncService: ProjectCloudSyncServiceProtocol {
             aftertaste.desiredAmbiguityLevel = payload.desiredAmbiguityLevel.nilIfEmpty
             aftertaste.readerQuestionLeftOpen = payload.readerQuestionLeftOpen.nilIfEmpty
             aftertaste.lastImageFeeling = payload.lastImageFeeling.nilIfEmpty
+            aftertaste.readerReaction = payload.readerReaction
+            aftertaste.emotionalProfile = payload.emotionalProfile
+            aftertaste.endingCharacteristics = payload.endingCharacteristics
+            aftertaste.avoid = payload.avoid
             aftertaste.fieldLevel = validatedFieldLevel(payload.fieldLevel)
             aftertaste.enabledFieldGroups = payload.enabledFieldGroups
             aftertaste.project = project
@@ -2073,6 +2081,7 @@ final class ProjectCloudSyncService: ProjectCloudSyncServiceProtocol {
             pack.notes = payload.notes
             pack.instructionBias = payload.instructionBias
             pack.storyNonNegotiables = payload.storyNonNegotiables ?? []
+            pack.creativeDirection = payload.creativeDirection ?? [:]
             pack.includeProjectSetting = payload.includeProjectSetting
             pack.selectedRelationshipIDs = payload.selectedRelationshipIDs.compactMap(UUID.init(uuidString:))
             pack.selectedThemeQuestionIDs = payload.selectedThemeQuestionIDs.compactMap(UUID.init(uuidString:))
