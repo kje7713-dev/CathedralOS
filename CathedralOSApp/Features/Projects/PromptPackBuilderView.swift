@@ -20,7 +20,7 @@ struct PromptPackBuilderView: View {
         ("originality", "Originality"), ("unconventionality", "Unconventionality"),
         ("creativeRisk", "Creative risk"), ("absurdity", "Absurdity"), ("unpredictability", "Unpredictability"),
         ("irreverence", "Irreverence"), ("vulgarity", "Vulgarity"), ("profanity", "Profanity"),
-        ("darkHumor", "Dark humor"), ("sexualAtmosphere", "Sexual atmosphere"), ("violence", "Violence"),
+        ("humor", "Humor"), ("darkHumor", "Dark humor"), ("horror", "Horror"), ("sexualAtmosphere", "Sexual atmosphere"), ("violence", "Violence"),
         ("grotesqueness", "Grotesqueness"), ("moralAmbiguity", "Moral ambiguity"),
         ("emotionalIntensity", "Emotional intensity"), ("shockValue", "Shock value"),
         ("narrativeComplexity", "Narrative complexity"), ("tonalRestraint", "Tonal restraint"),

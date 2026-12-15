@@ -29,6 +29,37 @@ final class ProjectSchemaRoundTripTests: XCTestCase {
         XCTAssertEqual(restored.lineageID, lineageID)
     }
 
+    @MainActor
+    func testCreativeDirectionAndReaderAftertasteSurviveProjectSnapshotRestore() throws {
+        let context = try makeProjectSchemaTestContext()
+        let project = StoryProject(name: "Creative recipe")
+        let pack = PromptPack(name: "Selected direction")
+        let aftertaste = Aftertaste(label: "Sick")
+        pack.creativeDirection = ["genre": "dark comedy", "vulgarity": "extreme", "violence": "low", "proseIntensity": "moderate", "canonicalFictionalFacts": "The moon is a machine"]
+        aftertaste.readerReaction = "Astonishment"
+        aftertaste.emotionalProfile = ["dark amusement", "disbelief"]
+        aftertaste.endingCharacteristics = ["irreversible"]
+        aftertaste.avoid = ["generic lesson"]
+        pack.selectedAftertasteID = aftertaste.id
+        project.promptPacks = [pack]
+        project.aftertastes = [aftertaste]
+        pack.project = project
+        aftertaste.project = project
+        context.insert(project)
+        try context.save()
+        let snapshot = ProjectSchemaTemplateBuilder.build(project: project, modelContext: context)
+        let decoded = try JSONDecoder().decode(ProjectImportExportPayload.self, from: JSONEncoder().encode(snapshot))
+        let restored = ProjectImportMapper.map(decoded)
+        let restoredPack = try XCTUnwrap(restored.promptPacks.first)
+        let restoredAftertaste = try XCTUnwrap(restored.aftertastes.first)
+        XCTAssertEqual(restoredPack.creativeDirection, pack.creativeDirection)
+        XCTAssertEqual(restoredPack.selectedAftertasteID, restoredAftertaste.id)
+        XCTAssertEqual(restoredAftertaste.readerReaction, aftertaste.readerReaction)
+        XCTAssertEqual(restoredAftertaste.emotionalProfile, aftertaste.emotionalProfile)
+        XCTAssertEqual(restoredAftertaste.endingCharacteristics, aftertaste.endingCharacteristics)
+        XCTAssertEqual(restoredAftertaste.avoid, aftertaste.avoid)
+    }
+
     func testLegacyImportBackfillsLineageFromProjectID() throws {
         let projectID = UUID()
         let payload = ProjectImportExportPayload.makeForTesting(

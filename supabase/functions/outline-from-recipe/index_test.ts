@@ -10167,10 +10167,10 @@ Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", ()
   expectedStoryShape.guidance = req.arcTemplate.beats.map(({ label, description }: any) => ({ label, ...(description === undefined ? {} : { description }) }));
   assertEquals(creativeInput.storyShape, expectedStoryShape);
   assertStringIncludes(creative.system, "Narrative invention engine");
-  assertStringIncludes(buildFourStageCreativePrompt({ ...req, requestedFormat: "novel" }, 32000).system, "approximately 65–90 substantial movements");
+  assertStringIncludes(buildFourStageCreativePrompt({ ...req, requestedFormat: "novel" }, 32000).system, "approximately 65–90 substantial consequential narrative movements");
   assertStringIncludes(creative.system, "intended narrative presentation order");
   assertStringIncludes(creative.system, "Do not take an extraordinary premise and turn it into an ordinary story");
-  assertStringIncludes(creative.system, "Private creative refinement");
+  assertStringIncludes(creative.system, "Private narrative quality control");
   assertEquals(creativeInput.storyShape.beats, undefined);
   assertEquals(creativeInput.authoredRequirements, undefined);
   assertEquals(creativeInput.availableOutputTokens, undefined);
@@ -10421,4 +10421,17 @@ Deno.test("creative refinement uses the complete author brief and ledger; reject
   assertEquals(selectFourStageRefinedLedger(req, original, valid, "stop"), { events: parseFourStageCreative(valid), status: "applied" });
   assertEquals(selectFourStageRefinedLedger(req, original, valid, "length"), { events: original, status: "original_truncated" });
   assertEquals(selectFourStageRefinedLedger(req, original, "E003 | Bad | Bad", "stop"), { events: original, status: "original_invalid" });
+});
+
+Deno.test("refined fresh delegated quote includes five stages and selected creative model twice", () => {
+  const request = { ...sparseRequest, planningPath: "legacy_v1", requestedFormat: "novel", existingSections: [] } as any;
+  const entitlement = { user_id: "u", plan_name: "pro", is_pro: true, monthly_credit_allowance: 10000, purchased_credit_balance: 0, current_period_start: null, current_period_end: null, entitlement_source: "test", updated_at: new Date().toISOString() } as any;
+  const priced = (id: string, outputPrice: number) => ({ id, provider_model: id, provider: "openai", billing_multiplier: 1, max_output_tokens: 32000, provider_input_usd_per_1m: 1, provider_cached_input_usd_per_1m: 0.5, provider_cache_write_usd_per_1m: 1, provider_output_usd_per_1m: outputPrice, pricing_state: "verified", pricing_verified_at: new Date().toISOString(), cache_write_pricing_required: false, minimum_charge_credits: 0 });
+  const technical = priced("gpt-6-luna", 2) as any;
+  const creative = priced("gpt-6.2-sol", 20) as any;
+  const estimate = estimateOutlinePlanningCost(request, creative, entitlement, undefined, false, { creative, development: technical, metadata: technical });
+  assertEquals(estimate.expectedStages, 5);
+  assertEquals(estimate.model, "gpt-6.2-sol+gpt-6.2-sol+gpt-6-luna+gpt-6-luna+gpt-6-luna");
+  assertEquals(estimate.allowed, estimate.availableCredits >= estimate.upperBoundCredits);
+  assertEquals(estimate.upperBoundCredits > estimate.lowerBoundCredits, true);
 });
