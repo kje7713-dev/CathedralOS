@@ -2237,7 +2237,8 @@ export function buildFourStageAllocationPrompt(req: OutlineFromRecipeRequest, ev
       "You are the structural allocator, not the novelist or JSON editor. Organize the immutable creative event ledger into appropriately sized sections. Assign every event exactly once, in original order, to a section and ordered Story Shape beat. Never invent, rewrite, omit, duplicate or reorder events. A beat may have many sections; never default to one section per beat.",
       "Choose each container based on its dramatic workload and later local development needs. For a novel, the exact canonical container targets plus existing accepted words must total 115,000–125,000. Use distinct sections and a natural mix of containers, not inflated labels or arbitrary quotas. Check the arithmetic before returning.",
       ...(coreOnly ? ["There is no outline expansion stage after allocation. Size containers to the actual dramatic workload of the owned events; the prose novelist will develop local action, dialogue, reactions and transitions. Prefer a natural mix of smaller and larger containers where warranted, not oversized chapters that rely on a later planner to invent major events. Preserve all source events and the novel's target scale."] : []),
-      "Return only plain-text allocation rows, one per section: beat ordinal | container | pov | distinct section title | comma-separated event IDs | dramatic function or - | comma-separated realized recipe requirement IDs or -. No JSON, prose expansion, new events or commentary. Use only supplied container names, POV values, beat ordinals and event IDs. Dramatic function and recipe requirement tags are advisory: use - when uncertain; do not guess IDs or claim unsupported coverage. Every unfulfilled beat must receive coverage.",
+      "Allocation owns the book section titles. Give each section a concise, distinct, evocative working title suitable for a published novel's table of contents. Prefer striking images, objects, locations, threats, dramatic irony or memorable phrases drawn from the events actually assigned to that section. Aim for a few words, not a sentence summarizing the action. Do not copy or truncate event descriptions, use beat labels, repeat title formulas, or use generic placeholders. A title must make sense for the entire section, not just its opening event.",
+      "Return only plain-text allocation rows, one per section: beat ordinal | container | pov | distinct section title | comma-separated event IDs | dramatic function or - | comma-separated realized recipe requirement IDs or -. List each event ID explicitly (E001,E002,E003), rather than compressing the IDs into ranges. No JSON, prose expansion, new events or commentary. Use only supplied container names, POV values, beat ordinals and event IDs. Dramatic function and recipe requirement tags are advisory: use - when uncertain; do not guess IDs or claim unsupported coverage. Every unfulfilled beat must receive coverage.",
     ].join("\n\n"),
     user: JSON.stringify({ events, storyShape: req.arcTemplate.beats.map((beat, index) => ({
       beat: index, label: beat.label, description: beat.description,
@@ -2254,11 +2255,42 @@ export interface FourStageMetadataDiagnostics {
   normalizedRows: number[];
   unmappedRequirementIDs: string[];
 }
+// Providers sometimes compress consecutive canonical IDs into inclusive ranges.
+// Expand against the actual immutable ledger, never synthesize an unknown ID,
+// silently skip a hole, or reorder an invalid span. Both strict parsing and
+// flexible recovery must use the same representation before checking ownership.
+function fourStageAllocationEventIDs(value: string, events: FourStageEvent[]): string[] | undefined {
+  const positions = new Map(events.map((event, index) => [event.id, index]));
+  const result: string[] = [];
+  for (const token of value.split(",").map((part) => part.trim())) {
+    if (positions.has(token)) {
+      result.push(token);
+      continue;
+    }
+    const range = /^(E\d+)\s*[-–—]\s*(E\d+)$/.exec(token);
+    if (!range) return undefined;
+    const start = positions.get(range[1]), end = positions.get(range[2]);
+    if (start === undefined || end === undefined || start > end) return undefined;
+    result.push(...events.slice(start, end + 1).map((event) => event.id));
+  }
+  return result.length ? result : undefined;
+}
+
+function usableFourStageSectionTitle(title: string | undefined, owned: FourStageEvent[]): title is string {
+  if (!title || !title.trim() || title.length > 200) return false;
+  // A clipped event sentence is not a title. Short phrases that happen to
+  // occur in an event remain valid, as do other legitimate creative titles.
+  const key = fourStageTextKey(title);
+  return title.length < 60 || !owned.some((event) =>
+    fourStageTextKey(event.event).startsWith(key) || fourStageTextKey(event.change).startsWith(key));
+}
+
 export function parseFourStageAllocation(req: OutlineFromRecipeRequest, events: FourStageEvent[], content: string,
   metadataDiagnostics?: FourStageMetadataDiagnostics): FourStageSlot[] {
   const authoredRequirements = deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>);
   const requirements = new Set(authoredRequirements.map((r) => r.id));
   const titles = new Set<string>();
+  const byID = new Map(events.map((event) => [event.id, event]));
   const slots = fourStageLines(content).map((line, index): FourStageSlot => {
     const fields = line.split("|").map((field) => field.trim());
     const [beatText, container, pov, title, ids, fn = "-", reqIDs = "-"] = fields;
@@ -2268,14 +2300,19 @@ export function parseFourStageAllocation(req: OutlineFromRecipeRequest, events: 
       !title || title.length > 200 || titles.has(fourStageTextKey(title)) || !ids) {
       fourStageError("invalid allocation row " + (index + 1));
     }
+    const eventIDs = fourStageAllocationEventIDs(ids, events);
+    if (!eventIDs) fourStageError("allocation must preserve every creative event exactly once in source order");
+    if (!usableFourStageSectionTitle(title, eventIDs.map((id) => byID.get(id)!))) {
+      fourStageError("invalid section title in allocation row " + (index + 1));
+    }
     titles.add(fourStageTextKey(title));
-    const eventIDs = ids.split(",").map((id) => id.trim());
     // Descriptive labels are advisory. They must not reject a structurally
     // valid allocation or manufacture evidence for an authored obligation.
     const rawRequirements = reqIDs && reqIDs !== "-" ? reqIDs.split(",").map((id) => id.trim()) : [];
     const mappedRequirements = [...new Set(rawRequirements.filter((id) => requirements.has(id)))];
     const normalizedFunction = arcRoleContract(req.arcTemplate.beats[beat], req.arcTemplate.name).allowedFunctions.includes(fn as DramaticFunction) ? fn : "";
-    if (rawRequirements.length !== mappedRequirements.length || (fn && fn !== "-" && !normalizedFunction)) {
+    if (ids.split(",").length !== eventIDs.length || /[-–—]/.test(ids) ||
+      rawRequirements.length !== mappedRequirements.length || (fn && fn !== "-" && !normalizedFunction)) {
       metadataDiagnostics?.normalizedRows.push(index + 1);
     }
     return { sectionID: allocationSectionID(index), beat, container: container as FourStageSlot["container"], pov,
@@ -2332,27 +2369,43 @@ export function resolveFourStageAllocation(req: OutlineFromRecipeRequest, events
   // Prefer the provider's meaningful boundaries when they form a complete
   // ordered partition; otherwise construct an ordered partition of ALL events.
   const proposed = fourStageLines(content).map((line) => line.split("|").map((value) => value.trim()));
-  const proposedIDs = proposed.map((row) => (row[4] ?? "").split(",").map((id) => id.trim()).filter(Boolean));
+  const proposedIDs = proposed.map((row) => fourStageAllocationEventIDs(row[4] ?? "", events) ?? []);
   const validPartition = proposed.length > 0 && proposed.length <= MAX_PLANNED_SECTIONS &&
     proposedIDs.every((ids) => ids.length > 0) &&
     JSON.stringify(proposedIDs.flat()) === JSON.stringify(events.map((event) => event.id));
   const minCount = novel ? Math.ceil(Math.max(0, NOVEL_PREFERRED_MIN_WORDS - existingWords) / 4200) : 1;
   const maxCount = novel ? Math.max(1, Math.floor(Math.max(0, NOVEL_MAX_WORDS - existingWords) / 1000)) : MAX_PLANNED_SECTIONS;
   const desired = validPartition ? proposed.length : novel ? Math.round(remaining / NOVEL_MIXED_SECTION_ESTIMATE_WORDS) : beatCount;
-  const count = Math.max(1, Math.min(events.length, MAX_PLANNED_SECTIONS, maxCount, Math.max(beatCount, minCount, desired)));
+  const count = Math.max(1, Math.min(events.length, MAX_PLANNED_SECTIONS, maxCount, Math.max(uncoveredBeatCount, minCount, desired)));
   const groups = validPartition && count === proposed.length ? proposedIDs :
     Array.from({ length: count }, (_, i) => events.slice(Math.floor(i * events.length / count), Math.floor((i + 1) * events.length / count)).map((event) => event.id));
   const byID = new Map(events.map((event) => [event.id, event]));
+  // A repaired title, POV or word budget must not lose an otherwise valid
+  // grouping, title, or arc assignment. Match rows by their actual owned IDs,
+  // never by numeric position after regrouping.
+  const rowsByEvents = new Map<string, string[]>();
+  for (let i = 0; i < proposed.length; i++) {
+    if (proposedIDs[i].length && !rowsByEvents.has(proposedIDs[i].join(","))) {
+      rowsByEvents.set(proposedIDs[i].join(","), proposed[i]);
+    }
+  }
+  const matchingRows = groups.map((ids) => rowsByEvents.get(ids.join(",")));
+  const proposedBeats = matchingRows.map((row) => row && /^\d+$/.test(row[0]) ? Number(row[0]) : -1);
+  const validBeats = proposedBeats.every((beat, i) =>
+    !!req.arcTemplate.beats[beat] && (i === 0 || beat >= proposedBeats[i - 1])) &&
+    uncoveredBeatIndexes.every((beat) => proposedBeats.includes(beat));
+  const fallbackBeats = uncoveredBeatIndexes.length ? uncoveredBeatIndexes : req.arcTemplate.beats.map((_, i) => i);
   const titles = new Set<string>();
   const required = new Set(deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>).map((obligation) => obligation.id));
   const slots: FourStageSlot[] = groups.map((ids, i) => {
-    const row = validPartition && count === proposed.length ? proposed[i] : undefined;
-    const beat = i < uncoveredBeatIndexes.length
-      ? uncoveredBeatIndexes[i]
-      : Math.min(beatCount - 1, Math.floor(i * beatCount / count));
-    const base = row?.[3]?.slice(0, 180) || byID.get(ids[0])!.event.slice(0, 100).trim() || "Narrative movement";
-    let title = base;
-    if (titles.has(fourStageTextKey(title))) title += " (" + (i + 1) + ")";
+    const row = matchingRows[i];
+    const beat = validBeats ? proposedBeats[i] : fallbackBeats[Math.floor(i * fallbackBeats.length / count)];
+    const authoredTitle = row?.[3];
+    // In the truly unreadable case use a complete, neutral book heading,
+    // not an arbitrary slice of a narrative sentence. No extra provider call.
+    let title = usableFourStageSectionTitle(authoredTitle, ids.map((id) => byID.get(id)!)) &&
+      !titles.has(fourStageTextKey(authoredTitle)) ? authoredTitle : (novel ? "Chapter " : "Section ") + (i + 1);
+    while (titles.has(fourStageTextKey(title))) title += " (continued)";
     titles.add(fourStageTextKey(title));
     const preferred = ids.length >= 4 ? "chapter" : ids.length === 3 ? "sceneSequence" : ids.length === 2 ? "setPiece" : "developedScene";
     const container = (NOVEL_LEAF_CONTAINERS as readonly string[]).includes(row?.[1] ?? "") ? row![1] as FourStageSlot["container"] : preferred;
