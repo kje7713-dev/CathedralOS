@@ -10527,6 +10527,131 @@ Deno.test("flexible allocation recovers missing and repeated IDs without inventi
   const locked = packageFourStageAllocation(req, events, slots, JSON.stringify(slots));
   assertEquals(projectedExpectedWords(locked) >= 115000 && projectedExpectedWords(locked) <= 125000, true);
 });
+// Reproduce the structure of a novel-scale allocation in which the provider
+// compressed most event lists into ranges. The narrative and titles here are
+// synthetic; the 78-event, 35-section, 123150-word layout captures the defect.
+const rangeAllocationLayout = [
+  [0, "sceneSequence", 2], [0, "scene", 1], [1, "developedScene", 1],
+  [2, "sceneSequence", 2], [2, "sceneSequence", 2], [3, "setPiece", 2],
+  [4, "chapter", 3], [5, "sceneSequence", 2], [5, "sceneSequence", 3],
+  [6, "sceneSequence", 2], [6, "sceneSequence", 2], [6, "sceneSequence", 2],
+  [7, "setPiece", 2], [7, "sceneSequence", 2], [7, "sceneSequence", 2],
+  [8, "setPiece", 1], [8, "setPiece", 2], [8, "sceneSequence", 2],
+  [8, "sceneSequence", 2], [8, "setPiece", 2], [8, "sceneSequence", 2],
+  [8, "sceneSequence", 3], [8, "sceneSequence", 2], [8, "chapter", 4],
+  [9, "sceneSequence", 2], [9, "sceneSequence", 2], [9, "sceneSequence", 2],
+  [9, "sceneSequence", 2], [9, "sceneSequence", 2], [9, "chapter", 4],
+  [9, "chapter", 4], [9, "setPiece", 2], [10, "sceneSequence", 3],
+  [10, "sceneSequence", 3], [10, "setPiece", 2],
+] as const;
+
+function rangeAllocationFixture() {
+  const req = { ...sparseRequest, requestedFormat: "novel", existingSections: [],
+    arcTemplate: { ...sparseRequest.arcTemplate, beats: Array.from({ length: 11 }, (_, i) =>
+      ({ ...sparseRequest.arcTemplate.beats[i % sparseRequest.arcTemplate.beats.length], id: "beat-" + i })) },
+  } as any;
+  const events = Array.from({ length: 78 }, (_, i) => ({
+    id: "E" + String(i + 1).padStart(3, "0"),
+    event: "The expedition encounters a distinct irreversible incident at the observatory, changing its trajectory " + i,
+    change: "Consequence " + i,
+  }));
+  const required = deriveRecipeObligations(req.recipe).filter((r) => r.required).map((r) => r.id);
+  let cursor = 0;
+  const rows = rangeAllocationLayout.map(([beat, container, size], i) => {
+    const owned = events.slice(cursor, cursor += size).map((event) => event.id);
+    const title = "The Broken Observatory " + (i + 1);
+    const pov = i === 31 ? "thirdPersonOmniscient" : "thirdPersonLimited";
+    return { beat, container, owned, title, pov, requirements: i === 0 ? required : [] };
+  });
+  const render = (explicit: boolean) => rows.map((row) => [
+    row.beat, row.container, row.pov, row.title,
+    explicit || row.owned.length === 1 ? row.owned.join(",") : row.owned[0] + "-" + row.owned.at(-1),
+    "-", row.requirements.join(",") || "-",
+  ].join(" | ")).join("\n");
+  return { req, events, rows, render };
+}
+
+Deno.test("novel allocation accepts all inclusive event ranges without rebuilding good titles or boundaries", () => {
+  const { req, events, rows, render } = rangeAllocationFixture();
+  const metadata = { normalizedRows: [] as number[], unmappedRequirementIDs: [] as string[], normalizationReason: undefined as string | undefined };
+  const slots = resolveFourStageAllocation(req, events, render(false), metadata);
+  // The exact same lock must result from explicit identifiers and range syntax.
+  assertEquals(slots, parseFourStageAllocation(req, events, render(true)));
+  assertEquals(metadata.normalizationReason, undefined);
+  assertEquals(metadata.normalizedRows.length, 32);
+  assertEquals(metadata.unmappedRequirementIDs, []);
+  assertEquals(slots.length, 35);
+  assertEquals(slots.flatMap((slot) => slot.eventIDs), events.map((event) => event.id));
+  assertEquals(slots.map((slot) => slot.title), rows.map((row) => row.title));
+  assertEquals(slots.map((slot) => slot.beat), rows.map((row) => row.beat));
+  assertEquals(slots.map((slot) => slot.container), rows.map((row) => row.container));
+  assertEquals(slots.map((slot) => slot.pov), rows.map((row) => row.pov));
+  assertEquals(slots.map((slot) => slot.requirements), rows.map((row) => row.requirements));
+  const packaged = packageFourStageAllocation(req, events, slots, JSON.stringify(slots));
+  assertEquals(projectedExpectedWords(packaged), 123150);
+  assertEquals(packaged.map((section) => section.title), rows.map((row) => row.title));
+  assertEquals(JSON.parse(buildFourStagePackagingPrompt(slots).user).lockedAllocation[0][5], ["E001", "E002"]);
+});
+
+Deno.test("allocation range parsing handles mixed lists and dash variants but never hides invalid ownership", () => {
+  const req = { ...sparseRequest, requestedFormat: "shortStory", existingSections: [] } as any;
+  const events = Array.from({ length: 6 }, (_, i) => ({
+    id: "E00" + (i + 1), event: "Event " + i, change: "Consequence " + i,
+  }));
+  const render = (ids: string) => `0 | scene | thirdPersonLimited | The Door | ${ids} | - | -
+1 | scene | thirdPersonLimited | The Crossing | E005—E006 | - | -`;
+  const slots = parseFourStageAllocation(req, events, render("E001, E002 – E003, E004"));
+  assertEquals(slots.flatMap((slot) => slot.eventIDs), events.map((event) => event.id));
+  for (const broken of [
+    "E004-E001", "E001-E099", "E000-E004", "E001-E003,E003,E004",
+    "E001,E003-E004", "E001-E004,E004", "E001-E003,E005", "E001-E004,",
+  ]) {
+    assertThrows(() => parseFourStageAllocation(req, events, render(broken)), Error, "preserve every creative event");
+  }
+});
+
+Deno.test("allocation fixes damaged title and POV without losing valid range grouping, beat assignments or other titles", () => {
+  const req = { ...sparseRequest, requestedFormat: "shortStory", existingSections: [] } as any;
+  const events = Array.from({ length: 5 }, (_, i) => ({
+    id: "E00" + (i + 1), event: "The ship encounters a dangerous cloud that threatens everyone on board and destroys its communications at the end of " + i, change: "Consequence " + i,
+  }));
+  const reqID = deriveRecipeObligations(req.recipe).find((r) => r.required)!.id;
+  const clipped = events[2].event.slice(0, 100);
+  const content = [
+    `0 | sceneSequence | thirdPersonLimited | The Door | E001-E002 | - | ${reqID}`,
+    `0 | developedScene | invalidPOV | ${clipped} | E003 | - | -`,
+    "1 | setPiece | thirdPersonOmniscient | The Broken Compass | E004-E005 | - | -",
+  ].join("\n");
+  const slots = resolveFourStageAllocation(req, events, content, { normalizedRows: [], unmappedRequirementIDs: [] });
+  assertEquals(slots.map((slot) => slot.eventIDs), [["E001", "E002"], ["E003"], ["E004", "E005"]]);
+  assertEquals(slots.map((slot) => slot.beat), [0, 0, 1]);
+  assertEquals(slots.map((slot) => slot.container), ["sceneSequence", "developedScene", "setPiece"]);
+  assertEquals(slots.map((slot) => slot.title), ["The Door", "Section 2", "The Broken Compass"]);
+  assertEquals(slots.map((slot) => slot.pov), ["thirdPersonLimited", "thirdPersonLimited", "thirdPersonOmniscient"]);
+  assertEquals(slots[0].requirements, [reqID]);
+});
+
+Deno.test("unreadable novel allocation recovers every event and ordered beats with complete headings, not truncated prose", () => {
+  const { req, events } = rangeAllocationFixture();
+  const slots = resolveFourStageAllocation(req, events, "bad allocation", { normalizedRows: [], unmappedRequirementIDs: [] });
+  assertEquals(slots.flatMap((slot) => slot.eventIDs), events.map((event) => event.id));
+  assertEquals(slots.every((slot, i) => i === 0 || slot.beat >= slots[i - 1].beat), true);
+  assertEquals([...new Set(slots.map((slot) => slot.beat))], Array.from({ length: 11 }, (_, i) => i));
+  assertEquals(slots.map((slot) => slot.title), slots.map((_, i) => "Chapter " + (i + 1)));
+  assertEquals(new Set(slots.map((slot) => slot.title)).size, slots.length);
+  const words = projectedExpectedWords(packageFourStageAllocation(req, events, slots, JSON.stringify(slots)));
+  assertEquals(words >= 115000 && words <= 125000, true);
+});
+
+Deno.test("allocator owns evocative book titles and prefers explicit canonical event IDs", () => {
+  const { req, events } = rangeAllocationFixture();
+  const system = buildFourStageAllocationPrompt(req, events, true).system;
+  for (const instruction of [
+    "Allocation owns the book section titles", "published novel's table of contents", "Do not copy or truncate event descriptions",
+    "List each event ID explicitly (E001,E002,E003)", "rather than compressing the IDs into ranges",
+  ]) assertStringIncludes(system, instruction);
+});
+
 Deno.test("flexible allocation fails closed when the ledger cannot cover every Story Shape beat", () => {
   const req = { ...sparseRequest, requestedFormat: "shortStory", existingSections: [] } as any;
   const events = [{ id: "E001", event: "Only movement", change: "Only consequence" }];
