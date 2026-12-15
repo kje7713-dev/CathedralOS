@@ -570,6 +570,141 @@ final class OutlineSuggestionAuthContractTests: XCTestCase {
         , response: response))
     }
 
+    private static let edgeInvalidTokenBody = #"{"errorCode":"not_authenticated","message":"Invalid token"}"#
+
+    func testOutlineEdgeInvalidTokenTriggersRefreshOnlyFor401() {
+        let url = URL(string: "https://example.invalid")!
+        let unauthorized = HTTPURLResponse(url: url, statusCode: 401, httpVersion: nil, headerFields: nil)!
+        let forbidden = HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: nil)!
+        XCTAssertTrue(Self.expired(Self.edgeInvalidTokenBody, response: unauthorized))
+        XCTAssertFalse(Self.expired(Self.edgeInvalidTokenBody, response: forbidden))
+        XCTAssertFalse(Self.expired(
+            #"{"errorCode":"not_authenticated","message":"Missing authorization header"}"#,
+            response: unauthorized
+        ))
+        XCTAssertFalse(Self.expired(
+            #"{"errorCode":"provider_error","message":"Invalid token"}"#,
+            response: unauthorized
+        ))
+    }
+
+    private final class RefreshAuthService: AuthService {
+        let authState = AuthState.signedIn(AuthUser(id: "test-user", email: nil))
+        var currentAccessToken: String? = "expired-token"
+        private(set) var refreshCount = 0
+        var rejectRefresh = false
+
+        func checkSession() async {}
+        func signOut() async throws {}
+        func refreshSession() async throws {
+            refreshCount += 1
+            if rejectRefresh { throw AuthServiceError.sessionExpired }
+            currentAccessToken = "refreshed-token"
+        }
+    }
+
+    private final class RetryURLProtocol: URLProtocol {
+        static var captured: [URLRequest] = []
+        static var responses: [(Int, String)] = []
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func startLoading() {
+            Self.captured.append(request)
+            let (status, body) = Self.responses.isEmpty ? (500, "{}") : Self.responses.removeFirst()
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: status, httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        override func stopLoading() {}
+    }
+
+    private func makeRetryFixture(
+        responses: [(Int, String)]
+    ) -> (URLRequest, URLSession, RefreshAuthService, AuthSessionResolver) {
+        RetryURLProtocol.captured = []
+        RetryURLProtocol.responses = responses
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RetryURLProtocol.self]
+        let auth = RefreshAuthService()
+        var request = URLRequest(url: URL(string: "https://example.invalid/functions/v1/outline-from-recipe?run_id=original-run")!)
+        request.httpMethod = "GET"
+        request.setValue("Bearer expired-token", forHTTPHeaderField: "Authorization")
+        request.setValue("anon-key", forHTTPHeaderField: "apikey")
+        return (request, URLSession(configuration: config), auth, AuthSessionResolver(authService: auth))
+    }
+
+    func testOutlineStatusRefreshesAndRetrievesSameCompletedRun() async throws {
+        let completed = #"{"runID":"original-run","status":"completed"}"#
+        let (request, session, auth, resolver) = makeRetryFixture(responses: [
+            (401, Self.edgeInvalidTokenBody), (200, completed)
+        ])
+        defer { session.invalidateAndCancel() }
+
+        let (data, response) = try await resolver.retryOnceAfterExpiredJWT(request: request, session: session)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertEqual(String(data: data, encoding: .utf8), completed)
+        XCTAssertEqual(auth.refreshCount, 1)
+        XCTAssertEqual(RetryURLProtocol.captured.count, 2)
+        XCTAssertEqual(RetryURLProtocol.captured.map { $0.url }, [request.url, request.url])
+        XCTAssertEqual(RetryURLProtocol.captured.map { $0.httpMethod }, ["GET", "GET"])
+        XCTAssertEqual(RetryURLProtocol.captured.map { $0.value(forHTTPHeaderField: "Authorization") },
+                       ["Bearer expired-token", "Bearer refreshed-token"])
+        XCTAssertEqual(RetryURLProtocol.captured.map { $0.value(forHTTPHeaderField: "apikey") }, ["anon-key", "anon-key"])
+        XCTAssertEqual(resolver.diagnosticsSnapshot().lastRefreshSucceeded, true)
+    }
+
+    func testOutlineStatusStopsAfterOneRefreshIfTokenStillRejected() async throws {
+        let (request, session, auth, resolver) = makeRetryFixture(responses: [
+            (401, Self.edgeInvalidTokenBody), (401, Self.edgeInvalidTokenBody)
+        ])
+        defer { session.invalidateAndCancel() }
+
+        do {
+            _ = try await resolver.retryOnceAfterExpiredJWT(request: request, session: session)
+            XCTFail("Expected sessionExpired after the bounded retry")
+        } catch {
+            XCTAssertTrue(AuthSessionResolver.isSessionExpiredError(error))
+        }
+        XCTAssertEqual(auth.refreshCount, 1)
+        XCTAssertEqual(RetryURLProtocol.captured.count, 2)
+        XCTAssertEqual(resolver.diagnosticsSnapshot().lastRefreshSucceeded, false)
+    }
+
+    func testOutlineStatusDoesNotRetryWhenRefreshFails() async throws {
+        let (request, session, auth, resolver) = makeRetryFixture(responses: [
+            (401, Self.edgeInvalidTokenBody)
+        ])
+        defer { session.invalidateAndCancel() }
+        auth.rejectRefresh = true
+
+        do {
+            _ = try await resolver.retryOnceAfterExpiredJWT(request: request, session: session)
+            XCTFail("Expected sessionExpired when refresh is rejected")
+        } catch {
+            XCTAssertTrue(AuthSessionResolver.isSessionExpiredError(error))
+        }
+        XCTAssertEqual(auth.refreshCount, 1)
+        XCTAssertEqual(RetryURLProtocol.captured.count, 1)
+        XCTAssertEqual(resolver.diagnosticsSnapshot().lastRefreshSucceeded, false)
+    }
+
+    func testUnrelated401DoesNotRefreshOrReplay() async throws {
+        let (request, session, auth, resolver) = makeRetryFixture(responses: [
+            (401, #"{"errorCode":"not_authenticated","message":"Missing authorization header"}"#)
+        ])
+        defer { session.invalidateAndCancel() }
+
+        let (_, response) = try await resolver.retryOnceAfterExpiredJWT(request: request, session: session)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 401)
+        XCTAssertEqual(auth.refreshCount, 0)
+        XCTAssertEqual(RetryURLProtocol.captured.count, 1)
+    }
+
     private static func expired(_ body: String, response: HTTPURLResponse) -> Bool {
         AuthSessionResolver.isExpiredJWTResponse(data: Data(body.utf8), response: response)
     }
