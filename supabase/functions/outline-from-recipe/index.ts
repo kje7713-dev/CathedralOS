@@ -8799,36 +8799,20 @@ export async function runSuggestionJob(
       ).missingRequired;
       let recipeObligationRepair: Record<string, unknown> | undefined;
       if (missingRecipeObligations.length > 0) {
-        try {
-          const repaired = await repairRequiredRecipeObligations(
-            finalSuggestions, body, recipeObligations, billableCall, allocation,
-          );
-          finalSuggestions = repaired.suggestions;
-          missingRecipeObligations = repaired.missing;
-          recipeObligationRepair = {
-            status: missingRecipeObligations.length === 0 ? "repaired" : "quality_pending",
-            missingRequired: missingRecipeObligations.map((obligation) => obligation.id),
-          };
-        } catch (error) {
-          recipeObligationRepair = {
-            status: "quality_pending",
-            missingRequired: missingRecipeObligations.map((obligation) => obligation.id),
-            error: error instanceof Error ? error.message.slice(0, 500) : "repair unavailable",
-          };
-        }
-        const priorQuality = finalSemanticAssessment(diagnostics);
+        // Preserve the already validated paid candidate. A missing ID cannot be
+        // repaired by relabeling prose, and spending another provider stage
+        // would create a new failure/recovery path. Keep the deficit explicit
+        // for a later bounded retry instead of presenting a clean result.
+        recipeObligationRepair = {
+          status: "quality_pending",
+          action: "preserved_best_valid_outline",
+          missingRequired: missingRecipeObligations.map((obligation) => obligation.id),
+        };
         diagnostics = {
           ...diagnostics,
           recipeObligationRepair,
-          // A successful bounded repair resolves the obligation finding. Keep
-          // an independent creative quality finding, but do not leave a
-          // repaired outline permanently marked pending.
-          semanticAssessment: missingRecipeObligations.length > 0 || priorQuality === "quality_pending"
-            ? "quality_pending"
-            : "passed",
+          semanticAssessment: "quality_pending",
         };
-        // Persist the repaired (or deliberately retained) candidate before any
-        // terminal update so a worker interruption cannot lose the checkpoint.
         await updateRun({ suggestions: finalSuggestions, diagnostics });
       }
       const finalScale = evaluateNovelScale(finalSuggestions, body.existingSections ?? []);
@@ -8866,7 +8850,9 @@ export async function runSuggestionJob(
         diagnostics: {
           ...diagnostics,
           stage: "completed",
-          semanticAssessment: missingRecipeObligations.length > 0 ? "quality_pending" : finalSemanticAssessment(diagnostics),
+          ...(missingRecipeObligations.length > 0 || diagnostics.semanticAssessment !== undefined
+            ? { semanticAssessment: missingRecipeObligations.length > 0 ? "quality_pending" : finalSemanticAssessment(diagnostics) }
+            : {}),
           ...(recipeObligationRepair ? { recipeObligationRepair } : {}),
           finalSectionCounts: countSuggestionsByBeat(finalSuggestions),
           allocationDeficits: remainingAllocationDeficits,
