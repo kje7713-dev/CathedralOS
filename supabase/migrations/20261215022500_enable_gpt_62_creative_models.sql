@@ -43,17 +43,19 @@ create or replace function public.promote_gpt62_creative_model()
 returns trigger
 language plpgsql
 security definer
-set search_path = public
+set search_path = pg_catalog, public
 as $$
 begin
   if NEW.provider = 'openai'
      and NEW.id in ('gpt-6.2-sol', 'gpt-6.2-astra')
      and NEW.provider_model = NEW.id then
-    if NEW.cache_write_pricing_required is not true then
+    if NEW.model_kind = 'unknown' or NEW.cache_write_pricing_required is not true then
       update public.generation_models
-         set cache_write_pricing_required = true,
+         set model_kind = case when model_kind = 'unknown' then 'text_generation' else model_kind end,
+             cache_write_pricing_required = true,
              updated_at = now()
-       where id = NEW.id and cache_write_pricing_required is not true;
+       where id = NEW.id
+         and (model_kind = 'unknown' or cache_write_pricing_required is not true);
     elsif NEW.provider_available = true
       and NEW.model_kind = 'text_generation'
       and NEW.pricing_state = 'verified'
