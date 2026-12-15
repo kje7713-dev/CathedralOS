@@ -10648,9 +10648,11 @@ Deno.test("unreadable novel allocation recovers every event and ordered beats wi
 Deno.test("placeholder allocation titles are repaired locally, including structural recovery, without losing real titles", () => {
   const req = { ...sparseRequest, requestedFormat: "shortStory", existingSections: [] } as any;
   const originalTitles = ["Chapter 1", "Scene 2", "SECTION #03", "Part IV", "Untitled",
-    "Chapter 4 (continued)", "Scene Two", "Chapter 8: The Glass Key"];
+    "Chapter 4 (continued)", "Scene Two", "Chapter Title", "New Scene", "TBD",
+    "Untitled Section", "Your Title Here", "Chapter 8: The Glass Key"];
   const groundedTitles = ["The Brass Bell", "The Flooded Street", "The Salt Mirror", "The Silent Depot",
-    "The Crooked Clock", "The Dark Ferry", "The Silver Ticket", "The Glass Key"];
+    "The Crooked Clock", "The Dark Ferry", "The Silver Ticket", "The Red Ledger", "The Drowned Bell",
+    "The Ash Window", "The Empty Harbor", "The Copper Key", "The Glass Key"];
   const events = groundedTitles.map((title, i) => ({
     id: "E00" + (i + 1), event: 'The traveler encounters "' + title + '".', change: "The route is permanently altered.",
   }));
@@ -10665,11 +10667,11 @@ Deno.test("placeholder allocation titles are repaired locally, including structu
     const expected = [...groundedTitles.slice(0, -1), originalTitles.at(-1)];
     assertEquals(slots.map((slot) => slot.title), expected);
     assertEquals(slots.map((slot) => slot.eventIDs), events.map((event) => [event.id]));
-    assertEquals(slots.map((slot) => slot.beat), [0, 0, 0, 0, 1, 1, 1, 1]);
+    assertEquals(slots.map((slot) => slot.beat), [...Array(4).fill(0), ...Array(events.length - 4).fill(1)]);
     assertEquals(slots.map((slot) => slot.container), events.map(() => "scene"));
     assertEquals(slots[0].requirements, [reqID]);
     assertEquals(!!metadata.normalizationReason, forceRecovery);
-    if (!forceRecovery) assertEquals(metadata.normalizedRows, [1, 2, 3, 4, 5, 6, 7]);
+    if (!forceRecovery) assertEquals(metadata.normalizedRows, Array.from({ length: events.length - 1 }, (_, i) => i + 1));
     const packed = packageFourStageAllocation(req, events, slots, JSON.stringify(slots));
     assertEquals(packed.map((section) => section.title), expected);
   }

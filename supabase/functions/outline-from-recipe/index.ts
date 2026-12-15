@@ -2282,8 +2282,16 @@ function usableFourStageSectionTitle(title: string | undefined, owned: FourStage
   // Reject bare/numbered structural labels, including the former recovery
   // headings. A numbered chapter with a real subtitle remains a valid title.
   const label = key.replace(/^[*#_\s]+|[*_\s.!:]+$/g, "");
-  if (/^(?:chapter|scene(?: sequence)?|section|part|act|book|episode|segment|sequence|set[ -]?piece|beat|setup|conflict|events?|untitled|title|placeholder)(?:\s*[#.:–—-]?\s*(?:\d+[a-z]?|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten))?(?:\s*\(continued\))*$/i.test(label) ||
-      /^\d+$/.test(label)) return false;
+  // Providers also use form-like labels without a number ("Chapter Title",
+  // "New Scene", "TBD") when they fail to supply a creative heading. Keep
+  // this list exact so an evocative short title such as "The Last Chapter"
+  // remains usable.
+  const normalizedLabel = label.replace(/[\[\]{}()#.:–—-]+/g, " ").replace(/\s+/g, " ").trim();
+  if (/^(?:chapter|scene(?: sequence)?|section|part|act|book|episode|segment|sequence|set piece|beat|setup|conflict|events?|untitled|title|placeholder)(?:\s+(?:number|no))?(?:\s+(?:\d+[a-z]?|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten))?(?:\s+continued)?$/i.test(normalizedLabel) ||
+      /^(?:chapter|scene|section|part|act|book|episode|segment|sequence|title|placeholder|untitled)\s+(?:title|here|placeholder|section|chapter|scene|tbd|tba)$/i.test(normalizedLabel) ||
+      /^(?:new|insert|add)\s+(?:chapter|scene|section)(?:\s+title)?$/i.test(normalizedLabel) ||
+      /^(?:tbd|tba|n ?a|na|none|nil|unknown|to be determined|insert title|your title here)$/i.test(normalizedLabel) ||
+      /^\d+$/.test(normalizedLabel)) return false;
   // A clipped event sentence is not a title. Short phrases that happen to
   // occur in an event remain valid, as do other legitimate creative titles.
   return title.length < 60 || !owned.some((event) =>
