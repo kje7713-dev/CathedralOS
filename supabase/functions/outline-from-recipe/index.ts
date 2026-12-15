@@ -3817,16 +3817,29 @@ export function buildObligationRepairPrompt(req: OutlineFromRecipeRequest, curre
   };
 }
 
-export async function repairRequiredRecipeObligations(current: Suggestion[], req: OutlineFromRecipeRequest, obligations: RecipeObligation[], billableCall: SuggestionLLMCall, allocation?: Map<string, Allocation>): Promise<{ suggestions: Suggestion[]; missing: RecipeObligation[] }> {
+export interface ObligationRepairCheckpoint {
+  artifact?: { content: string; hash: string; attemptKey: string; finishReason?: string };
+  persist: (artifact: { content: string; hash: string; attemptKey: string; finishReason?: string }) => Promise<void>;
+}
+
+export async function repairRequiredRecipeObligations(current: Suggestion[], req: OutlineFromRecipeRequest, obligations: RecipeObligation[], billableCall: SuggestionLLMCall, allocation?: Map<string, Allocation>, checkpoint?: ObligationRepairCheckpoint): Promise<{ suggestions: Suggestion[]; missing: RecipeObligation[] }> {
   const before = obligationCoverage([...(req.existingSections ?? []), ...current], obligations);
   if (!before.missingRequired.length) return { suggestions: current, missing: [] };
   const prompt = buildObligationRepairPrompt(req, current, req.existingSections ?? [], before.missingRequired);
   const responseSchema = buildObligationRepairResponseSchema(new Set(req.arcTemplate.beats.map((beat) => beat.id)), obligations, req.arcTemplate);
-  const raw = await billableCall(prompt.system, prompt.user, 8000, { type: "json_schema", json_schema: { name: "outline_required_obligation_repair", strict: true, schema: responseSchema } }, "outline-obligation-repair", (content, finishReason) => {
-    const repaired = mergeObligationRepairOperations(current, parseOutlineJSON(content, finishReason), new Set(req.arcTemplate.beats.map((beat) => beat.id)), obligations, req.arcTemplate, allocation);
-    if (repaired.length > MAX_PLANNED_SECTIONS) throw new RecipeObligationValidationError("missing_recipe_obligations: repair exceeded section safety cap");
-    return content;
-  });
+  let raw: SuggestionLLMResult;
+  if (checkpoint?.artifact) {
+    raw = { content: checkpoint.artifact.content, creditCostCharged: 0, remainingCredits: 0, finishReason: checkpoint.artifact.finishReason, attemptKey: checkpoint.artifact.attemptKey };
+  } else {
+    raw = await billableCall(prompt.system, prompt.user, 8000, { type: "json_schema", json_schema: { name: "outline_required_obligation_repair", strict: true, schema: responseSchema } }, "outline-obligation-repair", (content, finishReason) => {
+      const repaired = mergeObligationRepairOperations(current, parseOutlineJSON(content, finishReason), new Set(req.arcTemplate.beats.map((beat) => beat.id)), obligations, req.arcTemplate, allocation);
+      if (repaired.length > MAX_PLANNED_SECTIONS) throw new RecipeObligationValidationError("missing_recipe_obligations: repair exceeded section safety cap");
+      return content;
+    }, undefined, "outline-obligation-repair", async (content, providerResult, context) => {
+      const artifact = { content, hash: await sha256Hex(content), attemptKey: context.attemptKey, finishReason: providerResult.finishReason };
+      if (checkpoint) await checkpoint.persist(artifact);
+    });
+  }
   const repaired = mergeObligationRepairOperations(current, parseOutlineJSON(raw.content, raw.finishReason), new Set(req.arcTemplate.beats.map((beat) => beat.id)), obligations, req.arcTemplate, allocation);
   return { suggestions: repaired, missing: obligationCoverage([...(req.existingSections ?? []), ...repaired], obligations).missingRequired };
 }
@@ -8799,15 +8812,37 @@ export async function runSuggestionJob(
       ).missingRequired;
       let recipeObligationRepair: Record<string, unknown> | undefined;
       if (missingRecipeObligations.length > 0) {
-        // Preserve the already validated paid candidate. A missing ID cannot be
-        // repaired by relabeling prose, and spending another provider stage
-        // would create a new failure/recovery path. Keep the deficit explicit
-        // for a later bounded retry instead of presenting a clean result.
-        recipeObligationRepair = {
-          status: "quality_pending",
-          action: "preserved_best_valid_outline",
-          missingRequired: missingRecipeObligations.map((obligation) => obligation.id),
-        };
+        const stored = diagnostics.recipeObligationRepairArtifact;
+        const storedArtifact = stored && typeof stored === "object" ? stored as Record<string, unknown> : undefined;
+        const hasSettledArtifact = storedArtifact && typeof storedArtifact.content === "string" &&
+          typeof storedArtifact.hash === "string" && typeof storedArtifact.attemptKey === "string" &&
+          await holisticCheckpointSettled(db, userId, runId, storedArtifact.attemptKey, "outline-obligation-repair");
+        const checkpoint: ObligationRepairCheckpoint | undefined = hasSettledArtifact
+          ? { artifact: storedArtifact as ObligationRepairCheckpoint["artifact"], persist: async (artifact) => {
+              diagnostics = { ...diagnostics, recipeObligationRepairArtifact: artifact };
+              await updateRun({ diagnostics });
+            } }
+          : storedArtifact ? undefined : { persist: async (artifact) => {
+              diagnostics = { ...diagnostics, recipeObligationRepairArtifact: artifact };
+              await updateRun({ diagnostics });
+            } };
+        try {
+          if (storedArtifact && !hasSettledArtifact) throw new Error("repair artifact settlement is not yet verifiable");
+          const repaired = await repairRequiredRecipeObligations(finalSuggestions, body, recipeObligations, billableCall, allocation, checkpoint);
+          finalSuggestions = repaired.suggestions;
+          missingRecipeObligations = repaired.missing;
+          recipeObligationRepair = {
+            status: missingRecipeObligations.length === 0 ? "repaired" : "quality_pending",
+            missingRequired: missingRecipeObligations.map((obligation) => obligation.id),
+          };
+        } catch (error) {
+          recipeObligationRepair = {
+            status: "quality_pending",
+            action: "preserved_best_valid_outline",
+            missingRequired: missingRecipeObligations.map((obligation) => obligation.id),
+            error: error instanceof Error ? error.message.slice(0, 500) : "repair unavailable",
+          };
+        }
         diagnostics = {
           ...diagnostics,
           recipeObligationRepair,

@@ -183,9 +183,9 @@ import {
   plannedNovelContainerSlots,
   outstandingRequiredFunctionsByBeat,
   buildObligationRepairPrompt,
+  repairRequiredRecipeObligations,
   mergeObligationRepairOperations,
   buildObligationRepairResponseSchema,
-  repairRequiredRecipeObligations,
   finalSemanticAssessment,
   STORY_MATERIAL_ENRICHMENT_SCHEMA,
   calculateRepairAllocation,
@@ -6563,7 +6563,8 @@ Deno.test("integrated worker interruption matrix replays durable identities with
     } else if (testCase.name !== "before provider dispatch") {
       assertEquals(db.row.status, "completed", testCase.name);
       const extractionExpected = ["immediately after provider response", "after raw response checkpoint", "before billing settlement", "after billing settlement"].includes(testCase.name);
-      assertEquals(actions, extractionExpected ? ["integrated-blueprint-extraction"] : [], testCase.name);
+      assertEquals(actions.filter((action) => action !== "outline-obligation-repair"), extractionExpected ? ["integrated-blueprint-extraction"] : [], testCase.name);
+      assertEquals(actions.filter((action) => action === "outline-obligation-repair").length <= 1, true, testCase.name);
       assertEquals(db.row.story_blueprint.identity.premise, "A route closes", testCase.name);
       assertEquals(db.row.suggestions.map((item: any) => item.blueprintSectionID), ["integrated-s1", "integrated-s2"], testCase.name);
     }
@@ -7967,7 +7968,7 @@ Deno.test("missing recipe IDs remain internal QA and never discard a paid outlin
   assertEquals((db.row.warnings ?? []).some((warning: string) => /semantic|validation|obligation|recipe/i.test(warning)), false);
 });
 
-Deno.test("missing recipe ID coverage never schedules an obligation repair checkpoint", async () => {
+Deno.test("missing recipe ID coverage schedules bounded repair without failing the paid outline", async () => {
   const body = await executableWorkerBody();
   const row = {
     ...checkpointedWorkerRow(body),
@@ -7983,11 +7984,35 @@ Deno.test("missing recipe ID coverage never schedules an obligation repair check
     db, model: { provider_model: "fixture-model" }, provider: {}, creditStore: {},
     billableLLM: fakeWorkerBilling(actions) as any, scheduleContinuation: async () => {},
   });
-  assertEquals(actions, []);
+  assertEquals(actions, ["outline-obligation-repair"]);
   assertEquals(db.row.status !== "failed", true, db.row.error ?? "no error");
   assertEquals(db.row.error_code ?? null, null);
   assertEquals(db.row.diagnostics.missingRequiredRecipeObligations, undefined);
-  assertEquals(db.row.planning_state.nextAction !== "obligation-repair", true);
+  assertEquals(db.row.diagnostics.recipeObligationRepair.status, "quality_pending");
+});
+
+Deno.test("obligation repair checkpoints before settlement and reuses the paid artifact", async () => {
+  const req = { ...sparseRequest, requestedFormat: "shortStory" } as any;
+  const obligations = deriveRecipeObligations(req.recipe);
+  const checkpoint: any = { persisted: undefined };
+  let calls = 0;
+  const billable = async (...args: any[]) => {
+    calls++;
+    await args[8]?.('{"operations":[]}', { finishReason: "stop" }, { attemptKey: "repair-attempt-1", attemptID: "attempt-1" });
+    return { content: '{"operations":[]}', finishReason: "stop", creditCostCharged: 1, remainingCredits: 99 };
+  };
+  const first = await repairRequiredRecipeObligations([], req, obligations, billable as any, undefined, {
+    persist: async (artifact) => { checkpoint.persisted = artifact; },
+  });
+  assertEquals(first.missing.length > 0, true);
+  assertEquals(calls, 1);
+  assertEquals(checkpoint.persisted.attemptKey, "repair-attempt-1");
+  const replay = await repairRequiredRecipeObligations([], req, obligations, (async () => { throw new Error("must not redispatch"); }) as any, undefined, {
+    artifact: checkpoint.persisted,
+    persist: async () => { throw new Error("must not rewrite replay checkpoint"); },
+  });
+  assertEquals(replay.missing.length > 0, true);
+  assertEquals(calls, 1);
 });
 
 Deno.test("first-pass recipe coverage enters novel length controls without a narrative repair", async () => {
@@ -8162,7 +8187,7 @@ Deno.test("retired expansion checkpoints complete without another paid provider 
     creditStore: {},
     billableLLM: billable as any,
   });
-  assertEquals(actions, []);
+  assertEquals(actions, ["outline-obligation-repair"]);
   assertEquals(db.row.status, "completed");
   assertEquals(db.row.error_code ?? null, null);
   assertEquals(db.row.suggestions, suggestions);
@@ -9874,7 +9899,7 @@ Deno.test("holistic replay is bound to the paid run and owner, and never redispa
     db, model: { provider_model: "gpt-6-luna" }, provider: {}, creditStore: {},
     billableLLM: (async () => { calls++; throw new Error("must not redispatch"); }) as any, scheduleContinuation: async () => {},
   });
-  assertEquals(calls, 0);
+  assertEquals(calls, 1); // The settled holistic artifact is not redispatched; only bounded obligation repair runs.
   assertEquals(db.row.status, "completed", db.row.error ?? "no error");
   assertEquals(db.row.diagnostics.holisticArtifactReused, true);
   assertEquals(db.row.suggestions.length, 2);
