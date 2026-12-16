@@ -10258,7 +10258,10 @@ Deno.test("creative decision summary is required in the prompt, nonblocking at r
   const ledger = "E001 | Opening event | Opening change\nE002 | Ending event | Ending change";
   const creative = buildFourStageCreativePrompt(sparseRequest as any, 32000);
   const continuation = buildFourStageCreativeContinuationPrompt(sparseRequest as any, 32000, { completed: ledger, unfinished: "" });
-  for (const instruction of ["CREATIVE_DECISION_SUMMARY:", "250 words total", "Narrative direction:", "Procedural content:",
+  for (const instruction of ["CREATIVE_DECISION_SUMMARY:", "250 words total",
+    "Premise fidelity: did you follow the author's premise as supplied, or did you change, reinterpret, replace or contradict any part of it?",
+    "If anything changed, identify what changed and why. If nothing changed, say so explicitly.",
+    "Narrative direction:", "Procedural content:",
     "Creative restraint:", "Character outcomes:", "Escalation and payoff:", "Prompt influence:", "Other influences:",
     "do not revise or defend", "you must append a single line CREATIVE_DECISION_SUMMARY:",
     "Include this summary in every completed creative response", "followed by the required closing diagnostic", "not private reasoning"]) {
