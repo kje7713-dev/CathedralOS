@@ -200,6 +200,7 @@ export function buildCoverPrompt(
     brief.conflict ? `Central conflict and stakes: ${brief.conflict}` : "",
     brief.themes ? `Themes and motifs: ${brief.themes}` : "",
     brief.endingTexture ? `Emotional aftertaste: ${brief.endingTexture}` : "",
+    "Favor original symbolic artwork that captures the story’s themes and atmosphere without depicting recognizable public figures.",
     "Use a bold composition, strong silhouette, clear visual hierarchy, deliberate color palette, high contrast, and genre-appropriate texture and lighting. Favor a memorable image that suggests the story instead of depicting a literal scene; use one central visual hook and no spoilers.",
     "Avoid watercolor, pastel wash, soft storybook illustration, generic fantasy art, stock imagery, literal scene depiction, visual clutter, collages, and forgettable decorative backgrounds.",
   ].filter(Boolean).join(" ");
