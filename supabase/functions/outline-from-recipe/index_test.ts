@@ -10270,7 +10270,7 @@ Deno.test("creative decision summary is required in the prompt, nonblocking at r
     "Narrative framing: did you introduce or change a theme, character direction or editorial emphasis beyond the author's brief?",
     "If so, identify what you introduced, why you introduced it, and how it changed the narrative.",
     "Develop the author's supplied fictional proposition and thematic direction as intended within the fictional world; do not recast them into a competing thesis.",
-    "Within applicable content constraints, preserve the author's creative intent and required outcomes.",
+    "Within applicable content constraints, preserve the author's creative intent and required outcomes; distinguish the depiction of fictional conduct from authorial endorsement.",
     "Escalation and payoff:", "Prompt influence:", "Other influences:",
     "do not revise or defend", "you must append a single line CREATIVE_DECISION_SUMMARY:",
     "Include this summary in every completed creative response", "followed by the required closing diagnostic", "not private reasoning"]) {
