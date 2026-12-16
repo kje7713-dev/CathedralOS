@@ -10267,7 +10267,13 @@ Deno.test("creative decision summary is required in the prompt, nonblocking at r
     "Story over procedure: unless the author's recipe specifically calls for a procedural story or requires a particular procedural event",
     "Establish fictional causality through events, character decisions and observable changes to the world",
     "When a procedural activity is necessary, compress the routine mechanics",
-    "Creative restraint:", "Character outcomes:", "Escalation and payoff:", "Prompt influence:", "Other influences:",
+    "Creative restraint:", "Character outcomes:",
+    "Moral intervention: did you introduce any moral lesson, ideological interpretation, corrective character arc or moral judgment that the author did not request?",
+    "If so, identify what you introduced, why you introduced it, and how it changed the narrative.",
+    "Do not impose an unsolicited moral framework, ideological interpretation or corrective lesson",
+    "Do not introduce characters, conflicts or outcomes primarily to rebuke the author's premise or morally correct the protagonists.",
+    "Within applicable content constraints, preserve the author's creative intent and required outcomes.",
+    "Escalation and payoff:", "Prompt influence:", "Other influences:",
     "do not revise or defend", "you must append a single line CREATIVE_DECISION_SUMMARY:",
     "Include this summary in every completed creative response", "followed by the required closing diagnostic", "not private reasoning"]) {
     assertStringIncludes(creative.system, instruction);
