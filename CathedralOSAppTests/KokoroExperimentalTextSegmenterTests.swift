@@ -235,6 +235,33 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         XCTAssertEqual(lexicon.pronunciation(for: "kevin"), "ˈkɛvɪn")
     }
 
+    func testPossessiveUsesLexicalBaseAndVoicedSuffix() {
+        let lexicon = KokoroUSLexicon(entries: [
+            "manager": "mˈænɪʤəɹ",
+            "cat": "kˈæt",
+            "class": "klˈæs",
+        ])
+
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "manager's", nextWord: "office", lexicon: lexicon
+            ),
+            "mˈænɪʤəɹz"
+        )
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "cat's", nextWord: "toy", lexicon: lexicon
+            ),
+            "kˈæts"
+        )
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "class's", nextWord: "rules", lexicon: lexicon
+            ),
+            "klˈæsɪz"
+        )
+    }
+
     func testBundledLexiconContainsKevinPronunciation() {
         let bundle = Bundle(for: type(of: self))
         let url = bundle.url(forResource: "us_gold", withExtension: "json")
