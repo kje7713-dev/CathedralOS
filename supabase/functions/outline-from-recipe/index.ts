@@ -1879,84 +1879,6 @@ export function assertFourStageCreativeCapacity(req: OutlineFromRecipeRequest, e
   }
 }
 
-const FOUR_STAGE_NOVEL_MIN_MOVEMENTS = 65;
-
-function creativeLedgerTokens(value: string): string[] {
-  return value.toLowerCase().match(/[a-z0-9][a-z0-9'’-]{3,}/g) ?? [];
-}
-
-function distinctiveLedgerTokens(value: string): Set<string> {
-  const stop = new Set(["that", "this", "with", "from", "into", "their", "there", "which", "when", "where", "would", "could", "should", "after", "before", "while", "about", "then", "than", "they", "them", "will", "have", "been", "were", "being", "story", "event", "change"]);
-  return new Set(creativeLedgerTokens(value).filter((token) => !stop.has(token)));
-}
-
-interface CreativeRequirementEvidence { source: string; anchors: string[]; matchedAnchors: string[]; matched: boolean }
-
-function requiredCreativeAnchors(req: OutlineFromRecipeRequest): Array<{ source: string; anchors: string[] }> {
-  const recipe = req.recipe as unknown as Record<string, unknown>;
-  return deriveRecipeObligations(recipe)
-    .filter((obligation) => obligation.required)
-    .map((obligation) => {
-      const authoredStatement = obligation.statement.includes(":")
-        ? obligation.statement.slice(obligation.statement.lastIndexOf(":") + 1)
-        : obligation.statement;
-      const anchors = [...distinctiveLedgerTokens(authoredStatement)].filter((token) => token.length >= 5).slice(0, 6);
-      return { source: obligation.source, anchors };
-    })
-    .filter(({ anchors }) => anchors.length > 0);
-}
-
-export interface FourStageCreativeQuality {
-  status: "ready" | "quality_pending";
-  issues: string[];
-  requirements: CreativeRequirementEvidence[];
-}
-
-/** Deterministic admission evidence for creative output. This never turns a
- * recoverable quality defect into a user-facing failure; it prevents a
- * refinement from silently replacing good material and records what the next
- * downstream stage still needs to preserve or develop. */
-export function assessFourStageCreativeQuality(req: OutlineFromRecipeRequest, original: FourStageEvent[], candidate: FourStageEvent[]): FourStageCreativeQuality {
-  const issues: string[] = [];
-  const novel = requestedStoryMaterialFormat(req) === "novel";
-  const existingWords = projectedExpectedWords(req.existingSections ?? []);
-  const minimumMovements = novel && existingWords < NOVEL_PREFERRED_MIN_WORDS
-    ? Math.min(FOUR_STAGE_NOVEL_MIN_MOVEMENTS, Math.max(0, FOUR_STAGE_NOVEL_MIN_MOVEMENTS - Math.floor(existingWords / 2000)))
-    : 0;
-  if (candidate.length < minimumMovements) issues.push(`novel_event_count_below_minimum:${candidate.length}/${minimumMovements}`);
-
-  const candidateText = candidate.map((event) => `${event.event} ${event.change}`).join(" ");
-  const candidateTokens = distinctiveLedgerTokens(candidateText);
-  for (const [index, event] of original.entries()) {
-    // Refinement may add specificity around an accepted movement, but may not
-    // replace its actual event or resulting change. Exact anchors are the
-    // durable continuity contract; token overlap alone would allow a rewrite
-    // to retain only generic nouns while deleting the paid narrative.
-    const eventAnchors = distinctiveLedgerTokens(event.event);
-    const changeAnchors = distinctiveLedgerTokens(event.change);
-    const eventPreserved = candidate.some((item) => {
-      const candidateEvent = distinctiveLedgerTokens(item.event);
-      const candidateChange = distinctiveLedgerTokens(item.change);
-      const eventOverlap = [...eventAnchors].filter((token) => candidateEvent.has(token)).length;
-      const changeOverlap = [...changeAnchors].filter((token) => candidateChange.has(token)).length;
-      return eventAnchors.size > 0 && changeAnchors.size > 0 &&
-        eventOverlap >= Math.min(2, eventAnchors.size) && changeOverlap >= Math.min(2, changeAnchors.size);
-    });
-    if (!eventPreserved) issues.push(`continuity_event_${index + 1}_not_preserved`);
-  }
-  const requirements = requiredCreativeAnchors(req).map(({ source, anchors }) => {
-    const matchedAnchors = anchors.filter((anchor) => candidateTokens.has(anchor.toLowerCase()) || candidateText.toLowerCase().includes(anchor.toLowerCase()));
-    const matched = matchedAnchors.length >= Math.min(2, anchors.length);
-    if (!matched) issues.push(`required_anchor_missing:${source}`);
-    return { source, anchors, matchedAnchors, matched };
-  });
-  for (const section of req.existingSections ?? []) {
-    const anchors = distinctiveLedgerTokens(`${section.title ?? ""} ${section.summary ?? ""}`);
-    const overlap = [...anchors].filter((token) => candidateTokens.has(token)).length;
-    if (anchors.size > 0 && overlap < Math.min(2, anchors.size)) issues.push(`existing_continuity_not_preserved:${section.title ?? "section"}`);
-  }
-  return { status: issues.length ? "quality_pending" : "ready", issues, requirements };
-}
 export function fourStageCreativeBudget(model: GenerationModel): number {
   // The schema-free novelist needs room for both reasoning and visible story
   // text. Do not inherit the legacy GPT-5.4 Mini structured-response default.
@@ -2252,14 +2174,9 @@ export function selectFourStageRefinedLedger(req: OutlineFromRecipeRequest, orig
   if (isExhaustedDelegatedArtifact(finishReason)) return { events: original, status: "original_truncated" };
   try {
     const events = legacyStrict ? parseFourStageCreative(content) : normalizeFourStageCreative(content);
-    // Historical checkpoint replay retains its original selection policy.
-    // New runs do not confuse lexical overlap or event count with creative fidelity.
-    if (legacyStrict) {
-      assertFourStageCreativeCapacity(req, events);
-      if (assessFourStageCreativeQuality(req, original, events).issues.length > 0) {
-        return { events: original, status: "refinement_rejected" };
-      }
-    }
+    // Refinement owns creative judgment. Only malformed, incomplete or
+    // historically required structural capacity constraints can reject it.
+    if (legacyStrict) assertFourStageCreativeCapacity(req, events);
     return { events, status: "applied" };
   } catch {
     return { events: original, status: "original_invalid" };
@@ -6765,14 +6682,9 @@ export interface PlannerCharacterIntegration {
   withCausalAnchor: string[];
 }
 
-/** Preserve a known quality finding when later packaging stages have no
- * semantic reviewer. A missing obligation is never equivalent to not_run. */
+/** Preserve direct status from older non-four-stage checkpoints only. */
 export function finalSemanticAssessment(diagnostics: Record<string, unknown>): "passed" | "quality_pending" | "not_run" {
   if (diagnostics.semanticAssessment === "quality_pending") return "quality_pending";
-  const nested = [diagnostics.inventionQuality, (diagnostics.creativeRefinement as Record<string, unknown> | undefined)?.quality];
-  if (nested.some((value) => value && typeof value === "object" && (value as Record<string, unknown>).status === "quality_pending")) {
-    return "quality_pending";
-  }
   return diagnostics.semanticAssessment === "passed" ? "passed" : "not_run";
 }
 
@@ -9225,6 +9137,7 @@ export async function runSuggestionJob(
       // Reconcile once from the already-paid outline pipeline; if that bounded
       // repair cannot be validated, retain the best valid outline and expose the
       // unresolved state instead of turning it into a user-facing failure.
+      const fourStage = planningState.delegatedContractVersion === FOUR_STAGE_CONTRACT_VERSION;
       let finalSuggestions = completedSuggestions;
       let missingRecipeObligations = obligationCoverage(
         [...(body.existingSections ?? []), ...finalSuggestions],
@@ -9266,7 +9179,7 @@ export async function runSuggestionJob(
         diagnostics = {
           ...diagnostics,
           recipeObligationRepair,
-          semanticAssessment: "quality_pending",
+          ...(!fourStage ? { semanticAssessment: "quality_pending" } : {}),
         };
         await updateRun({ suggestions: finalSuggestions, diagnostics });
       }
@@ -9305,9 +9218,10 @@ export async function runSuggestionJob(
         diagnostics: {
           ...diagnostics,
           stage: "completed",
-          ...(missingRecipeObligations.length > 0 || diagnostics.semanticAssessment !== undefined
+          ...(!fourStage && (missingRecipeObligations.length > 0 || diagnostics.semanticAssessment !== undefined)
             ? { semanticAssessment: missingRecipeObligations.length > 0 ? "quality_pending" : finalSemanticAssessment(diagnostics) }
             : {}),
+          ...(fourStage ? { unmappedRequiredRecipeIDs: missingRecipeObligations.map((obligation) => obligation.id) } : {}),
           ...(recipeObligationRepair ? { recipeObligationRepair } : {}),
           finalSectionCounts: countSuggestionsByBeat(finalSuggestions),
           allocationDeficits: remainingAllocationDeficits,
@@ -9329,6 +9243,17 @@ export async function runSuggestionJob(
       const fourStage = planningState.delegatedContractVersion === FOUR_STAGE_CONTRACT_VERSION;
       const flexible = fourStage && planningState.flexibleCreativeLedger === true;
       const coreOnly = fourStage && planningState.sectionExpansion === false;
+      if (fourStage) {
+        // An interrupted run may still carry retired lexical quality findings.
+        // Do not propagate them into a new completion or rejudge paid material.
+        delete diagnostics.inventionQuality;
+        delete diagnostics.semanticAssessment;
+        if (diagnostics.creativeRefinement && typeof diagnostics.creativeRefinement === "object") {
+          const previous = { ...diagnostics.creativeRefinement as Record<string, unknown> };
+          delete previous.quality;
+          diagnostics.creativeRefinement = previous;
+        }
+      }
       const modernDelegatedContract = planningState.delegatedContractVersion === 3;
       const technicalModelID = fourStage ? FOUR_STAGE_PACKAGING_MODEL : modernDelegatedContract ? DELEGATED_METADATA_MODEL : (expected?.metadata ?? DELEGATED_METADATA_MODEL);
       const models = dependencies.delegatedModels ?? await resolveDelegatedModels(db, selectedModelID!, technicalModelID);
@@ -9443,22 +9368,25 @@ export async function runSuggestionJob(
         // Fresh runs pin refinement in stageModels. Historical runs never insert
         // a new paid stage or replace an already-allocated ledger.
         const originalEvents = flexible ? normalizeFourStageCreative(creativeContent) : parseFourStageCreative(creativeContent);
-        const inventionQuality = assessFourStageCreativeQuality(body, originalEvents, originalEvents);
         let events = originalEvents;
         if (expected.refinement) {
           const refined = await getStage("creative_refinement", models.creative,
             buildFourStageCreativeRefinementPrompt(body, flexible ? originalEvents.map((event) => `${event.id} | ${event.event} | ${event.change.replace(/\r?\n/g, " ")}`).join("\n") : creativeContent, !coreOnly), creativeOutput);
-          const selection = selectFourStageRefinedLedger(body, originalEvents, refined.content, refined.finishReason, !flexible);
+          const originalHash = await sha256Hex(creativeContent);
+          const previous = diagnostics.creativeRefinement as Record<string, unknown> | undefined;
+          // Preserve a historical rejection already saved against these exact
+          // artifacts, so resuming a paid allocation cannot change its ledger.
+          const previouslyRejected = !flexible && previous?.status === "refinement_rejected" &&
+            previous.originalHash === originalHash && previous.refinementHash === refined.hash;
+          const selection = previouslyRejected
+            ? { events: originalEvents, status: "refinement_rejected" as const }
+            : selectFourStageRefinedLedger(body, originalEvents, refined.content, refined.finishReason, !flexible);
           events = selection.events;
-          const quality = assessFourStageCreativeQuality(body, flexible ? events : originalEvents, events);
           diagnostics = { ...diagnostics, creativeRefinement: {
             status: selection.status, originalEventCount: originalEvents.length, selectedEventCount: events.length,
-            originalHash: await sha256Hex(creativeContent), refinementHash: refined.hash,
+            originalHash, refinementHash: refined.hash,
             selectedSource: selection.status === "applied" ? "refinement" : "invention",
-            quality,
-          }, inventionQuality,
-            semanticAssessment: quality.status === "ready" ? (flexible ? "not_run" : "passed") : "quality_pending",
-          };
+          } };
           await updateRun({ diagnostics });
         }
         const allocated = await getStage("allocation", models.development, buildFourStageAllocationPrompt(body, events, coreOnly), cappedDelegatedBudget(models.development, 12_000),
@@ -9522,7 +9450,6 @@ export async function runSuggestionJob(
         }
         diagnostics = markCompletedStage({ ...diagnostics, stage: "delegated_packaged", sectionContractValidated: true,
           automaticExpansion: "four_stage_section_development", fourStageSupportingMovements: usedSupportingEvents.size,
-          semanticAssessment: flexible ? (developmentIssues.length ? "quality_pending" : finalSemanticAssessment(diagnostics)) : "not_run",
           ...(flexible ? { developmentIssues } : {}) }, "expansion");
         await updateRun({ suggestions: expanded, diagnostics, planning_state: planningState });
         await completeValidatedOutline(expanded, []);
