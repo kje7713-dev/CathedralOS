@@ -1308,6 +1308,9 @@ enum KokoroContextualPronunciation {
         lexicon: KokoroUSLexicon
     ) -> String? {
         let normalizedWord = word.lowercased()
+        if let possessive = possessivePronunciation(for: word, lexicon: lexicon) {
+            return possessive
+        }
         guard normalizedWord == "the" || normalizedWord == "a" else {
             return lexicon.pronunciation(for: word)
         }
@@ -1334,6 +1337,36 @@ enum KokoroContextualPronunciation {
         // guess from spelling: English initials such as "hour", "honest",
         // "one", and "university" do not reliably indicate the sound.
         return "ðə"
+    }
+
+    /// The bundled lexicon contains base words but not every inflected form.
+    /// Kokoro's G2P can misread a lexical possessive as two independent words
+    /// (for example, “manager's” as “manager s”). Reuse the authoritative base
+    /// pronunciation and append the correctly voiced possessive suffix.
+    private static func possessivePronunciation(
+        for word: String,
+        lexicon: KokoroUSLexicon
+    ) -> String? {
+        guard word.hasSuffix("'s") || word.hasSuffix("'S") else { return nil }
+        // Exact lexicon entries are authoritative, including contractions such
+        // as “it's”; only derive a possessive pronunciation when the complete
+        // token is not already present in the lexicon.
+        if let exactPronunciation = lexicon.pronunciation(for: word) {
+            return exactPronunciation
+        }
+        let base = String(word.dropLast(2))
+        guard !base.isEmpty, let basePronunciation = lexicon.pronunciation(for: base) else {
+            return nil
+        }
+        let lastSound = basePronunciation.last(where: { !$0.isWhitespace && $0 != "ˈ" && $0 != "ˌ" })
+        guard let lastSound else { return basePronunciation + "z" }
+        if "szʃʒʧʤ".contains(lastSound) {
+            return basePronunciation + "ɪz"
+        }
+        if "ptkfθ".contains(lastSound) {
+            return basePronunciation + "s"
+        }
+        return basePronunciation + "z"
     }
 
     static func pronunciation(

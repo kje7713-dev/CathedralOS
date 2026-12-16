@@ -235,6 +235,55 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         XCTAssertEqual(lexicon.pronunciation(for: "kevin"), "ˈkɛvɪn")
     }
 
+    func testPossessiveUsesLexicalBaseAndVoicedSuffix() {
+        let lexicon = KokoroUSLexicon(entries: [
+            "it's": "ɪts",
+            "it": "ɪt",
+            "church": "ʧˈɜɹʧ",
+            "judge": "ʤˈʌʤ",
+            "manager": "mˈænɪʤəɹ",
+            "cat": "kˈæt",
+            "class": "klˈæs",
+        ])
+
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "it's", nextWord: "ready", lexicon: lexicon
+            ),
+            "ɪts"
+        )
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "church's", nextWord: "bell", lexicon: lexicon
+            ),
+            "ʧˈɜɹʧɪz"
+        )
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "judge's", nextWord: "ruling", lexicon: lexicon
+            ),
+            "ʤˈʌʤɪz"
+        )
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "manager's", nextWord: "office", lexicon: lexicon
+            ),
+            "mˈænɪʤəɹz"
+        )
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "cat's", nextWord: "toy", lexicon: lexicon
+            ),
+            "kˈæts"
+        )
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "class's", nextWord: "rules", lexicon: lexicon
+            ),
+            "klˈæsɪz"
+        )
+    }
+
     func testBundledLexiconContainsKevinPronunciation() {
         let bundle = Bundle(for: type(of: self))
         let url = bundle.url(forResource: "us_gold", withExtension: "json")
@@ -265,6 +314,28 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
                 for: "the", nextWord: "station", lexicon: lexicon
             ),
             "ðə"
+        )
+    }
+
+    func testContextualArticlesOverrideTheirLexiconEntries() {
+        let lexicon = KokoroUSLexicon(entries: [
+            "the": "ði",
+            "a": "eɪ",
+            "station": "stˈeɪʃən",
+            "room": "ɹˈuːm",
+        ])
+
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "the", nextWord: "station", lexicon: lexicon
+            ),
+            "ðə"
+        )
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "a", nextWord: "room", lexicon: lexicon
+            ),
+            "ə"
         )
     }
 
