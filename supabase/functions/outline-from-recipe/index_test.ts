@@ -10261,7 +10261,12 @@ Deno.test("creative decision summary is required in the prompt, nonblocking at r
   for (const instruction of ["CREATIVE_DECISION_SUMMARY:", "250 words total",
     "Premise fidelity: did you follow the author's premise as supplied, or did you change, reinterpret, replace or contradict any part of it?",
     "If anything changed, identify what changed and why. If nothing changed, say so explicitly.",
-    "Narrative direction:", "Procedural content:",
+    "Narrative direction:", "Procedural content: did you fulfill the story-over-procedure requirement?",
+    "Identify concrete narrative choices where you favored character-driven events and tangible consequences over procedure.",
+    "If procedure became a major engine of the plot anyway, say so explicitly and explain why.",
+    "Story over procedure: unless the author's recipe specifically calls for a procedural story or requires a particular procedural event",
+    "Establish fictional causality through events, character decisions and observable changes to the world",
+    "When a procedural activity is necessary, compress the routine mechanics",
     "Creative restraint:", "Character outcomes:", "Escalation and payoff:", "Prompt influence:", "Other influences:",
     "do not revise or defend", "you must append a single line CREATIVE_DECISION_SUMMARY:",
     "Include this summary in every completed creative response", "followed by the required closing diagnostic", "not private reasoning"]) {
