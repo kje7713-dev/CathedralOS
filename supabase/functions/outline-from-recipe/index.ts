@@ -2342,17 +2342,29 @@ function repairFourStageSectionTitles(slots: FourStageSlot[], events: FourStageE
   diagnostics?.normalizedRows.sort((a, b) => a - b);
 }
 
+// Allocation owns structural choices. Mechanical spelling variants of an
+// allowed enum (setpiece, set piece, THIRD_PERSON_LIMITED) are not different
+// choices. Normalize against the closed vocabulary before validating or
+// recovering an allocation; unknown labels remain unknown.
+function canonicalFourStageAllocationLabel<T extends string>(value: string | undefined, allowed: Iterable<T>): T | undefined {
+  const key = (label: string) => label.trim().toLowerCase().replace(/[\s_-]+/g, "");
+  const normalized = key(value ?? "");
+  if (!normalized) return undefined;
+  return [...allowed].find((label) => key(label) === normalized);
+}
+
 export function parseFourStageAllocation(req: OutlineFromRecipeRequest, events: FourStageEvent[], content: string,
   metadataDiagnostics?: FourStageMetadataDiagnostics): FourStageSlot[] {
   const authoredRequirements = deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>);
   const requirements = new Set(authoredRequirements.map((r) => r.id));
   const slots = fourStageLines(content).map((line, index): FourStageSlot => {
     const fields = line.split("|").map((field) => field.trim());
-    const [beatText, container, pov, title, ids, fn = "-", reqIDs = "-"] = fields;
+    const [beatText, rawContainer, rawPOV, title, ids, fn = "-", reqIDs = "-"] = fields;
     const beat = Number(beatText);
+    const container = canonicalFourStageAllocationLabel(rawContainer, NOVEL_LEAF_CONTAINERS);
+    const pov = canonicalFourStageAllocationLabel(rawPOV, ALLOWED_POVS);
     if (fields.length < 5 || fields.length > 7 || !/^\d+$/.test(beatText) || !Number.isInteger(beat) || !req.arcTemplate.beats[beat] ||
-      !(NOVEL_LEAF_CONTAINERS as readonly string[]).includes(container) || !ALLOWED_POVS.has(pov) ||
-      !ids) {
+      !container || !pov || !ids) {
       fourStageError("invalid allocation row " + (index + 1));
     }
     const eventIDs = fourStageAllocationEventIDs(ids, events);
@@ -2362,11 +2374,12 @@ export function parseFourStageAllocation(req: OutlineFromRecipeRequest, events: 
     const rawRequirements = reqIDs && reqIDs !== "-" ? reqIDs.split(",").map((id) => id.trim()) : [];
     const mappedRequirements = [...new Set(rawRequirements.filter((id) => requirements.has(id)))];
     const normalizedFunction = arcRoleContract(req.arcTemplate.beats[beat], req.arcTemplate.name).allowedFunctions.includes(fn as DramaticFunction) ? fn : "";
-    if (ids.split(",").length !== eventIDs.length || /[-–—]/.test(ids) ||
+    if (rawContainer !== container || rawPOV !== pov ||
+      ids.split(",").length !== eventIDs.length || /[-–—]/.test(ids) ||
       rawRequirements.length !== mappedRequirements.length || (fn && fn !== "-" && !normalizedFunction)) {
       metadataDiagnostics?.normalizedRows.push(index + 1);
     }
-    return { sectionID: allocationSectionID(index), beat, container: container as FourStageSlot["container"], pov,
+    return { sectionID: allocationSectionID(index), beat, container, pov,
       title, eventIDs, function: normalizedFunction, requirements: mappedRequirements };
   });
   if (!slots.length || slots.length > MAX_PLANNED_SECTIONS || slots.some((slot, i) => i > 0 && slot.beat < slots[i - 1].beat)) {
@@ -2452,12 +2465,12 @@ export function resolveFourStageAllocation(req: OutlineFromRecipeRequest, events
     const beat = validBeats ? proposedBeats[i] : fallbackBeats[Math.floor(i * fallbackBeats.length / count)];
     const title = row?.[3] ?? "";
     const preferred = ids.length >= 4 ? "chapter" : ids.length === 3 ? "sceneSequence" : ids.length === 2 ? "setPiece" : "developedScene";
-    const container = (NOVEL_LEAF_CONTAINERS as readonly string[]).includes(row?.[1] ?? "") ? row![1] as FourStageSlot["container"] : preferred;
+    const container = canonicalFourStageAllocationLabel(row?.[1], NOVEL_LEAF_CONTAINERS) ?? preferred;
     const normalizedFunction = row && arcRoleContract(req.arcTemplate.beats[beat], req.arcTemplate.name).allowedFunctions.includes(row[5] as DramaticFunction)
       ? row[5] : "";
     const rawRequirements = (row?.[6] ?? "").split(",").map((id) => id.trim()).filter(Boolean);
     return { sectionID: allocationSectionID(i), beat, title, container,
-      pov: ALLOWED_POVS.has(row?.[2] ?? "") ? row![2] : "thirdPersonLimited",
+      pov: canonicalFourStageAllocationLabel(row?.[2], ALLOWED_POVS) ?? "thirdPersonLimited",
       eventIDs: ids, function: normalizedFunction, requirements: [...new Set(rawRequirements.filter((id) => required.has(id)))] };
   });
   // Adjust only container labels, not events. Prefer the smallest change
