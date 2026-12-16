@@ -186,7 +186,7 @@ struct ProjectDetailView: View {
     @State private var generationModelError: String?
     @State private var showChapterConfirm = false
     @State private var selectedBudgetPreset: BudgetPreset = .defaultPreset
-    @AppStorage("cathedralos.generation.selectedModelID") private var selectedModelId: String = "gpt-5.6-luna"
+    @AppStorage(GenerationModelSelectionPolicy.prosePreferenceKey) private var selectedModelId = GenerationModelSelectionPolicy.defaultProseModelID
 
     @AppStorage("cathedralos.firstGenerateCompleted") private var firstGenerateCompleted = false
 
@@ -1872,7 +1872,7 @@ struct ProjectDetailView: View {
         pendingOutlineGeneration = OutlineGenerationLaunch(
             sectionID: sectionID,
             scope: scope,
-            modelID: selectedModelId
+            modelID: GenerationModelSelectionPolicy.resolvedProseModelID(selectedModelId)
         )
     }
 
@@ -2278,6 +2278,7 @@ struct ProjectDetailView: View {
     @MainActor
     private func loadGenerationModels() async {
         guard !isLoadingGenerationModels else { return }
+        selectedModelId = GenerationModelSelectionPolicy.resolvedProseModelID(selectedModelId)
         generationRequestGeneration += 1
         let requestGeneration = generationRequestGeneration
         isLoadingGenerationModels = true
@@ -2295,13 +2296,7 @@ struct ProjectDetailView: View {
                 generationModelError = "No enabled models are available."
                 return
             }
-            // Migrate the pre-model-picker fallback without overriding an
-            // explicit model choice the user has already made.
-            if selectedModelId.isEmpty || selectedModelId == "gpt-4o-mini" {
-                selectedModelId = models.first(where: { $0.id == "gpt-5.6-luna" })?.id
-                    ?? models.first?.id
-                    ?? "gpt-5.6-luna"
-            } else if !models.contains(where: { $0.id == selectedModelId }) {
+            if !models.contains(where: { $0.id == selectedModelId }) {
                 // Preserve a persisted model identity when the provider is
                 // temporarily unavailable; never silently reinterpret an
                 // existing preference as another provider/model.

@@ -138,6 +138,42 @@ final class OutlinePlanningModelPickerTests: XCTestCase {
         XCTAssertNotNil(options.first(where: { $0.id == "grok-4.3" })?.catalogModel)
     }
 
+    func testProseDefaultMigratesRetiredSelectionsWithoutChangingOutlinePreference() {
+        XCTAssertEqual(GenerationModelSelectionPolicy.defaultProseModelID, "gpt-6-luna")
+        XCTAssertNotEqual(GenerationModelSelectionPolicy.prosePreferenceKey, OutlineSectionsModelCatalog.preferenceKey)
+        XCTAssertEqual(OutlineSectionsModelCatalog.defaultID, "grok-4.7")
+        for retiredID in [nil, "", "gpt-4o-mini", "gpt-5.6-luna"] as [String?] {
+            XCTAssertEqual(GenerationModelSelectionPolicy.resolvedProseModelID(retiredID), "gpt-6-luna")
+        }
+        for explicitID in ["gpt-6-luna", "gpt-6.2-sol", "grok-4.7", "grok-future"] {
+            XCTAssertEqual(GenerationModelSelectionPolicy.resolvedProseModelID(explicitID), explicitID)
+        }
+    }
+
+    func testMigratedProseDefaultDoesNotFallBackWhenLunaIsUnavailable() {
+        let selectedID = GenerationModelSelectionPolicy.resolvedProseModelID("gpt-5.6-luna")
+        let grok = GenerationModelOption(
+            id: "grok-4.7", displayName: "Grok 4.7", description: nil,
+            inputCreditRate: 1, outputCreditRate: 1, minimumChargeCredits: 0.25,
+            maxOutputTokens: nil, sortOrder: 1, provider: "xai", providerModel: "grok-4.7",
+            reasoningEfforts: nil, defaultReasoningEffort: nil,
+            supportsOutline: true, supportsProse: true
+        )
+        XCTAssertFalse(GenerationModelSelectionPolicy.canSubmit(
+            selectedID: selectedID, models: [grok], catalogStatus: "complete", isRefreshing: false
+        ))
+        let luna = GenerationModelOption(
+            id: "gpt-6-luna", displayName: "GPT-6 Luna", description: nil,
+            inputCreditRate: 1, outputCreditRate: 1, minimumChargeCredits: 0.25,
+            maxOutputTokens: nil, sortOrder: 2, provider: "openai", providerModel: "gpt-6-luna",
+            reasoningEfforts: nil, defaultReasoningEffort: nil,
+            supportsOutline: true, supportsProse: true
+        )
+        XCTAssertTrue(GenerationModelSelectionPolicy.canSubmit(
+            selectedID: selectedID, models: [grok, luna], catalogStatus: "complete", isRefreshing: false
+        ))
+    }
+
     func testProseSelectionExcludesModelsThatDoNotSupportProse() {
         let grok = GenerationModelOption(
             id: "grok-4.7", displayName: "Grok 4.7", description: nil,
