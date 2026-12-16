@@ -6,7 +6,9 @@ import {
   actualAiCoverBilling,
   AI_COVER_IMAGE_OUTPUT_TOKENS,
   AI_COVER_MODEL,
+  AiCoverInsufficientCreditsError,
   estimateAiCoverBilling,
+  publicAiCoverReservationFailureMessage,
   reserveAiCoverCredits,
   settleAiCoverCredits,
 } from "./_cover_billing.ts";
@@ -49,6 +51,24 @@ Deno.test("AI cover billing falls back to conservative usage when provider omits
   const billing = actualAiCoverBilling(undefined, undefined, "A short prompt");
   assertEquals(billing.usage.outputTokens, AI_COVER_IMAGE_OUTPUT_TOKENS);
   assertEquals(billing.actualCharge, 20);
+});
+
+Deno.test("AI cover reservation failures use sanitized public messages", () => {
+  const providerFailure = new Error(
+    "AI cover credit reservation failed: SQLSTATE 42501 secret-user-detail",
+  );
+  const sanitized = publicAiCoverReservationFailureMessage(providerFailure);
+  assertEquals(
+    sanitized,
+    "AI cover credit reservation failed. Please try again later.",
+  );
+  assertEquals(sanitized.includes("secret-user-detail"), false);
+  assertEquals(
+    publicAiCoverReservationFailureMessage(
+      new AiCoverInsufficientCreditsError("insufficient_credits"),
+    ),
+    "Not enough credits for an AI-generated cover.",
+  );
 });
 
 Deno.test("AI cover reservation, settlement and telemetry all identify Sunburst", async () => {

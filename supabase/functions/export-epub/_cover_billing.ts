@@ -39,6 +39,13 @@ export class AiCoverInsufficientCreditsError extends Error {
   }
 }
 
+export function publicAiCoverReservationFailureMessage(error: unknown): string {
+  if (error instanceof AiCoverInsufficientCreditsError) {
+    return "Not enough credits for an AI-generated cover.";
+  }
+  return "AI cover credit reservation failed. Please try again later.";
+}
+
 export interface AiCoverBilling {
   usage: GenerationUsage;
   actualCharge: number;
@@ -141,7 +148,8 @@ export async function reserveAiCoverCredits(
     if (message.includes("insufficient_credits")) {
       throw new AiCoverInsufficientCreditsError(message);
     }
-    throw new Error(`AI cover credit reservation failed: ${message}`);
+    // Do not carry provider/database details into the public job error.
+    throw new Error("AI cover credit reservation failed");
   }
 }
 
