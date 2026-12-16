@@ -10199,7 +10199,7 @@ Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", ()
   assertStringIncludes(mustDoPrompt.system, mustDos[1].id + " MUST DO: Three distinct betrayals");
   assertStringIncludes(mustDoPrompt.system, "recurring or quantified requirements across distinct consequential movements");
   assertStringIncludes(mustDoPrompt.system, "If unspecified, follow the recipe and genre without requiring an intimacy milestone");
-  assertStringIncludes(mustDoPrompt.system, "Return story events only, never an audit, requirement IDs or technical metadata");
+  assertStringIncludes(mustDoPrompt.system, "Within the ledger, return story events only, never an audit, requirement IDs or technical metadata");
   assertStringIncludes(creative.system, "within applicable content constraints");
   assertEquals(allocation.system.includes("a character arc need not be a redemption arc"), false);
   assertEquals(packaging.system.includes("a character arc need not be a redemption arc"), false);
@@ -10254,16 +10254,21 @@ Deno.test("four-stage creative continuation preserves complete records and repai
   assertThrows(() => parseFourStageCreative(joinFourStageCreativeContinuation(prefix, "E001 | Duplicate opening | Bad change")));
 });
 
-Deno.test("creative decision summary is optional, bounded and separate from the first narrative", () => {
+Deno.test("creative decision summary is required in the prompt, nonblocking at runtime, bounded and separate from the first narrative", () => {
   const ledger = "E001 | Opening event | Opening change\nE002 | Ending event | Ending change";
   const creative = buildFourStageCreativePrompt(sparseRequest as any, 32000);
   const continuation = buildFourStageCreativeContinuationPrompt(sparseRequest as any, 32000, { completed: ledger, unfinished: "" });
   for (const instruction of ["CREATIVE_DECISION_SUMMARY:", "250 words total", "Narrative direction:", "Procedural content:",
     "Creative restraint:", "Character outcomes:", "Escalation and payoff:", "Prompt influence:", "Other influences:",
-    "do not revise or defend", "omit this diagnostic if space is limited", "not private reasoning"]) {
+    "do not revise or defend", "you must append a single line CREATIVE_DECISION_SUMMARY:",
+    "Include this summary in every completed creative response", "followed by the required closing diagnostic", "not private reasoning"]) {
     assertStringIncludes(creative.system, instruction);
     assertStringIncludes(continuation.system, instruction);
   }
+  for (const prompt of [creative, continuation]) {
+    assertEquals(/optional (?:closing diagnostic|retrospective editorial explanation)|omit this diagnostic/i.test(prompt.system), false);
+  }
+  assertStringIncludes(continuation.system, "then append the required closing diagnostic above");
   for (const prompt of [
     buildFourStageCreativeRefinementPrompt(sparseRequest as any, ledger),
     buildFourStageCreativeRefinementPrompt(sparseRequest as any, ledger, true),
@@ -10404,6 +10409,9 @@ Deno.test("four stage worker preserves creative contract: " + JSON.stringify(tes
       assertEquals(req.usageContext.effectiveRequestConfiguration.outputLimit, 32000);
       assertEquals(req.usageContext.effectiveRequestConfiguration.billingOutputBudget, 32000);
       assertEquals(req.providerOptions.responseFormat, undefined);
+    }
+    if (stage === "creative" || stage === "creative_continuation_001") {
+      assertStringIncludes(req.messages[0].content, "Include this summary in every completed creative response");
     }
     if (stage === "creative_continuation_001") {
       const input = JSON.parse(req.messages[1].content);
