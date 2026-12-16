@@ -147,6 +147,10 @@ Deno.test("AI cover prompt uses story-wide recipe signals", () => {
   assertStringIncludes(prompt, "whole story");
   assertStringIncludes(prompt, "unforgettable visual metaphor");
   assertStringIncludes(prompt, "distinctive commercial cover");
+  assertStringIncludes(
+    prompt,
+    "Favor original symbolic artwork that captures the story’s themes and atmosphere without depicting recognizable public figures.",
+  );
   assertStringIncludes(prompt, "Avoid watercolor, pastel wash");
   assertStringIncludes(
     prompt,
