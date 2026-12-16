@@ -17,7 +17,7 @@ struct QuickStoryView: View {
     let creditStateService: any CreditStateServiceProtocol
     let onBuildIntoNovel: () -> Void
 
-    @AppStorage("cathedralos.generation.selectedModelID") private var selectedModelId = "gpt-5.6-luna"
+    @AppStorage(GenerationModelSelectionPolicy.prosePreferenceKey) private var selectedModelId = GenerationModelSelectionPolicy.defaultProseModelID
     @State private var idea = ""
     @State private var tone = ""
     @State private var selectedContainer: Container = .shortStory
@@ -126,6 +126,7 @@ struct QuickStoryView: View {
         }
         .tint(CathedralTheme.Colors.accent)
         .task {
+            selectedModelId = GenerationModelSelectionPolicy.resolvedProseModelID(selectedModelId)
             idea = project.summary
             await performEstimate()
         }
