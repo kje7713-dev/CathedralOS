@@ -1999,6 +1999,7 @@ const CREATIVE_DECISION_SUMMARY_WORD_CAP = 250;
 const CREATIVE_DECISION_SUMMARY_PROMPT = `## Required closing diagnostic (after the complete story)
 After the last complete event record, you must append a single line CREATIVE_DECISION_SUMMARY: followed by a concise editorial decision summary of at most 250 words total. Include this summary in every completed creative response; complete the narrative before writing it. No closing tag or rigid schema is required. Describe the narrative actually generated, not private reasoning, and do not revise or defend it in response to these questions.
 Cover these concerns:
+- Premise fidelity: did you follow the author's premise as supplied, or did you change, reinterpret, replace or contradict any part of it? If anything changed, identify what changed and why. If nothing changed, say so explicitly.
 - Narrative direction: how you interpreted the author's premise and intended reader experience, and why you selected this narrative direction and conflicts.
 - Procedural content: what motivated any institutional, administrative, investigative or logistical activity.
 - Creative restraint: what influenced the level of absurdity, audacity, irreverence and unconventionality.
