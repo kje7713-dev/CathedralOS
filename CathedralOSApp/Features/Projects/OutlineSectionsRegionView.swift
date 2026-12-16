@@ -1595,8 +1595,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
                     runOutlineError = nil
                     generationTarget = OutlineGenerationTarget(
                         section: section,
-                        outlineID: outline.id,
-                        modelID: preferredOutlineModelID
+                        outlineID: outline.id
                     )
                     DiagnosticLog.write("tap: outlineID=\(outline.id.uuidString.prefix(8)) sectionID=\(section.id.uuidString.prefix(8))")
                 }
@@ -1766,8 +1765,7 @@ visibleSectionIDs=\(sectionsOrder.map(\.id))
         generationTarget = OutlineGenerationTarget(
             section: first,
             outlineID: outline.id,
-            initialScope: "from_here",
-            modelID: preferredOutlineModelID
+            initialScope: "from_here"
         )
         runOutlineError = nil
     }
@@ -2545,7 +2543,7 @@ struct KickoffConfirmationSheet: View {
     @State private var hasLoadedModels = false
     @State private var catalogStatus: String?
     @State private var catalogFailure: String?
-    @AppStorage(OutlineSectionsModelCatalog.preferenceKey) private var rememberedModelID = OutlineSectionsModelCatalog.defaultID
+    @AppStorage(GenerationModelSelectionPolicy.prosePreferenceKey) private var rememberedModelID = GenerationModelSelectionPolicy.defaultProseModelID
 
     // Coherence v2 (2026-08-20): pre-gen coherence check REMOVED.
     // The check is now user-initiated via the "Check for inconsistencies"
@@ -2791,15 +2789,16 @@ struct KickoffConfirmationSheet: View {
         self.onCancel = onCancel
         self._generationModels = State(initialValue: [])
         self._selectedScope = State(initialValue: initialScope ?? (section.parent == nil ? "chapter" : "single"))
-        // Preserve an explicit identity even when it is not in the known local
-        // catalog. The server remains the authority; the UI must not silently
-        // reinterpret it as Luna.
-        let initialModel = GenerationModelSelectionPolicy.preserveExplicitID(
-            modelID,
-            rememberedID: UserDefaults.standard.string(
-                forKey: OutlineSectionsModelCatalog.preferenceKey
-            ) ?? OutlineSectionsModelCatalog.defaultID,
-            defaultID: OutlineSectionsModelCatalog.defaultID
+        // Writing has its own preference, independent of outline planning.
+        // Only retired prose defaults are migrated; other explicit IDs are kept.
+        let initialModel = GenerationModelSelectionPolicy.resolvedProseModelID(
+            GenerationModelSelectionPolicy.preserveExplicitID(
+                modelID,
+                rememberedID: UserDefaults.standard.string(
+                    forKey: GenerationModelSelectionPolicy.prosePreferenceKey
+                ) ?? GenerationModelSelectionPolicy.defaultProseModelID,
+                defaultID: GenerationModelSelectionPolicy.defaultProseModelID
+            )
         )
         self._selectedModelId = State(initialValue: initialModel)
         self._runEstimate = State(initialValue: nil)
@@ -2836,6 +2835,9 @@ struct KickoffConfirmationSheet: View {
     @MainActor
     private func loadModelsAndEstimate() async {
         guard !isEstimating else { return }
+        // Persist only the retired prose preference migration, not an
+        // unconfirmed model choice from this sheet.
+        rememberedModelID = GenerationModelSelectionPolicy.resolvedProseModelID(rememberedModelID)
         hasLoadedModels = false
         catalogStatus = nil
         catalogFailure = nil
