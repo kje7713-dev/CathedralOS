@@ -10199,7 +10199,7 @@ Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", ()
   assertStringIncludes(mustDoPrompt.system, mustDos[1].id + " MUST DO: Three distinct betrayals");
   assertStringIncludes(mustDoPrompt.system, "recurring or quantified requirements across distinct consequential movements");
   assertStringIncludes(mustDoPrompt.system, "If unspecified, follow the recipe and genre without requiring an intimacy milestone");
-  assertStringIncludes(mustDoPrompt.system, "Return story events only, never an audit, requirement IDs or technical metadata");
+  assertStringIncludes(mustDoPrompt.system, "Within the ledger, return story events only, never an audit, requirement IDs or technical metadata");
   assertStringIncludes(creative.system, "within applicable content constraints");
   assertEquals(allocation.system.includes("a character arc need not be a redemption arc"), false);
   assertEquals(packaging.system.includes("a character arc need not be a redemption arc"), false);
