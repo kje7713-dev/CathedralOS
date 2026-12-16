@@ -317,6 +317,28 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         )
     }
 
+    func testContextualArticlesOverrideTheirLexiconEntries() {
+        let lexicon = KokoroUSLexicon(entries: [
+            "the": "ði",
+            "a": "eɪ",
+            "station": "stˈeɪʃən",
+            "room": "ɹˈuːm",
+        ])
+
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "the", nextWord: "station", lexicon: lexicon
+            ),
+            "ðə"
+        )
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "a", nextWord: "room", lexicon: lexicon
+            ),
+            "ə"
+        )
+    }
+
     func testTheUsesStrongFormBeforeVowelSound() {
         let lexicon = KokoroUSLexicon(entries: ["old": "ˈOld"])
 

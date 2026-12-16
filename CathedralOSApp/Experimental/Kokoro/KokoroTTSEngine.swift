@@ -1308,12 +1308,6 @@ enum KokoroContextualPronunciation {
         lexicon: KokoroUSLexicon
     ) -> String? {
         let normalizedWord = word.lowercased()
-        // Exact lexicon entries are authoritative, including contractions such
-        // as “it's”; only derive a possessive pronunciation when the complete
-        // token is not already present in the lexicon.
-        if let exactPronunciation = lexicon.pronunciation(for: word) {
-            return exactPronunciation
-        }
         if let possessive = possessivePronunciation(for: word, lexicon: lexicon) {
             return possessive
         }
@@ -1354,6 +1348,12 @@ enum KokoroContextualPronunciation {
         lexicon: KokoroUSLexicon
     ) -> String? {
         guard word.hasSuffix("'s") || word.hasSuffix("'S") else { return nil }
+        // Exact lexicon entries are authoritative, including contractions such
+        // as “it's”; only derive a possessive pronunciation when the complete
+        // token is not already present in the lexicon.
+        if let exactPronunciation = lexicon.pronunciation(for: word) {
+            return exactPronunciation
+        }
         let base = String(word.dropLast(2))
         guard !base.isEmpty, let basePronunciation = lexicon.pronunciation(for: base) else {
             return nil
