@@ -36,6 +36,7 @@ import {
 } from "./_metadata.ts";
 import {
   buildCoverPrompt,
+  coverFailureDiagnostics,
   type CoverResult,
   generateOrFetchCover,
   publicExportFailureMessage,
@@ -474,6 +475,7 @@ async function processJob(
         status: "failed_validation",
         completed_at: new Date().toISOString(),
         error_message: publicExportFailureMessage(err),
+        diagnostics: coverFailureDiagnostics(err),
       });
       return;
     }

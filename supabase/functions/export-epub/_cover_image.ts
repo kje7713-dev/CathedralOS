@@ -12,7 +12,9 @@ import type { ExportRequest } from "./_metadata.ts";
 import type { ProjectOutline } from "./_section_walker.ts";
 import {
   actualAiCoverBilling,
-  AI_COVER_IMAGE_OUTPUT_TOKENS,
+  AI_COVER_MODEL,
+  AI_COVER_QUALITY,
+  AI_COVER_SIZE,
   type AiCoverBilling,
 } from "./_cover_billing.ts";
 
@@ -21,13 +23,35 @@ export interface CoverResult {
   billing?: AiCoverBilling;
 }
 
+export class AiCoverGenerationError extends Error {
+  constructor(cause: unknown) {
+    super("AI cover generation failed", { cause });
+    this.name = "AiCoverGenerationError";
+  }
+}
+
+// Keep the legacy terminal job status understood by installed iOS builds,
+// but identify cover failures separately from actual EPUBCheck diagnostics.
+export function coverFailureDiagnostics(error: unknown) {
+  return error instanceof AiCoverGenerationError
+    ? [{
+      severity: "error",
+      code: "AI_COVER_GENERATION_FAILED",
+      message: publicExportFailureMessage(error),
+    }]
+    : undefined;
+}
+
 export function publicExportFailureMessage(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
   const normalized = raw.toLowerCase();
-  if (normalized.includes("image generation") ||
-      normalized.includes("gpt-image") ||
-      normalized.includes("image_generation_user_error") ||
-      normalized.includes("invalid_value")) {
+  if (
+    error instanceof AiCoverGenerationError ||
+    normalized.includes("image generation") ||
+    normalized.includes("gpt-image") ||
+    normalized.includes("image_generation_user_error") ||
+    normalized.includes("invalid_value")
+  ) {
     return "AI cover generation is temporarily unavailable. Try again later or choose an uploaded cover.";
   }
   return "Export failed. Please try again.";
@@ -62,14 +86,18 @@ export async function generateOrFetchCover(
 
   // Path B: OpenAI image generation
   if (req.cover_image_ai_generate) {
-    return await generateCoverWithDallE(outline, req.book_title);
+    try {
+      return await generateCoverWithOpenAI(outline, req.book_title);
+    } catch (error) {
+      throw new AiCoverGenerationError(error);
+    }
   }
 
   // Path C: no cover
   return null;
 }
 
-async function generateCoverWithDallE(
+async function generateCoverWithOpenAI(
   outline: ProjectOutline,
   bookTitle: string,
 ): Promise<CoverResult> {
@@ -78,7 +106,7 @@ async function generateCoverWithDallE(
 
   const prompt = buildCoverPrompt(outline, bookTitle);
 
-  const model = Deno.env.get("OPENAI_IMAGE_MODEL") ?? "gpt-image-1.5";
+  const model = AI_COVER_MODEL;
 
   const response = await fetch("https://api.openai.com/v1/images/generations", {
     method: "POST",
@@ -90,8 +118,9 @@ async function generateCoverWithDallE(
       model,
       prompt,
       n: 1,
-      size: "1024x1536",
-      quality: "high",
+      size: AI_COVER_SIZE,
+      quality: AI_COVER_QUALITY,
+      background: "opaque",
       output_format: "jpeg",
     }),
   });
@@ -105,7 +134,12 @@ async function generateCoverWithDallE(
 
   const result = await response.json() as {
     data?: Array<{ url?: string; b64_json?: string }>;
-    usage?: { input_tokens?: number; output_tokens?: number };
+    usage?: {
+      input_tokens?: number;
+      output_tokens?: number;
+      input_tokens_details?: { text_tokens?: number };
+      output_tokens_details?: { image_tokens?: number };
+    };
   };
   const image = result.data?.[0];
   if (!image) {
@@ -121,8 +155,10 @@ async function generateCoverWithDallE(
     return {
       bytes,
       billing: actualAiCoverBilling(
-        result.usage?.input_tokens,
-        result.usage?.output_tokens ?? AI_COVER_IMAGE_OUTPUT_TOKENS,
+        result.usage?.input_tokens_details?.text_tokens ??
+          result.usage?.input_tokens,
+        result.usage?.output_tokens_details?.image_tokens ??
+          result.usage?.output_tokens,
         prompt,
       ),
     };
@@ -141,8 +177,10 @@ async function generateCoverWithDallE(
   return {
     bytes,
     billing: actualAiCoverBilling(
-      result.usage?.input_tokens,
-      result.usage?.output_tokens ?? AI_COVER_IMAGE_OUTPUT_TOKENS,
+      result.usage?.input_tokens_details?.text_tokens ??
+        result.usage?.input_tokens,
+      result.usage?.output_tokens_details?.image_tokens ??
+        result.usage?.output_tokens,
       prompt,
     ),
   };
