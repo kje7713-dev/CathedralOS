@@ -144,6 +144,7 @@ import {
   FOUR_STAGE_EXPANSION_MODEL,
   FOUR_STAGE_CONTRACT_VERSION,
   buildFourStageCreativePrompt,
+  splitFourStageCreativeResponse,
   buildFourStageCreativeRefinementPrompt,
   selectFourStageRefinedLedger,
   normalizeFourStageCreative,
@@ -10253,6 +10254,59 @@ Deno.test("four-stage creative continuation preserves complete records and repai
   assertThrows(() => parseFourStageCreative(joinFourStageCreativeContinuation(prefix, "E001 | Duplicate opening | Bad change")));
 });
 
+Deno.test("creative decision summary is optional, bounded and separate from the first narrative", () => {
+  const ledger = "E001 | Opening event | Opening change\nE002 | Ending event | Ending change";
+  const creative = buildFourStageCreativePrompt(sparseRequest as any, 32000);
+  const continuation = buildFourStageCreativeContinuationPrompt(sparseRequest as any, 32000, { completed: ledger, unfinished: "" });
+  for (const instruction of ["CREATIVE_DECISION_SUMMARY:", "250 words total", "Narrative direction:", "Procedural content:",
+    "Creative restraint:", "Character outcomes:", "Escalation and payoff:", "Prompt influence:", "Other influences:",
+    "do not revise or defend", "omit this diagnostic if space is limited", "not private reasoning"]) {
+    assertStringIncludes(creative.system, instruction);
+    assertStringIncludes(continuation.system, instruction);
+  }
+  for (const prompt of [
+    buildFourStageCreativeRefinementPrompt(sparseRequest as any, ledger),
+    buildFourStageCreativeRefinementPrompt(sparseRequest as any, ledger, true),
+    buildFourStageAllocationPrompt(sparseRequest as any, parseFourStageCreative(ledger)),
+  ]) assertEquals((prompt.system + prompt.user).includes("CREATIVE_DECISION_SUMMARY:"), false);
+
+  const rationale = "The narrative explores rivalry rather than administrative resolution.";
+  for (const [raw, status, finish, truncated] of [
+    [ledger, "missing", "stop", false],
+    [ledger + "\nCREATIVE_DECISION_SUMMARY:\n" + rationale, "captured", "stop", false],
+    [ledger + "\n**Creative Decision Summary:** " + rationale, "captured", "stop", false],
+    [ledger + "\nCREATIVE_DECISION_SUMMARY:", "empty", "stop", false],
+    [ledger + "\n" + rationale, "unmarked", "stop", false],
+    [ledger + "\nCREATIVE_DECISION_SUMMARY:\n" + rationale, "captured", "length", true],
+    [ledger + "\nCREATIVE_DECISION_SUMM", "empty", "length", true],
+  ] as const) {
+    const split = splitFourStageCreativeResponse(raw, finish);
+    assertEquals(split.ledger, ledger);
+    assertEquals(split.diagnostic.status, status);
+    assertEquals(split.diagnostic.truncated, truncated);
+    assertEquals(parseFourStageCreative(split.ledger), parseFourStageCreative(ledger));
+    assertEquals(normalizeFourStageCreative(split.ledger), parseFourStageCreative(ledger));
+    assertEquals(split.footerStarted, status === "captured" || status === "empty");
+    if (status === "captured" || status === "unmarked") assertEquals(split.diagnostic.summary, rationale);
+  }
+  const long = Array.from({ length: 300 }, (_, i) => "word" + i).join(" ");
+  const capped = splitFourStageCreativeResponse(ledger + "\nCREATIVE_DECISION_SUMMARY:\n" + long);
+  assertEquals(capped.diagnostic.wordCount, 250);
+  assertEquals(capped.diagnostic.capped, true);
+  assertEquals(capped.diagnostic.summary, long.split(" ").slice(0, 250).join(" "));
+  assertEquals(capped.ledger, ledger);
+  // A missing footer cannot hide a malformed event or interior invalid row.
+  const malformedEvent = ledger + "\nE003 | Unfinished";
+  const interior = "E001 | Opening event | Opening change\nUnrecognized interior row\nE002 | Ending event | Ending change";
+  assertEquals(splitFourStageCreativeResponse(malformedEvent, "length").ledger, malformedEvent);
+  assertThrows(() => normalizeFourStageCreative(splitFourStageCreativeResponse(malformedEvent, "stop").ledger));
+  assertThrows(() => normalizeFourStageCreative(splitFourStageCreativeResponse(interior, "stop").ledger));
+  const malformedFooter = splitFourStageCreativeResponse(ledger + "\nCREATIVE_DECISION_SUMMARY:\nE001 | Editorial rationale | Not a story event");
+  assertEquals(malformedFooter.ledger, ledger);
+  assertEquals(malformedFooter.footerStarted, true);
+  assertEquals(malformedFooter.diagnostic.summary, "E001 | Editorial rationale | Not a story event");
+});
+
 Deno.test("paid V4 length-truncated raw creative is eligible for explicit reconnect only", () => {
   const partial = { content: "E001 | Event | Change\nE002 | Partial", hash: "hash", attemptKey: "paid-attempt", finishReason: "length" };
   const row = { status: "failed", error_code: "provider_output_exhausted", credit_cost_charged: 1.31,
@@ -10279,9 +10333,16 @@ for (const testCase of [
   { effort: "high", creativeID: "gpt-6-luna", truncated: true, legacy: false },
   { effort: "high", creativeID: "gpt-6-luna", truncated: true, legacy: true },
   { effort: "medium", creativeID: "gpt-6.2-sol", truncated: false, legacy: false, priorExpansion: true },
+  { effort: "medium", creativeID: "gpt-6.2-sol", truncated: false, legacy: false, summaryMode: "captured" },
+  { effort: "medium", creativeID: "gpt-6-luna", truncated: false, legacy: false, summaryMode: "truncated_footer" },
+  { effort: "medium", creativeID: "gpt-6.2-sol", truncated: false, legacy: false, summaryMode: "empty" },
+  { effort: "medium", creativeID: "gpt-6.2-sol", truncated: false, legacy: false, summaryMode: "unmarked" },
+  { effort: "medium", creativeID: "gpt-6.2-sol", truncated: true, legacy: false, summaryMode: "continuation" },
+  { effort: "medium", creativeID: "gpt-6.2-sol", truncated: true, legacy: false, summaryMode: "continuation_truncated_footer" },
 ] as const) {
 Deno.test("four stage worker preserves creative contract: " + JSON.stringify(testCase), async () => {
   const { effort, creativeID, truncated, legacy } = testCase;
+  const summaryMode = "summaryMode" in testCase ? testCase.summaryMode : undefined;
   const priorExpansion = legacy || ("priorExpansion" in testCase && testCase.priorExpansion);
   const full = await executableWorkerBody();
   const body = { ...full, planningPath: "legacy_v1", requestedFormat: "shortStory", modelID: creativeID,
@@ -10311,6 +10372,10 @@ Deno.test("four stage worker preserves creative contract: " + JSON.stringify(tes
   const required = deriveRecipeObligations(body.recipe).filter((r) => r.required).map((r) => r.id).join(",") || "-";
   const creative = "E001 | Opening event | Opening change\nE002 | Ending event | Ending change";
   const partial = "E001 | Opening event | Opening change\nE002 | Ending";
+  const rationale = "Retrospective diagnostic only: TEST_PRIVATE_CREATIVE_RATIONALE";
+  const footer = summaryMode === "empty" ? "\nCREATIVE_DECISION_SUMMARY:" :
+    summaryMode === "unmarked" ? "\n" + rationale :
+    summaryMode ? "\nCREATIVE_DECISION_SUMMARY:\n" + rationale : "";
   if (legacy) {
     const action = "outline-suggestions-delegated-creative";
     const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(partial))),
@@ -10353,13 +10418,18 @@ Deno.test("four stage worker preserves creative contract: " + JSON.stringify(tes
       if (!priorExpansion) assertStringIncludes(req.messages[0].content, "correct the largest differences");
     }
     if (stage === "allocation") assertEquals(JSON.parse(req.messages[1].content).events, parseFourStageCreative(legacy || effort === "low" ? creative : revised));
-    const raw = stage === "creative" ? (truncated ? partial : creative)
-      : stage === "creative_continuation_001" ? "E002 | Ending event | Ending change"
+    if (stage !== "creative" && stage !== "creative_continuation_001") {
+      assertEquals(req.messages.some((message: any) => message.content.includes("TEST_PRIVATE_CREATIVE_RATIONALE") ||
+        message.content.includes("CREATIVE_DECISION_SUMMARY:")), false);
+    }
+    const raw = stage === "creative" ? (truncated ? partial : creative + footer)
+      : stage === "creative_continuation_001" ? "E002 | Ending event | Ending change" + (summaryMode?.startsWith("continuation") ? footer : "")
       : stage === "creative_refinement" ? (effort === "low" ? "malformed rewrite" : revised)
       : stage === "allocation" ? allocation : stage === "packaging" ? (effort === "low" ? JSON.stringify(slots.slice(0, 1)) : JSON.stringify(slots))
       : JSON.stringify(slots.map((slot, i) => ({ sectionID: slot.sectionID, movements: [{ beforeEventID: slot.eventIDs[0],
         event: "New supporting event " + i, change: "New supporting change " + i }] })));
-    const provider = { content: raw, finishReason: stage === "creative" && truncated ? "length" : "stop" };
+    const provider = { content: raw, finishReason: (stage === "creative" && (truncated || summaryMode === "truncated_footer")) ||
+      (stage === "creative_continuation_001" && summaryMode === "continuation_truncated_footer") ? "length" : "stop" };
     await req.beforeValidation(provider, { attemptKey: req.action, attemptID: req.action });
     assertEquals(db.row.planning_state["delegatedRawArtifact_" + stage][0].content, raw);
     assertEquals(db.row.planning_state["delegatedArtifact_" + stage], undefined);
@@ -10382,6 +10452,17 @@ Deno.test("four stage worker preserves creative contract: " + JSON.stringify(tes
     ...(legacy ? [] : ["outline-suggestions-delegated-creative_refinement"]),
     "outline-suggestions-delegated-allocation", "outline-suggestions-delegated-packaging",
     ...(priorExpansion ? ["outline-suggestions-delegated-expansion_001"] : [])]);
+  const diagnostic = db.row.planning_state.creativeDecisionSummary;
+  assertEquals(diagnostic.status, summaryMode === "empty" ? "empty" :
+    summaryMode === "unmarked" ? "unmarked" : summaryMode ? "captured" : "missing");
+  assertEquals(diagnostic.summary, summaryMode && summaryMode !== "empty" ? rationale : "");
+  assertEquals(diagnostic.truncated, summaryMode === "truncated_footer" || summaryMode === "continuation_truncated_footer");
+  assertEquals(diagnostic.modelID, creativeID);
+  const sourceStage = truncated ? "creative_continuation_001" : "creative";
+  assertEquals(diagnostic.sourceStage, sourceStage);
+  assertEquals(diagnostic.attemptKey, "outline-suggestions-delegated-" + sourceStage);
+  assertEquals(diagnostic.artifactHash, db.row.planning_state["delegatedRawArtifact_" + sourceStage][0].hash);
+  assertEquals(JSON.stringify(db.row.suggestions).includes("TEST_PRIVATE_CREATIVE_RATIONALE"), false);
   if (truncated) {
     assertEquals(db.row.diagnostics.fourStageCreativeContinuation, true);
     assertEquals(db.row.planning_state.delegatedRawArtifact_creative[0].content, partial);
