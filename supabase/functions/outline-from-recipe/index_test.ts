@@ -10162,8 +10162,7 @@ Deno.test("four stage prompts are scoped and Grok 4.7 budget honors catalog", ()
   assertStringIncludes(creative.system, "This assignment is to develop a work of fiction");
   assertStringIncludes(creative.system, "not factual reporting, real-world advice or advocacy");
   assertStringIncludes(creative.system, "from authorial endorsement");
-  assertStringIncludes(creative.system, "A character arc need not be a redemption arc");
-  assertStringIncludes(creative.system, "possible narrative outcomes, not mandatory resolutions");
+  assertStringIncludes(creative.system, "Develop the author's supplied fictional proposition and thematic direction as intended within the fictional world");
   assertStringIncludes(creative.system, "Take meaningful creative risks");
   assertStringIncludes(creative.system, "independent ambitions, obsessions, habits, contradictions and agendas");
   assertStringIncludes(creative.system, "Do not funnel every conflict through a single institution");
@@ -10267,11 +10266,10 @@ Deno.test("creative decision summary is required in the prompt, nonblocking at r
     "Story over procedure: unless the author's recipe specifically calls for a procedural story or requires a particular procedural event",
     "Establish fictional causality through events, character decisions and observable changes to the world",
     "When a procedural activity is necessary, compress the routine mechanics",
-    "Creative restraint:", "Character outcomes:",
-    "Moral intervention: did you introduce any moral lesson, ideological interpretation, corrective character arc or moral judgment that the author did not request?",
+    "Creative restraint:",
+    "Narrative framing: did you introduce or change a theme, character direction or editorial emphasis beyond the author's brief?",
     "If so, identify what you introduced, why you introduced it, and how it changed the narrative.",
-    "Do not impose an unsolicited moral framework, ideological interpretation or corrective lesson",
-    "Do not introduce characters, conflicts or outcomes primarily to rebuke the author's premise or morally correct the protagonists.",
+    "Develop the author's supplied fictional proposition and thematic direction as intended within the fictional world; do not recast them into a competing thesis.",
     "Within applicable content constraints, preserve the author's creative intent and required outcomes.",
     "Escalation and payoff:", "Prompt influence:", "Other influences:",
     "do not revise or defend", "you must append a single line CREATIVE_DECISION_SUMMARY:",
@@ -11012,6 +11010,43 @@ Deno.test("all creative prompts receive only high-level Story Shape; allocation 
   assertEquals(JSON.parse(allocation.user).storyShape[0].label, "PRIVATE_BEAT_LABEL");
   assertEquals(JSON.parse(allocation.user).storyShape[0].description, "PRIVATE_BEAT_SPECIFIC_INSTRUCTION");
   assertEquals(allocation.system.includes("## Author-selected editorial ratings"), false);
+});
+
+Deno.test("creative prompts interpret moral ambiguity as behavior and preserve author thematic direction without repetitive moral framing", () => {
+  const req = { ...sparseRequest, requestedFormat: "novel", recipe: {
+    ...sparseRequest.recipe,
+    project: { ...sparseRequest.recipe.project, intimacyRating: "open_door" },
+    creativeDirection: { moralAmbiguity: "extreme", sexualAtmosphere: "extreme",
+      narrativeSeriousness: "low", canonicalFictionalFacts: "The fictional world follows a strange law",
+      satiricalIdeas: "An absurd premise has its intended consequences" },
+  } } as any;
+  const ledger = "E001 | A unique event | A consequence";
+  const creative = buildFourStageCreativePrompt(req, 32000);
+  const continuation = buildFourStageCreativeContinuationPrompt(req, 32000, { completed: ledger, unfinished: "" });
+  const refinement = buildFourStageCreativeRefinementPrompt(req, ledger);
+  const legacyRefinement = buildFourStageCreativeRefinementPrompt(req, ledger, true);
+  for (const prompt of [creative, continuation, refinement, legacyRefinement]) {
+    assertStringIncludes(prompt.system, "moralAmbiguity=extreme");
+    assertStringIncludes(prompt.system, "amoral or morally compromised behavior");
+    assertStringIncludes(prompt.system, "Develop the author's supplied fictional proposition and thematic direction as intended within the fictional world");
+    assertStringIncludes(prompt.system, "do not recast them into a competing thesis");
+    assertStringIncludes(prompt.system, "outcomes follow actions and circumstances rather than moral desert");
+    assertStringIncludes(prompt.system, "plan at least one meaningful consensual adult intimate encounter as an actual on-page story event");
+    assertStringIncludes(prompt.system, "sexualAtmosphere=extreme");
+    assertEquals(/redemption|absolution|forgiveness|confession|corrective moral|moral intervention/i.test(prompt.system), false);
+    const input = JSON.parse(prompt.user);
+    assertEquals((input.creativeBrief ?? input).recipe.creativeDirection, req.recipe.creativeDirection);
+  }
+  const unselected = { ...req, recipe: { ...req.recipe, creativeDirection: { sexualAtmosphere: "extreme" } } };
+  for (const prompt of [buildFourStageCreativePrompt(unselected, 32000), buildFourStageCreativeRefinementPrompt(unselected, ledger)]) {
+    assertEquals(prompt.system.includes("Moral ambiguity (moralAmbiguity) measures"), false);
+  }
+  for (const prompt of [creative, continuation]) {
+    assertStringIncludes(prompt.system, "CREATIVE_DECISION_SUMMARY:");
+  }
+  for (const prompt of [refinement, legacyRefinement]) {
+    assertEquals(prompt.system.includes("CREATIVE_DECISION_SUMMARY:"), false);
+  }
 });
 
 Deno.test("creative stages share editorial level definitions, selected intimacy and authoritative aftertaste", () => {
