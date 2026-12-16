@@ -36,13 +36,14 @@ import {
 } from "./_metadata.ts";
 import {
   buildCoverPrompt,
+  coverFailureDiagnostics,
   type CoverResult,
   generateOrFetchCover,
   publicExportFailureMessage,
 } from "./_cover_image.ts";
 import {
-  AiCoverInsufficientCreditsError,
   estimateAiCoverBilling,
+  publicAiCoverReservationFailureMessage,
   refundAiCoverCredits,
   reserveAiCoverCredits,
   settleAiCoverCredits,
@@ -243,9 +244,7 @@ async function processJob(
             );
             aiCoverReserved = true;
           } catch (err) {
-            const message = err instanceof AiCoverInsufficientCreditsError
-              ? "Not enough credits for an AI-generated cover."
-              : String(err);
+            const message = publicAiCoverReservationFailureMessage(err);
             await updateJobStatus(supabaseAdmin, jobId, {
               status: "failed_validation",
               completed_at: new Date().toISOString(),
@@ -474,6 +473,7 @@ async function processJob(
         status: "failed_validation",
         completed_at: new Date().toISOString(),
         error_message: publicExportFailureMessage(err),
+        diagnostics: coverFailureDiagnostics(err),
       });
       return;
     }

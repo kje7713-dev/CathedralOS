@@ -45,6 +45,9 @@ import {
   type ValidationResult,
 } from "./_validator_client.ts";
 import { createJob, updateJobStatus, getJob } from "./_job_status.ts";
+// The hosted export test workflow runs this entry point explicitly.
+import "./_cover_billing_test.ts";
+import "./_cover_image_test.ts";
 
 // ---------------------------------------------------------------------------
 // Test fixtures

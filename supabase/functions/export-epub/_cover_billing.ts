@@ -12,18 +12,22 @@ import {
   type PricingSnapshot,
 } from "../generate-story/_generation_models.ts";
 
-// gpt-image-1.5 charges image output as specialized image tokens. These are
-// the documented token counts for the current cover request (1024x1536/high).
-export const AI_COVER_MODEL = "gpt-image-1.5";
+// Keep the requested model and fixed-product billing contract together. A
+// stale OPENAI_IMAGE_MODEL secret must not select a retired/unpriced model.
+export const AI_COVER_MODEL = "gpt-image-2.6-sunburst";
 export const AI_COVER_SIZE = "1024x1536";
 export const AI_COVER_QUALITY = "high";
-export const AI_COVER_IMAGE_OUTPUT_TOKENS = 6240;
+// Planning estimate for a high-quality 1024x1536 Sunburst image, rounded up
+// from the published calculator/observed estimate (~1,372 image tokens).
+// Actual provider usage takes precedence; this is not an output-token limit.
+export const AI_COVER_IMAGE_OUTPUT_TOKENS = 1400;
 
 // OpenAI pricing is USD per 1M tokens. The customer-facing rates below use
 // the shared Cathedral credit denomination. The image
 // cover remains a separate fixed-price product until it is catalog-backed.
 const AI_COVER_TEXT_INPUT_USD_PER_1M = 5;
-const AI_COVER_IMAGE_OUTPUT_USD_PER_1M = 40;
+// https://developers.openai.com/api/docs/models/gpt-image-2.6-sunburst
+const AI_COVER_IMAGE_OUTPUT_USD_PER_1M = 30;
 const AI_COVER_BILLING_MULTIPLIER = 2;
 const AI_COVER_CREDIT_VALUE_USD = DEFAULT_PRICING.creditValueUsd;
 export const AI_COVER_CHARGE_CREDITS = 20;
@@ -33,6 +37,13 @@ export class AiCoverInsufficientCreditsError extends Error {
     super(message);
     this.name = "AiCoverInsufficientCreditsError";
   }
+}
+
+export function publicAiCoverReservationFailureMessage(error: unknown): string {
+  if (error instanceof AiCoverInsufficientCreditsError) {
+    return "Not enough credits for an AI-generated cover.";
+  }
+  return "AI cover credit reservation failed. Please try again later.";
 }
 
 export interface AiCoverBilling {
@@ -76,8 +87,8 @@ export function actualAiCoverBilling(
   prompt: string,
 ): AiCoverBilling {
   return computeAiCoverBilling({
-    // Some Image API responses omit usage. In that case, use the conservative
-    // prompt estimate and the deterministic size/quality image-token count.
+    // Some Image API responses omit usage. In that case, use the prompt and
+    // size/quality estimates rather than claiming provider-reported counts.
     uncachedInputTokens: Number.isFinite(inputTokens) && (inputTokens ?? 0) >= 0
       ? Math.floor(inputTokens as number)
       : estimateTokensFromText(prompt),
@@ -115,7 +126,6 @@ export async function reserveAiCoverCredits(
   userId: string,
   exportJobId: string,
   estimatedBilling: AiCoverBilling,
-  modelName = Deno.env.get("OPENAI_IMAGE_MODEL") ?? AI_COVER_MODEL,
 ): Promise<{ remainingCredits: number; alreadyReserved: boolean }> {
   const store = new SupabaseCreditStore(client);
   try {
@@ -125,7 +135,7 @@ export async function reserveAiCoverCredits(
       exportJobId,
       {
         purpose: "ai-cover",
-        model_name: modelName,
+        model_name: AI_COVER_MODEL,
         estimated_input_tokens: estimatedBilling.usage.uncachedInputTokens,
         estimated_output_tokens: estimatedBilling.usage.outputTokens,
         estimated_provider_cogs_cents: estimatedBilling.providerCogsCents,
@@ -138,7 +148,8 @@ export async function reserveAiCoverCredits(
     if (message.includes("insufficient_credits")) {
       throw new AiCoverInsufficientCreditsError(message);
     }
-    throw new Error(`AI cover credit reservation failed: ${message}`);
+    // Do not carry provider/database details into the public job error.
+    throw new Error("AI cover credit reservation failed");
   }
 }
 
