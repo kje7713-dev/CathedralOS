@@ -237,11 +237,33 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
 
     func testPossessiveUsesLexicalBaseAndVoicedSuffix() {
         let lexicon = KokoroUSLexicon(entries: [
+            "it's": "ɪts",
+            "it": "ɪt",
+            "church": "ʧˈɜɹʧ",
+            "judge": "ʤˈʌʤ",
             "manager": "mˈænɪʤəɹ",
             "cat": "kˈæt",
             "class": "klˈæs",
         ])
 
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "it's", nextWord: "ready", lexicon: lexicon
+            ),
+            "ɪts"
+        )
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "church's", nextWord: "bell", lexicon: lexicon
+            ),
+            "ʧˈɜɹʧɪz"
+        )
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "judge's", nextWord: "ruling", lexicon: lexicon
+            ),
+            "ʤˈʌʤɪz"
+        )
         XCTAssertEqual(
             KokoroContextualPronunciation.pronunciation(
                 for: "manager's", nextWord: "office", lexicon: lexicon

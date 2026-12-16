@@ -1308,6 +1308,12 @@ enum KokoroContextualPronunciation {
         lexicon: KokoroUSLexicon
     ) -> String? {
         let normalizedWord = word.lowercased()
+        // Exact lexicon entries are authoritative, including contractions such
+        // as “it's”; only derive a possessive pronunciation when the complete
+        // token is not already present in the lexicon.
+        if let exactPronunciation = lexicon.pronunciation(for: word) {
+            return exactPronunciation
+        }
         if let possessive = possessivePronunciation(for: word, lexicon: lexicon) {
             return possessive
         }
@@ -1354,7 +1360,7 @@ enum KokoroContextualPronunciation {
         }
         let lastSound = basePronunciation.last(where: { !$0.isWhitespace && $0 != "ˈ" && $0 != "ˌ" })
         guard let lastSound else { return basePronunciation + "z" }
-        if "szʃʒ".contains(lastSound) {
+        if "szʃʒʧʤ".contains(lastSound) {
             return basePronunciation + "ɪz"
         }
         if "ptkfθ".contains(lastSound) {
