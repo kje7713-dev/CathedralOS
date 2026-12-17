@@ -32,6 +32,7 @@
 // =============================================================================
 
 import {
+  assert,
   assertEquals,
   assertExists,
   assertNotEquals,
