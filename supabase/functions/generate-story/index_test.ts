@@ -44,6 +44,7 @@ import {
   fetchRecentProseContext,
   handler,
   parseGeneratedScene,
+  PROSE_PROVIDER_TIMEOUT_MS,
   providerErrorResponse,
   validatedRunAllAlertLineage,
 } from "./index.ts";
@@ -1540,6 +1541,15 @@ Deno.test("PROVIDER_TIMEOUT_MS: is at least 10 seconds", () => {
 
 Deno.test("PROVIDER_TIMEOUT_MS: is at least 90 seconds", () => {
   assertEquals(PROVIDER_TIMEOUT_MS >= 90_000, true);
+});
+
+Deno.test("prose runway: provider uses a 200-second deadline without changing the shared default", async () => {
+  assertEquals(PROSE_PROVIDER_TIMEOUT_MS, 200_000);
+  assertEquals(PROVIDER_TIMEOUT_MS, 150_000);
+  const source = await Deno.readTextFile(
+    "./supabase/functions/generate-story/index.ts",
+  );
+  assertStringIncludes(source, "buildProviderForModel(selectedModel, {\n      timeoutMs: PROSE_PROVIDER_TIMEOUT_MS,");
 });
 
 // =============================================================================
