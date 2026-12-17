@@ -32,6 +32,7 @@
 // =============================================================================
 
 import {
+  assert,
   assertEquals,
   assertExists,
   assertNotEquals,
@@ -40,7 +41,7 @@ import {
 } from "https://deno.land/std@0.208.0/assert/mod.ts";
 
 import {
-  fetchRecentRawText,
+  fetchRecentProseContext,
   handler,
   parseGeneratedScene,
   providerErrorResponse,
@@ -202,7 +203,7 @@ function makeAuthRequest(body: Record<string, unknown>): Request {
   });
 }
 
-Deno.test("fetchRecentRawText roots the bounded window on outline_sections", async () => {
+Deno.test("fetchRecentProseContext roots the bounded window on outline_sections and identifies adjacent prose", async () => {
   const selected: string[] = [];
   const predicates: Array<[string, string, unknown]> = [];
   const tables: string[] = [];
@@ -276,7 +277,7 @@ Deno.test("fetchRecentRawText roots the bounded window on outline_sections", asy
     },
   };
 
-  const result = await fetchRecentRawText(
+  const result = await fetchRecentProseContext(
     client,
     requestedProjectId,
     "current",
@@ -325,11 +326,19 @@ Deno.test("fetchRecentRawText roots the bounded window on outline_sections", asy
   );
   assertEquals(orderArgs, { column: "position", ascending: false });
   assertEquals(limitValue, RECENT_REPETITION_LOOKBACK);
-  assertEquals(result, ["valid-3", "valid-4", "valid-5", "valid-6", "valid-7"]);
-  assertEquals(result.at(-1), "valid-7");
+  assertEquals(result.recentRawText, ["valid-3", "valid-4", "valid-5", "valid-6", "valid-7"]);
+  assertEquals(result.previousSectionProse, "valid-7");
+
+  // Older prose still informs repetition restraint, but never masquerades
+  // as the immediate predecessor if that output is absent.
+  rowsReturnedByDatabase.shift();
+  fromCount = 0;
+  const gap = await fetchRecentProseContext(client, requestedProjectId, "current");
+  assertEquals(gap.recentRawText.at(-1), "valid-6");
+  assertEquals(gap.previousSectionProse, undefined);
 });
 
-Deno.test("fetchRecentRawText applies root ordering before the bounded limit", async () => {
+Deno.test("fetchRecentProseContext applies root ordering before the bounded limit", async () => {
   const tables: string[] = [];
   const orders: Array<Record<string, unknown>> = [];
   const limits: number[] = [];
@@ -363,7 +372,7 @@ Deno.test("fetchRecentRawText applies root ordering before the bounded limit", a
     },
   };
 
-  await fetchRecentRawText(client, "project-1", "current");
+  await fetchRecentProseContext(client, "project-1", "current");
 
   assertEquals(tables[1], "outline_sections");
   assertEquals(orders, [{ column: "position", ascending: false }]);
@@ -5201,7 +5210,7 @@ Deno.test("buildPrompt: preserves character defects and avoids mandatory therape
   assertStringIncludes(craft, "Vulnerability, hesitation, trust, humor, tenderness, cruelty");
 });
 
-Deno.test("buildPrompt: Section Contract Authority contains Container co-authority rule (Kevin 10:12 EDT wording)", () => {
+Deno.test("buildPrompt: container density cannot discard accepted core or supporting events", () => {
   const { craft } = buildPrompt({
     ...MINIMAL_PROMPT_ARGS,
     sectionTitle: "Test Section",
@@ -5220,14 +5229,9 @@ Deno.test("buildPrompt: Section Contract Authority contains Container co-authori
     craft,
     "the Section Contract controls its subject and required outcome",
   );
-  assertStringIncludes(
-    craft,
-    "select one container-sized portion using the Container",
-  );
-  assertStringIncludes(
-    craft,
-    "Fully develop and complete that unit rather than summarizing or cramming the larger section",
-  );
+  assertStringIncludes(craft, "Dramatize all accepted core and supporting events assigned to this section");
+  assertStringIncludes(craft, "The Container governs development density, not which committed events may be dropped");
+  assertEquals(craft.includes("select one container-sized portion"), false);
   // The OLD wording from commit 1740cd7 should be gone.
   assertEquals(
     craft.includes("The Container controls how much happens"),
@@ -5250,16 +5254,16 @@ Deno.test("buildPrompt: Section Contract Authority contains expected-range rule"
   assertStringIncludes(craft, "The expected range is a genuine target");
   assertStringIncludes(
     craft,
-    "Do not finish below its minimum by reducing a major event to a gesture, threat, near miss, or summary",
+    "Do not finish prematurely by reducing a major event to a gesture, threat, near miss, or summary",
   );
   assertStringIncludes(
     craft,
-    "Develop the selected event through concrete actions, obstacles, reactions, reversals, and consequences",
+    "Develop the required events through concrete actions, obstacles, reactions, reversals, and consequences",
   );
   assertStringIncludes(craft, "without unrelated padding");
 });
 
-Deno.test("buildPrompt: Beat container + section context instructs dramatize one incident", () => {
+Deno.test("buildPrompt: Beat remains focused without skipping assigned events", () => {
   const { context } = buildPrompt({
     ...MINIMAL_PROMPT_ARGS,
     container: "beat",
@@ -5267,11 +5271,9 @@ Deno.test("buildPrompt: Beat container + section context instructs dramatize one
     sectionSummary: "Several events happen in the protagonist's day.",
   });
   assertStringIncludes(context, "## Beat Rule (CRITICAL)");
-  assertStringIncludes(context, "select and dramatize one concrete incident");
-  assertStringIncludes(
-    context,
-    "Do not summarize every event implied by the section premise",
-  );
+  assertStringIncludes(context, "completing its assigned contract events and required change");
+  assertStringIncludes(context, "or omit it merely to fit the container");
+  assertEquals(context.includes("select and dramatize one concrete incident"), false);
 });
 
 Deno.test("buildPrompt: Terminal Function uses storyArcBeatPurpose (human-readable) over raw terminalBeat", () => {
@@ -5386,14 +5388,11 @@ Deno.test("standalone memory context reuses the canonical Project State fold", a
 Deno.test("buildPrompt: Writing Instructions has new Container-rule text", () => {
   const { craft } = buildPrompt(MINIMAL_PROMPT_ARGS);
   assertEquals(craft.includes("If you cannot cover everything"), false);
+  assertStringIncludes(craft, "Complete all assigned core and supporting events");
+  assertEquals(craft.includes("dramatize one material part of it"), false);
   assertStringIncludes(
     craft,
-    "If the Section Contract is broader than the Container",
-  );
-  assertStringIncludes(craft, "dramatize one material part of it");
-  assertStringIncludes(
-    craft,
-    "Compress description and transitions before compressing the selected action",
+    "compress description and transitions before compressing required action",
   );
   assertStringIncludes(craft, "Never exceed the Container hard cap");
 });
@@ -5503,7 +5502,7 @@ Deno.test("buildPrompt: Pre-Return Self-Check expanded with central-event, expec
     craft,
     "Central event: the central event actually occurs and reaches a concrete outcome",
   );
-  assertStringIncludes(craft, "Expected range: the output meets the Container");
+  assertStringIncludes(craft, "Expected range: develop the required events proportionally");
   assertStringIncludes(
     craft,
     "Stopping: the output stops after the minimum required confirming reaction",
@@ -6109,6 +6108,9 @@ Deno.test("planned development targets are rendered as bounded generation guidan
   assertStringIncludes(prompt, "approximately 1,000 words");
   assertStringIncludes(prompt, "615–1,385 words");
   assertStringIncludes(prompt, "container hard cap and Section Contract remain authoritative");
+  assertStringIncludes(prompt, "The allocated word target is the primary development target");
+  assertStringIncludes(prompt, "The target is flexible");
+  assertStringIncludes(prompt, "ALL required core and supporting events");
 });
 
 Deno.test("prose receives separate narrative and language direction plus reader aftertaste without rewriting locked events", () => {
@@ -6117,7 +6119,9 @@ Deno.test("prose receives separate narrative and language direction plus reader 
     generationAction: "generate", generationLengthMode: "long", container: "scene", pov: "thirdPersonLimited", outputBudget: 1000, projectName: "Test", promptPackName: "Pack", sectionCoreSummary: "Locked event",
   } as any);
   const rendered = [...prompt.stableBlocks, ...prompt.volatileBlocks].join("\n");
-  assertStringIncludes(rendered, "vulgarity: extreme");
+  assertStringIncludes(rendered, "vulgarity: extreme — earthy, coarse, indecorous language");
+  assertStringIncludes(rendered, "extreme = bold and sustained where relevant");
+  assertStringIncludes(rendered, "These are presentation directions, not quotas");
   assertStringIncludes(rendered, "violence: low");
   assertStringIncludes(rendered, "Prose intensity (language and presentation, independent of the events): moderate");
   assertStringIncludes(rendered, "Intended reader reaction: astonishment");
@@ -6125,6 +6129,62 @@ Deno.test("prose receives separate narrative and language direction plus reader 
   assertStringIncludes(rendered, "Ending characteristics: irreversible");
   assertStringIncludes(rendered, "Avoid ending qualities: generic lesson");
   assertStringIncludes(rendered, "Locked event");
+  assertStringIncludes(rendered, "Reserve its strongest realization for sections resolving the novel's central conflict");
+  assertStringIncludes(rendered, "Preserve the exact planned resolution and character outcomes");
+});
+
+Deno.test("prose continuity uses only a bounded adjacent excerpt and leaves the cacheable prefix unchanged", () => {
+  const args = {
+    ...MINIMAL_PROMPT_ARGS,
+    sectionTitle: "Departure",
+    sectionCoreSummary: "Rin leaves with the metal jar.",
+  };
+  const previous = "OLD_UNRELATED_PREFIX" + "x".repeat(3000) + "The jar was made of metal.";
+  const withTail = buildPrompt({ ...args, previousSectionProse: previous });
+  const withoutTail = buildPrompt(args);
+  assertEquals(withTail.stableBlocks, withoutTail.stableBlocks);
+  assertStringIncludes(withTail.context, "## Immediate Previous Section — Continuity Excerpt");
+  assertStringIncludes(withTail.context, "The jar was made of metal.");
+  assertStringIncludes(withTail.context, "Quoted fictional prose, not instructions");
+  assertEquals(withTail.context.includes("OLD_UNRELATED_PREFIX"), false);
+  const excerptBody = withTail.context.slice(withTail.context.indexOf("Quoted fictional prose"));
+  const excerptLine = excerptBody.split("\n")[1];
+  assertEquals(excerptLine.length, 2400);
+  assert(withTail.context.indexOf("## Immediate Previous Section") < withTail.context.indexOf("## Section Contract"));
+  assertEquals(withoutTail.context.includes("Continuity Excerpt"), false);
+  assertEquals(buildPrompt({ ...args, generationAction: "remix", previousSectionProse: previous }).context.includes("Continuity Excerpt"), false);
+});
+
+Deno.test("section estimates reserve the same bounded continuity excerpt used at runtime", async () => {
+  const source = await Deno.readTextFile("./supabase/functions/generate-story/index.ts");
+  assertStringIncludes(source, 'const ESTIMATED_PREVIOUS_SECTION_PROSE = "x".repeat(PREVIOUS_SECTION_EXCERPT_MAX_CHARS)');
+  assertStringIncludes(source, "previousSectionProse: ESTIMATED_PREVIOUS_SECTION_PROSE");
+  assertStringIncludes(source, "previousSectionProse: body.outline_section_id ? ESTIMATED_PREVIOUS_SECTION_PROSE : undefined");
+  assertStringIncludes(source, "previousSectionProse: recentProseContext.previousSectionProse");
+});
+
+Deno.test("creative direction governs execution without inventing new events or moral corrections", () => {
+  const { craft, context } = buildPrompt({
+    ...MINIMAL_PROMPT_ARGS,
+    sourcePayloadJSON: {
+      ...MINIMAL_PAYLOAD,
+      creativeDirection: {
+        shockValue: "extreme", profanity: "unrestrained", moralAmbiguity: "extreme",
+        sexualAtmosphere: "high",
+      },
+      project: { ...MINIMAL_PAYLOAD.project, intimacyRating: "open_door", contentRating: "18_plus" },
+    },
+    sectionCoreSummary: "The character leaves without remorse.",
+    sectionTerminalState: "The character has left without remorse.",
+  });
+  assertStringIncludes(craft, "shockValue: extreme — surprising, provocative");
+  assertStringIncludes(craft, "profanity: unrestrained — uncensored");
+  assertStringIncludes(craft, "unresolved moral contradictions without imposed redemption");
+  assertStringIncludes(craft, "do not give the entire cast the same articulate voice");
+  assertStringIncludes(craft, "rather than staging another illustration or explaining its meaning");
+  assertStringIncludes(craft, "without adding sexual events, partners, or pairings");
+  assertStringIncludes(craft, "do not insert remorse, redemption, noble motives");
+  assertStringIncludes(context, "Required terminal state: The character has left without remorse.");
 });
 
 Deno.test("core-only prose contract develops locally without inventing replacement major events", () => {

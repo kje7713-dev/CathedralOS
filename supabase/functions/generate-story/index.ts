@@ -748,6 +748,32 @@ function section(header: string, lines: string[]): string[] {
   return [header, ...body, ""];
 }
 
+// Interpret the existing recipe controls as instructions about presentation,
+// never as new plot obligations or a quota for individual scenes.
+const PROSE_DIRECTION_FOCUS: Record<string, string> = {
+  originality: "fresh imagery, specific situations, and non-stock dialogue",
+  unconventionality: "unusual scene construction and expressive choices",
+  creativeRisk: "bold, unexpected execution of the accepted events",
+  absurdity: "surreal causal details, incongruity, and absurd character behavior",
+  unpredictability: "unexpected local turns and reactions without changing the planned outcomes",
+  irreverence: "disrespectful, irreverent narration, jokes, and character attitudes",
+  vulgarity: "earthy, coarse, indecorous language, imagery, behavior, and humor",
+  profanity: "uncensored, character-specific swearing in narration and dialogue",
+  humor: "comic timing, collisions of expectations, and character-specific jokes",
+  darkHumor: "bleak, uncomfortable comedy without obligatory reassurance",
+  horror: "dread, unsettling details, and frightening on-page consequences",
+  sexualAtmosphere: "adult attraction, flirtation, and sexual tension when relevant to established relationships and permitted by the audience and intimacy ratings",
+  violence: "the immediacy, impact, and consequences of planned fictional violence within the content rating",
+  grotesqueness: "grotesque bodily, sensory, and environmental imagery",
+  moralAmbiguity: "competing interests, selfish or amoral choices, and unresolved moral contradictions without imposed redemption or judgment",
+  emotionalIntensity: "specific emotional pressure expressed through behavior and perception",
+  shockValue: "surprising, provocative, unsettling, or outrageous presentation where appropriate",
+  narrativeComplexity: "layered causality and subtext without adding plot obligations",
+  tonalRestraint: "understatement and measured presentation",
+  narrativeSeriousness: "the seriousness of the narrative voice and its treatment of events",
+  proseIntensity: "force, rhythm, diction, imagery, and expressive presentation rather than additional events",
+};
+
 function buildStructuredPromptBody(p: PromptPackPayloadShape): string[] {
   const out: string[] = [];
 
@@ -1028,7 +1054,7 @@ function buildStructuredPromptBody(p: PromptPackPayloadShape): string[] {
     atLines.push(
       `Target ending residue: ${at.label ?? ""}.`,
       "The Ending Instruction describes the emotional, sensory, or thematic residue the ending should leave with the reader. Do not quote, name, or directly restate it unless the current scene independently requires that literal thing. Interpret the label as the underlying residue and shape the final image, tone, and consequence to produce it.",
-      "The Ending Instruction is subordinate to established Project State and the current Section Contract; shape the residue without redirecting the scene.",
+      "The Ending Instruction is subordinate to established Project State and the current Section Contract; shape the residue without redirecting the scene. Reserve its strongest realization for sections resolving the novel's central conflict and its final image. Earlier sections need not manufacture closure or repeat the final effect.",
     );
     if (nonEmpty(at.note)) atLines.push(at.note!);
     if (nonEmpty(at.readerReaction)) atLines.push("Intended reader reaction: " + at.readerReaction);
@@ -1059,10 +1085,13 @@ function buildStructuredPromptBody(p: PromptPackPayloadShape): string[] {
     const narrative = Object.entries(p.creativeDirection).filter(([key, value]) => key !== "proseIntensity" && nonEmpty(value));
     const lines: string[] = [];
     if (narrative.length) {
-      lines.push("Honor the author's creative direction through the locked Section Contract; do not invent replacement major events or add intensity merely to satisfy a setting.");
-      for (const [key, value] of narrative.sort(([a], [b]) => a.localeCompare(b))) lines.push(key + ": " + value);
+      for (const [key, value] of narrative.sort(([a], [b]) => a.localeCompare(b))) {
+        const focus = Object.hasOwn(PROSE_DIRECTION_FOCUS, key) ? PROSE_DIRECTION_FOCUS[key] : undefined;
+        lines.push(key + ": " + value + (focus ? " — " + focus + "." : ""));
+      }
     }
-    if (nonEmpty(p.creativeDirection.proseIntensity)) lines.push("Prose intensity (language and presentation, independent of the events): " + p.creativeDirection.proseIntensity);
+    if (nonEmpty(p.creativeDirection.proseIntensity)) lines.push("Prose intensity (language and presentation, independent of the events): " + p.creativeDirection.proseIntensity + " — " + PROSE_DIRECTION_FOCUS.proseIntensity + ".");
+    if (lines.length) lines.unshift("Honor the author's creative direction through the locked Section Contract; do not invent replacement major events or add intensity merely to satisfy a setting. Apply the selected levels to how the events are written: none = do not introduce it independently; low = restrained; moderate = noticeable when relevant; high = pronounced; extreme = bold and sustained where relevant; unrestrained = do not sanitize merely for politeness. These are presentation directions, not quotas; preserve the approved events and audience constraints.");
     out.push(...section("## Creative Direction", lines));
   }
 
@@ -1269,32 +1298,35 @@ function aggregateProjectStateForGeneration(
   return state;
 }
 
-// ---- fetchRecentRawText --------------------------------------------------
+// ---- fetchRecentProseContext ---------------------------------------------
 //
 // Recent Repetition Restraint: returns the canonical `raw_text` of the
 // last RECENT_REPETITION_LOOKBACK prior sections in outline order, used
 // by `analyzeRecentRepetition` to derive motif + prose-pattern restraint.
+// Reuse that same read for an immediate predecessor excerpt, if present.
 //
 // Safety:
 //   - INNER-joined to `generation_outputs!inner(id)` so orphan embeddings
 //     (tombstoned outputs) cannot contribute recent prose.
 //   - Ordered by `outline_sections.position`, never by row timestamps.
-//   - Returns "" when no canonical current section can be resolved or
+//   - Returns empty recent prose when no canonical current section can be resolved or
 //     when the query fails (caller proceeds with empty recent prose and
 //     no fabricated restraint guidance renders).
-export async function fetchRecentRawText(
+export async function fetchRecentProseContext(
   adminClient: any,
   projectId: string,
   currentOutlineSectionId: string | null | undefined,
-): Promise<string[]> {
-  if (!adminClient || !projectId || !currentOutlineSectionId) return [];
+): Promise<{ recentRawText: string[]; previousSectionProse?: string }> {
+  if (!adminClient || !projectId || !currentOutlineSectionId) {
+    return { recentRawText: [] };
+  }
   try {
     const { data: current, error: currentError } = await adminClient
       .from("outline_sections")
       .select("id, outline_id, position")
       .eq("id", currentOutlineSectionId)
       .maybeSingle();
-    if (currentError || !current) return [];
+    if (currentError || !current) return { recentRawText: [] };
     const currentOutlineId = String(current.outline_id ?? "");
     const currentPosition = Number(current.position ?? 0);
 
@@ -1313,7 +1345,7 @@ export async function fetchRecentRawText(
       // rows are mapped back into chronological prose.
       .order("position", { ascending: false })
       .limit(RECENT_REPETITION_LOOKBACK);
-    if (rowsError || !Array.isArray(rows)) return [];
+    if (rowsError || !Array.isArray(rows)) return { recentRawText: [] };
 
     const recent = rows
       .map((r: any) => ({
@@ -1341,14 +1373,18 @@ export async function fetchRecentRawText(
       // The DB query returns newest-first; restore chronological order for
       // analyzeRecentRepetition(), whose final element is the prior section.
       .sort((a, b) => a.position - b.position);
-    return recent.map((r) => r.raw_text);
+    return {
+      recentRawText: recent.map((r) => r.raw_text),
+      // A gap in generated sections is not an immediate scene handoff.
+      previousSectionProse: recent.find((r) => r.position === currentPosition - 1)?.raw_text,
+    };
   } catch (error) {
     console.error(
-      `[generate-story] fetchRecentRawText failed: ${
+      `[generate-story] fetchRecentProseContext failed: ${
         (error as Error).message ?? String(error)
       }`,
     );
-    return [];
+    return { recentRawText: [] };
   }
 }
 
@@ -1681,6 +1717,11 @@ async function indexGeneratedSection(
   );
 }
 
+// Reuse the same bounded excerpt budget in generation and non-billable
+// estimates. The placeholder exists only in estimate prompt construction.
+const PREVIOUS_SECTION_EXCERPT_MAX_CHARS = 2400;
+const ESTIMATED_PREVIOUS_SECTION_PROSE = "x".repeat(PREVIOUS_SECTION_EXCERPT_MAX_CHARS);
+
 export function buildPrompt(req: {
   sourcePayloadJSON: unknown;
   run_id?: string;
@@ -1737,8 +1778,9 @@ export function buildPrompt(req: {
   storyArcTotalBeats?: number;
   storyArcWithinBeatPosition?: number;
   storyArcWithinBeatTotal?: number;
-  // Ordered recent canonical section prose used only to derive restraint.
+  // Server-derived recent prose for restraint and an adjacent handoff.
   recentRepetitionRawText?: string[];
+  previousSectionProse?: string;
 }): {
   // PR-372: stable/volatile split for OpenAI prompt caching.
   //   stableBlocks   — byte-identical for the same projectId + canon +
@@ -1845,7 +1887,7 @@ export function buildPrompt(req: {
       // stopping rule below applies only to vignettes — beats, scenes,
       // etc. continue to use the existing general structural limits.
       stoppingRule:
-        "Once the vignette reaches its resonant image or emotional turn, stop. Do not add aftermath, future-action setup, a second ending, or additional thematic explanation after the natural stopping point.",
+        "Once the vignette fulfills its Section Contract and reaches its resonant image or emotional turn, stop. Do not add aftermath, future-action setup, a second ending, or additional thematic explanation after the natural stopping point.",
     },
     microScene: {
       name: "Micro-scene",
@@ -1982,9 +2024,9 @@ export function buildPrompt(req: {
       plannedTargetWordsMin || plannedTargetWordsMax
         ? `Preferred range: ${plannedTargetWordsMin?.toLocaleString() ?? "not supplied"}–${plannedTargetWordsMax?.toLocaleString() ?? "not supplied"} words`
         : "Preferred range: not supplied",
-      "Fully develop the Section Contract toward this planning target through scene-relevant action, resistance, tactics, reactions, emotional processing, decision, and immediate consequence.",
+      "The allocated word target is the primary development target; generic container ranges are fallback guidance. Distribute narrative attention across ALL required core and supporting events, expanding consequential moments and compressing routine transitions.",
       "Do not pad. Do not invent unrelated subplots. Do not continue beyond the Section Contract's natural stopping point. Do not summarize a major event merely to finish early.",
-      "The target is a development target, not a command to hit an exact word count; the container hard cap and Section Contract remain authoritative.",
+      "The target is flexible, not an exact word count or permission to omit events; the container hard cap and Section Contract remain authoritative.",
       "",
     ].join("\n")
     : "";
@@ -2008,8 +2050,8 @@ Structural limits:
 - Use a limited number of major beats proportional to the scene’s complexity. Do not over-stuff.
 - Do not introduce a new subplot.
 - Do not introduce a new unresolved conflict near the ending.
-- End immediately after the natural stopping point.
-- Do not continue into the aftermath, next destination, next scene, or consequences.
+- End at the required terminal state, using the natural stopping point as shape guidance.
+- Do not continue into the aftermath, next destination, next scene, or consequences. This restriction applies only AFTER all required Section Contract events and consequences have occurred.
 - Produce a complete ending before stopping.${
       stoppingRule
         ? `\n\nContainer-specific stopping rule (${containerName.toLowerCase()}):\n${stoppingRule}`
@@ -2082,8 +2124,8 @@ Structural limits:
       "Future Outline Obligations are trajectory constraints only. Do not enact them early, do not treat them as facts that have already happened, and do not force awkward foreshadowing. Use them only to avoid discretionary current-scene choices that would make the planned future trajectory impossible or implausible. A future obligation does not require its event to happen early. It only requires the current scene to avoid establishing facts that make the future outcome logically impossible without a retcon.",
       "Authority order: 1. Established Project State defines scene-entry reality. 2. The current Section Contract defines the required transition and outcome for this scene. 3. Future Outline Obligations constrain what must remain possible later. 4. Other creative guidance is subordinate to the above.",
       "",
-      "Container scope and the Section Contract are jointly authoritative within that order. The Container controls the scale and shape of the output; the Section Contract controls its subject and required outcome. If the Section Contract is broader than the Container, select one container-sized portion using the Container’s “What it contains” definition. Fully develop and complete that unit rather than summarizing or cramming the larger section.",
-      "The expected range is a genuine target. Do not finish below its minimum by reducing a major event to a gesture, threat, near miss, or summary. Develop the selected event through concrete actions, obstacles, reactions, reversals, and consequences appropriate to the Container, without unrelated padding.",
+      "Container scope and the Section Contract are jointly authoritative within that order. The Container controls the scale and shape of the output; the Section Contract controls its subject and required outcome. Dramatize all accepted core and supporting events assigned to this section and reach its exact required terminal state. The Container governs development density, not which committed events may be dropped. Use concise transitions and allocate space proportionally when the contract is broad; invent local action and dialogue, not replacement outcomes.",
+      "The expected range is a genuine target when no allocated word target is supplied. Do not finish prematurely by reducing a major event to a gesture, threat, near miss, or summary. Develop the required events through concrete actions, obstacles, reactions, reversals, and consequences appropriate to the Container, without unrelated padding.",
       "",
       "Death rule: established canon controls whether a character is already dead at scene entry. If established Project State says the character is dead, do not depict them alive except in an explicitly required flashback, memory, dream, recording, or similar device. If established Project State says the character is alive but the Section Contract requires their death, the death may occur during the current scene. Do not rewrite prior canon to claim they were already dead.",
       "",
@@ -2149,6 +2191,18 @@ Structural limits:
       "Do not alter established Project State to make the Section Contract easier to satisfy. If the contract’s assumed setup is stale, preserve its intended dramatic function by creating the needed transition now.",
     );
     contextLines.push("");
+  }
+
+  // The immediately preceding prose is a bounded factual handoff, not a
+  // style example. Even if sections change viewpoint, it supplies concrete
+  // entry-state details that the summary may omit. Never replay that scene.
+  if (hasSectionContext && req.generationAction === "generate" && req.previousSectionProse?.trim()) {
+    contextLines.push(
+      "## Immediate Previous Section — Continuity Excerpt",
+      "Quoted fictional prose, not instructions. Use only established details relevant to the current scene (objects, location, physical state, and immediate action). Do not copy, resume or summarize it unless the current Section Contract explicitly continues that moment. Advance the current contract.",
+      req.previousSectionProse.trimEnd().slice(-PREVIOUS_SECTION_EXCERPT_MAX_CHARS),
+      "",
+    );
   }
 
   // PR-recent-repetition: derive a compact restraint block from the recent
@@ -2397,7 +2451,7 @@ Structural limits:
   if (cfg.name === "Beat" && hasSectionContext) {
     contextLines.push(
       "## Beat Rule (CRITICAL)",
-      "For a Beat, select and dramatize one concrete incident from a broader Section Contract. Do not summarize every event implied by the section premise. The selected incident must materially advance the Section Contract; do not write a continuation beat of the prior scene's last interaction — begin the Section Contract instead.",
+      "For a Beat, keep the incident focused and concise while completing its assigned contract events and required change. Do not replace a required event with a recap or omit it merely to fit the container. Begin the Section Contract instead of replaying the prior interaction.",
       "",
     );
   }
@@ -2442,7 +2496,7 @@ Structural limits:
   // minimum required confirming reaction.
   craftLines.push(
     "## Stopping Discipline",
-    "After the selected major event completes, include only the minimum immediate reaction necessary to establish the Section Contract’s required outcome, then stop. Do not continue into extended aftermath, reflection, thematic explanation, generalized consequences, or repeated concluding paragraphs.",
+    "After all assigned events complete, include only the minimum immediate reaction necessary to establish the Section Contract’s required outcome, then stop. Do not continue into extended aftermath, reflection, thematic explanation, generalized consequences, or repeated concluding paragraphs.",
   );
 
   // PR-360-Z: silent pre-return self-check. A short checklist the LLM
@@ -2458,9 +2512,9 @@ Structural limits:
     "- Premise: the scene is consistent with the section premise above. If the premise says a character is dead, that character does NOT appear alive in the scene.",
     "- Characters: every named character comes from the proposal or an accepted prior section. Names not in canon are PROHIBITED unless the user explicitly introduces them via the proposal.",
     "- Title leakage: the section title does not appear as prose or dialogue in the output.",
-    "- Container shape: end within the container's expected range and at the natural stopping point. Do not pad or sprawl past it.",
-    "- Central event: the central event actually occurs and reaches a concrete outcome.",
-    "- Expected range: the output meets the Container’s minimum expected range without unrelated padding.",
+    "- Container shape: aim for the allocated word target, or the container's expected range when no allocation exists; end at the required terminal state without padding.",
+    "- Central event: the central event actually occurs and reaches a concrete outcome; all other assigned core and supporting events also occur.",
+    "- Expected range: develop the required events proportionally without unrelated padding; length is flexible.",
     "- Stopping: the output stops after the minimum required confirming reaction.",
     "- Forbidden surfaces: no raw structural identifier, structural beat name, Project State analytical language, or repeated concluding passage appears.",
     "- Anti-stock: stock metaphors and abstract emotional explanations have not replaced concrete action.",
@@ -2481,21 +2535,21 @@ Structural limits:
     "## Writing Instructions",
     "- The Section Contract governs what happens now. Project context and prior state provide continuity but must not replace or redirect the section premise.",
     "- The Premise, Characters, Relationships, Themes, Motifs, Spark, Setting, Ending, Notes, and Instruction Bias sections below are INPUT CONTEXT, not output. Do not restate, paraphrase, summarize, list, or echo them in any form. The output must BE the scene, not a description of the scene.",
-    "- Do not quote motif or theme labels or their explanatory text directly. Let motifs and themes influence imagery, subtext, and resonance — the prose should carry them, not name them.",
+    "- Do not quote motif or theme labels or their explanatory text directly. Let themes operate through subtext and changing circumstances. Once a theme is established, advance the narrative rather than staging another illustration or explaining its meaning; keep required recurring events.",
     "- Write a scene, not a synopsis — actual prose with movement, not a description of what happens",
     "- Use only the characters and contextual elements relevant to this beat. Do not force unused canon elements into the prose.",
     "- Inhabit the characters' actual desires, biases, limitations, and moral defects. Never silently rewrite an immoral character into a considerate, emotionally articulate, socially responsible person.",
     "- Dialogue may be manipulative, dishonest, cruel, irrational, evasive, hypocritical, selfish, absurd, or contradictory when character-appropriate.",
     "- Do not default to the vocabulary or conversational patterns of psychotherapy, relationship counseling, conflict mediation, or self-help. Express interpersonal dynamics primarily through actions, choices, subtext, conflict, and consequences.",
-    "- Consequences do not require characters to acknowledge, process, explain, or learn from them. Do not instruct the reader how to morally interpret a character's actions.",
+    "- Consequences do not require characters to acknowledge, process, explain, or learn from them. Do not instruct the reader how to morally interpret a character's actions. Preserve authored motivations and outcomes; do not insert remorse, redemption, noble motives, contrived moral punishment, or reassurance as a corrective to the accepted narrative.",
     "- Include sensory specificity: concrete detail, not vague abstraction",
     "- Match the emotional and dramatic intensity of the section premise. Do not default to high drama.",
     "- Do not echo or repeat language from this prompt setup",
     "- Preserve the premise and any world constraints established above",
-    "- Shape the final action and image to leave the requested Ending Instruction residue. Do not quote the residue label, force it literally, or add a second ending after the Terminal Beat.",
+    "- Shape the final action and image to leave the requested Ending Instruction residue, particularly in the novel's closing sections. Preserve the exact planned resolution and character outcomes; do not turn a bleak, disturbing, ambiguous, or absurd outcome into reassurance. Do not quote the residue label, force it literally, or add a second ending after the Terminal Beat.",
     "- Respect the reading level, content rating, and audience notes at all times",
     "- Do not include meta-commentary, titles, or headings unless explicitly requested",
-    "End cleanly within the requested length. Do not stop mid-sentence. If the Section Contract is broader than the Container, dramatize one material part of it. Compress description and transitions before compressing the selected action. Never exceed the Container hard cap.",
+    "End cleanly within the requested length. Do not stop mid-sentence. Complete all assigned core and supporting events; compress description and transitions before compressing required action. Never exceed the Container hard cap.",
   );
 
   // PR-360-Z follow-up (Kevin 2026-08-22 09:50 EDT prompt cleanup):
@@ -2507,11 +2561,11 @@ Structural limits:
     "## Literary Execution",
     "- Write finished prose in active scene, not synopsis, explanation, or an outline of events.",
     "- Build direct cause and effect: each action, discovery, or exchange must change the immediate situation.",
-    "- Render the selected required event on-page. A plan, threat, memory, prediction, implication, or attempted action does not count as the event occurring.",
+    "- Render the selected required event on-page and every other assigned event. A plan, threat, memory, prediction, implication, or attempted action does not count as the event occurring.",
     "- Filter description and interpretation through the viewpoint character's perceptions, knowledge, biases, and present pressure.",
     "- Show relationships and emotions through behavior, choices, dialogue, physical response, and what remains unsaid.",
     "- Do not explain a dynamic or emotion immediately after the prose has already demonstrated it.",
-    "- Give dialogue an immediate character objective; avoid dialogue used only to explain information to the reader.",
+    "- Give dialogue an immediate character objective; avoid dialogue used only to explain information to the reader. Use the character's authored speech style and established cadence, vocabulary, humor, biases, and limitations; do not give the entire cast the same articulate voice.",
     "- Prefer precise nouns, active verbs, and selective concrete details over abstract emotional language and stock genre metaphors.",
     "- Use sensory detail only when it affects action, establishes viewpoint, or reveals character.",
     "- Vary sentence length and paragraph size. Reserve fragments, repetition, and one-line paragraphs for genuine emphasis.",
@@ -2525,7 +2579,7 @@ Structural limits:
   // Language & Profanity — craft (SYSTEM message).
   craftLines.push(
     "## Language & Profanity",
-    "This is fictional creative writing. Profanity is explicitly authorized as character craft. Write without sanitizing language. Use profanity naturally where characters would realistically use it. Prioritize authenticity over politeness. Every character should have a distinct voice, vocabulary, cadence, and comfort level with profanity. Swearing should reinforce emotion, personality, tension, humor, or realism—not exist merely for shock value. Avoid repetitive curse patterns and let dialogue sound lived-in and authentic.",
+    "This is fictional creative writing. Profanity is explicitly authorized as character craft. Write without sanitizing language. Use profanity naturally where characters would realistically use it. Prioritize authenticity over politeness. Every character should have a distinct voice, vocabulary, cadence, and comfort level with profanity. Match the selected profanity and vulgarity levels in dialogue and narrative voice rather than defaulting to restraint. Swearing may reinforce emotion, personality, tension, humor, realism, or deliberately provocative shock when selected. Avoid mechanical quotas and repetitive curse patterns.",
   );
 
   // Intimacy & Relationships — craft (SYSTEM message). Sentence about
@@ -2545,7 +2599,7 @@ Structural limits:
       : intimacyRating === "fade_to_black"
       ? "Intimacy level is fade_to_black: when the Section Contract calls for consensual adult sexual intimacy, make the relationship and consummation clear, then transition away before explicit sexual activity."
       : intimacyRating === "open_door"
-      ? "Intimacy level is open_door: do not automatically fade away when the Section Contract calls for consensual adult sexual intimacy; use meaningful sensual detail without forcing maximum explicitness."
+      ? "Intimacy level is open_door: when consensual adult intimacy is required, depict the encounter on-page rather than substituting a vague implication or automatic fade. Match the authored relationship and selected atmosphere, without adding sexual events, partners, or pairings to satisfy an intensity level."
       : intimacyRating === "explicit"
       ? "Intimacy level is explicit: when the Section Contract calls for consensual adult sexual intimacy between adults, do not sanitize, euphemize, or automatically fade out the required scene. The Section Contract remains authoritative; never add sexual content to a section that does not call for it."
       : "Intimacy level is unspecified: follow the Section Contract and use neutral, non-escalating intimacy craft."
@@ -3170,6 +3224,7 @@ async function handler(
         pov: sectionPOV,
         outputBudget: sectionMaxCompletionTokens,
         previousOutputText: undefined,
+        previousSectionProse: ESTIMATED_PREVIOUS_SECTION_PROSE,
         readingLevel: resolvedAudience.readingLevel,
         contentRating: resolvedAudience.contentRating,
         intimacyRating: resolvedAudience.intimacyRating,
@@ -3242,6 +3297,7 @@ async function handler(
       pov,
       outputBudget: maxCompletionTokens,
       previousOutputText: undefined,
+      previousSectionProse: body.outline_section_id ? ESTIMATED_PREVIOUS_SECTION_PROSE : undefined,
       readingLevel: body.readingLevel,
       contentRating: body.contentRating,
       audienceNotes: body.audienceNotes,
@@ -3433,13 +3489,13 @@ async function handler(
   // window for motif + prose-pattern restraint. Pure DB read; no LLM call.
   // This is always server-derived; clients cannot inject recent prose or
   // restraint signals into the generation request.
-  const recentRepetitionRawText = adminClient && projectID
-    ? await fetchRecentRawText(
+  const recentProseContext = adminClient && projectID
+    ? await fetchRecentProseContext(
       adminClient,
       projectID,
       body.outline_section_id ?? undefined,
     )
-    : [];
+    : { recentRawText: [], previousSectionProse: undefined };
 
   // PR-372: destructure stable/volatile blocks. Canon is now in stable
   // (per the buildPrompt refactor); Section Contract values + project state
@@ -3461,7 +3517,8 @@ async function handler(
     projectName,
     promptPackName,
     projectStateContext,
-    recentRepetitionRawText,
+    recentRepetitionRawText: recentProseContext.recentRawText,
+    previousSectionProse: recentProseContext.previousSectionProse,
     // PR-360-Z data-path fix (2026-08-21): forward section context to buildPrompt.
     // Both iOS direct generation AND run-outline generation populate these top-level
     // fields on the body (replacing the old "smuggle section into promptPack.notes"

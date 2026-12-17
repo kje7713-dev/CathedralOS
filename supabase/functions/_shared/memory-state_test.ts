@@ -4,6 +4,32 @@ import {
   assertStringIncludes,
 } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import { formatCanonicalProjectState } from "./memory-state.ts";
+import { SCENE_MEMORY_GENERATION_INSTRUCTIONS } from "./scene-memory.ts";
+
+Deno.test("scene memory preserves recurring object properties and concrete handoff details", () => {
+  assertStringIncludes(SCENE_MEMORY_GENERATION_INSTRUCTIONS, "object:<normalized-object>:attribute:<category>");
+  assertStringIncludes(SCENE_MEMORY_GENERATION_INSTRUCTIONS, "category such as material or color, not its value");
+  assertStringIncludes(SCENE_MEMORY_GENERATION_INSTRUCTIONS, "world:<normalized-rule>");
+  assertStringIncludes(SCENE_MEMORY_GENERATION_INSTRUCTIONS, "Record an immediate handoff's physical details");
+});
+
+Deno.test("named participants and relevant object attributes are retained without discarding other durable facts", () => {
+  const state = formatCanonicalProjectState([{
+    character_deltas: [
+      { character_name: "Kit", location: "office", possessions: "pink chair" },
+      { character_name: "Noodler", location: "hotel" },
+    ],
+    continuity_facts: [
+      { reference: "event:sealed-vault:irreversible", fact: "The vault was sealed.", active: true },
+      { reference: "object:pink-chair:attribute:material", fact: "The pink chair is vinyl.", active: true },
+    ],
+  }], undefined, null, { query: "Kit takes the pink chair." });
+  assertStringIncludes(state, "Kit");
+  assertStringIncludes(state, "The pink chair is vinyl.");
+  assertStringIncludes(state, "The vault was sealed.");
+  assert(state.indexOf("object:pink-chair") < state.indexOf("event:sealed-vault"));
+  assert(!state.includes("Noodler"));
+});
 
 Deno.test("scene-specific project state keeps relevant hard facts and drops unrelated history", () => {
   const previous = {
