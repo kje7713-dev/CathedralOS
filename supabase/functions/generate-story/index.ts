@@ -2029,7 +2029,7 @@ export function buildPrompt(req: {
         ? [`Preferred range: ${plannedTargetWordsMin?.toLocaleString() ?? "not supplied"}–${plannedTargetWordsMax?.toLocaleString() ?? "not supplied"} words`]
         : []),
       "The allocated word target is the primary development target; generic container ranges are fallback guidance. The target is flexible, not an exact word count or a minimum.",
-      "Budget space for the whole contract before developing the opening. Give major events the space they need; incorporate supporting actions and consequences compactly when appropriate. Complete the required outcome before spending additional space on detail.",
+      "Budget space for the whole contract before developing the opening. Develop every assigned core and supporting event on-page at the allocated container scale, including its action, change and consequence. Reserve room to reach the required terminal state; trim optional description and redundant transitions rather than reducing required action.",
       "Do not pad, invent unrelated subplots, or write beyond the Section Contract's natural stopping point. Finishing the assigned narrative cleanly takes precedence over hitting a particular length.",
       "",
     ].join("\n")
@@ -2130,8 +2130,8 @@ Structural limits:
       "Future Outline Obligations are trajectory constraints only. Do not enact them early, do not treat them as facts that have already happened, and do not force awkward foreshadowing. Use them only to avoid discretionary current-scene choices that would make the planned future trajectory impossible or implausible. A future obligation does not require its event to happen early. It only requires the current scene to avoid establishing facts that make the future outcome logically impossible without a retcon.",
       "Authority order: 1. Established Project State defines scene-entry reality. 2. The current Section Contract defines the required transition and outcome for this scene. 3. Future Outline Obligations constrain what must remain possible later. 4. Other creative guidance is subordinate to the above.",
       "",
-      "Container scope and the Section Contract are jointly authoritative within that order. The Container controls the scale and shape of the output; the Section Contract controls its subject and required outcome. Preserve every assigned core and supporting event and reach its required terminal state. The Container governs development density, not which committed events may be dropped. Develop the defining dramatic events on-page; supporting actions, transitions and consequences can be woven into those scenes or conveyed briefly in narrative prose. They need not each become a separate fully developed scene.",
-      "The expected range is a genuine target when no allocated word target is supplied. Do not finish prematurely by reducing a major event to a gesture, threat, near miss, or summary. Apportion space across the entire contract: compress supporting material and optional detail before the final required event, rather than overdeveloping the opening and running out of room.",
+      "Container scope and the Section Contract are jointly authoritative within that order. The Container controls the scale and shape of the output; the Section Contract controls its subject and required outcome. Dramatize all accepted core and supporting events assigned to this section and reach its exact required terminal state. The Container governs development density, not which committed events may be dropped. Use concise transitions and allocate space proportionally when the contract is broad; invent local action and dialogue, not replacement outcomes.",
+      "The expected range is a genuine target when no allocated word target is supplied. Do not finish prematurely by reducing a major event to a gesture, threat, near miss, or summary. Develop the required events through concrete actions, obstacles, reactions, reversals, and consequences appropriate to the Container, without unrelated padding.",
       "",
       "Death rule: established canon controls whether a character is already dead at scene entry. If established Project State says the character is dead, do not depict them alive except in an explicitly required flashback, memory, dream, recording, or similar device. If established Project State says the character is alive but the Section Contract requires their death, the death may occur during the current scene. Do not rewrite prior canon to claim they were already dead.",
       "",
@@ -2338,7 +2338,7 @@ Structural limits:
           : "(no summary provided)"
       }`,
       ...(coreOnly ? [
-        "Local creative development: The core narrative commitment is the complete planning input for this section; there is no separate expanded outline to follow. Invent the scene-level actions, dialogue, complications, humor, tension, sensory details, reactions and transitions necessary to realize each owned core event at a proportionate scale, developing major events fully and integrating supporting beats concisely, consistent with the selected creative direction and applicable content constraints. Keep character identities, established Project State, core events, resulting changes, future obligations and the terminal state intact. Do not invent replacement major plot events, repeat prior events, or add routine procedural filler merely to reach a word target.",
+        "Local creative development: The core narrative commitment is the complete planning input for this section; there is no separate expanded outline to follow. Invent the scene-level actions, dialogue, complications, humor, tension, sensory details, reactions and transitions necessary to fully dramatize every owned core event at the container's scale, consistent with the selected creative direction and applicable content constraints. Keep character identities, established Project State, core events, resulting changes, future obligations and the terminal state intact. Do not invent replacement major plot events, repeat prior events, or add routine procedural filler merely to reach a word target.",
       ] : [`Expanded material to dramatize: ${
         nonEmpty(req.sectionExpandedSummary) || nonEmpty(req.sectionSummary)
           ? req.sectionExpandedSummary ?? req.sectionSummary!
@@ -2555,7 +2555,7 @@ Structural limits:
     "- Shape the final action and image to leave the requested Ending Instruction residue, particularly in the novel's closing sections. Preserve the exact planned resolution and character outcomes; do not turn a bleak, disturbing, ambiguous, or absurd outcome into reassurance. Do not quote the residue label, force it literally, or add a second ending after the Terminal Beat.",
     "- Respect the reading level, content rating, and audience notes at all times",
     "- Do not include meta-commentary, titles, or headings unless explicitly requested",
-    "End cleanly. Do not stop mid-sentence. Complete all assigned core and supporting events at proportionate depth; compress description and transitions before compressing required action. Use emergency runway only to finish the required narrative, not to pad or add another ending.",
+    "End cleanly. Do not stop mid-sentence. Complete all assigned core and supporting events; compress description and transitions before compressing required action. Use emergency runway only to finish the required narrative, not to pad or add another ending.",
   );
 
   // PR-360-Z follow-up (Kevin 2026-08-22 09:50 EDT prompt cleanup):
@@ -2567,7 +2567,7 @@ Structural limits:
     "## Literary Execution",
     "- Write finished prose in active scene, not synopsis, explanation, or an outline of events.",
     "- Build direct cause and effect: each action, discovery, or exchange must change the immediate situation.",
-    "- Render the selected required event on-page and establish every other assigned event as having actually occurred. Supporting events may be concise or integrated into the main action; a plan, threat, prediction, or attempted action does not substitute for a required outcome.",
+    "- Render the selected required event on-page and every other assigned event. A plan, threat, memory, prediction, implication, or attempted action does not count as the event occurring.",
     "- Filter description and interpretation through the viewpoint character's perceptions, knowledge, biases, and present pressure.",
     "- Show relationships and emotions through behavior, choices, dialogue, physical response, and what remains unsaid.",
     "- Do not explain a dynamic or emotion immediately after the prose has already demonstrated it.",
