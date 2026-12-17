@@ -11099,3 +11099,14 @@ Deno.test("creative stages share editorial level definitions, selected intimacy 
   assertEquals(defaultInput.recipe.creativeDirection, undefined);
   assertEquals(defaultInput.recipe.selectedAftertaste, undefined);
 });
+
+Deno.test("allocator fits independent dramatic workloads to real container targets without changing event ownership", () => {
+  const { req, events } = rangeAllocationFixture();
+  const result = buildFourStageAllocationPrompt(req, events, true);
+  assertStringIncludes(result.system, "Fit each section's entire event workload to the supplied canonical finished-prose word target");
+  assertStringIncludes(result.system, "Group events when they share a dramatic objective");
+  assertStringIncludes(result.system, "allocate them to separate adjacent sections or choose an appropriately larger container");
+  assertStringIncludes(result.system, "Never discard, duplicate, merge or move events out of their original narrative order");
+  assertStringIncludes(result.system, "115,000–125,000");
+  assertEquals(JSON.parse(result.user).events, events);
+});

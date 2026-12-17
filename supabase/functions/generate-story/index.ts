@@ -30,7 +30,7 @@
 //   Exceeded limit → 429 with errorCode "rate_limited" + retryAfterSeconds.
 //
 // Provider timeout:
-//   OpenAI calls are aborted after PROVIDER_TIMEOUT_MS (150 s). A timed-out
+//   Prose provider calls are aborted after PROSE_PROVIDER_TIMEOUT_MS (200 s). A timed-out
 //   request returns errorCode "provider_timeout" and does NOT charge credits.
 //
 // Provider billing unavailable:
@@ -267,6 +267,9 @@ export function parseGeneratedScene(
 }
 
 const BULK_ESTIMATE_ACTION = "estimate_bulk" as const;
+
+/** Prose completion deadline; other callers retain their own provider timeout. */
+export const PROSE_PROVIDER_TIMEOUT_MS = 200_000;
 
 const MAX_BUDGET: Record<LengthMode, number> = {
   short: 800,
@@ -587,6 +590,8 @@ interface HandlerDependencies {
   generationModelStore?: GenerationModelStore;
   authenticatedUserId?: string;
   persistenceStore?: GenerationPersistenceStore;
+  // Internal test dependency; never sourced from the request body.
+  adminClient?: unknown;
 }
 
 // ---------------------------------------------------------------------------
@@ -1151,18 +1156,19 @@ type POV =
 //   scene         (2300 -> 4500) typical .long   (3000)  runway +1500
 //   developedScene(4000 -> 9000) typical .chapter(6000)  runway +3000
 //   setPiece      (6500 -> 12000)
-//   sceneSequence (9000 -> 14000)
+// Multi-movement containers have extra emergency completion runway. The
+// normal prose targets below in buildPrompt remain unchanged.
+//   sceneSequence (9000 -> 18000)
 //   shortStory    (10000 -> 16000)
-//   chapter       (11000 -> 16000)
+//   chapter       (11000 -> 20000)
 //   episode       (18000 -> 24000)
 //   novella       (60000 -> 70000)
 //   modelDecides  (8000 -> 12000)
 //
-// The values inside containerConfig (the inline table inside buildPrompt)
-// were left untouched here. They govern prompt-shape wording, not the cap.
-// If you want to keep them in sync, do that in a follow-up commit — but the
-// original code comment ("keep in sync if those values change") is advisory,
-// not load-bearing for generation length.
+// The values inside containerConfig are normal prose guidance, not the
+// provider output ceiling. Keep that distinction: the model should finish
+// within the expected range where possible, with extra capacity for completion.
+// The same provider ceiling must be used for both dispatch and credit preflight.
 const CONTAINER_HARD_CAPS: Record<Container, number> = {
   modelDecides: 12000,
   beat: 1200,
@@ -1172,9 +1178,9 @@ const CONTAINER_HARD_CAPS: Record<Container, number> = {
   scene: 4500,
   developedScene: 9000,
   setPiece: 12000,
-  sceneSequence: 14000,
+  sceneSequence: 18000,
   shortStory: 16000,
-  chapter: 16000,
+  chapter: 20000,
   episode: 24000,
   novella: 70000,
 };
@@ -2021,12 +2027,13 @@ export function buildPrompt(req: {
       "## Planned Development Length",
       "",
       plannedTargetWords ? `Planned target: approximately ${plannedTargetWords.toLocaleString()} words` : "Planned target: not supplied",
-      plannedTargetWordsMin || plannedTargetWordsMax
-        ? `Preferred range: ${plannedTargetWordsMin?.toLocaleString() ?? "not supplied"}–${plannedTargetWordsMax?.toLocaleString() ?? "not supplied"} words`
-        : "Preferred range: not supplied",
-      "The allocated word target is the primary development target; generic container ranges are fallback guidance. Distribute narrative attention across ALL required core and supporting events, expanding consequential moments and compressing routine transitions.",
-      "Do not pad. Do not invent unrelated subplots. Do not continue beyond the Section Contract's natural stopping point. Do not summarize a major event merely to finish early.",
-      "The target is flexible, not an exact word count or permission to omit events; the container hard cap and Section Contract remain authoritative.",
+      ...((plannedTargetWordsMin || plannedTargetWordsMax) &&
+          !(plannedTargetWords && plannedTargetWordsMin === plannedTargetWords && plannedTargetWordsMax === plannedTargetWords)
+        ? [`Preferred range: ${plannedTargetWordsMin?.toLocaleString() ?? "not supplied"}–${plannedTargetWordsMax?.toLocaleString() ?? "not supplied"} words`]
+        : []),
+      "The allocated word target is the primary development target; generic container ranges are fallback guidance. The target is flexible, not an exact word count or a minimum.",
+      "Budget space for the whole contract before developing the opening. Develop every assigned core and supporting event on-page at the allocated container scale, including its action, change and consequence. Reserve room to reach the required terminal state; trim optional description and redundant transitions rather than reducing required action.",
+      "Do not pad, invent unrelated subplots, or write beyond the Section Contract's natural stopping point. Finishing the assigned narrative cleanly takes precedence over hitting a particular length.",
       "",
     ].join("\n")
     : "";
@@ -2038,7 +2045,9 @@ export function buildPrompt(req: {
     expectedRange: string,
     stoppingRule?: string,
   ): string =>
-    `Write one complete ${containerName.toLowerCase()} (${expectedRange} tokens expected).
+    `Write one complete ${containerName.toLowerCase()}${plannedTargetWords ? " at approximately the allocated word target" : ` (${expectedRange} prose tokens expected)`}.
+
+Use the normal prose target as a guide, not a quota. Reserve room to finish the section naturally; extra generation runway is for completion, not a target to fill.
 
 What it contains:
 ${whatItContains}
@@ -2133,8 +2142,8 @@ Structural limits:
       `- Container: ${cfg.name}`,
       `- What it contains: ${cfg.whatItContains}`,
       `- Natural stopping point: ${cfg.naturalStoppingPoint}`,
-      `- Expected range: ${cfg.expectedRange}`,
-      `- Hard cap: ${cfg.hardCap} tokens`,
+      `- Expected prose range (fallback with an allocated target): ${cfg.expectedRange} tokens`,
+      `- Normal prose ceiling: ${cfg.hardCap} tokens, not a minimum. Finish earlier when the contract is complete; the provider ceiling includes emergency completion runway.`,
       "",
     );
   }
@@ -2507,7 +2516,7 @@ Structural limits:
   // before producing prose.
   craftLines.push(
     "## Pre-Return Self-Check (CRITICAL)",
-    "Before you return your response, verify (silently — do not include this checklist in your output):",
+    "Maintain these checks as you write and do a brief final mental review; do not generate a separate plan or extended audit, and do not include the checklist in your output:",
     "- POV: the entire output is in the requested POV (no drift first-person to third-person).",
     "- Premise: the scene is consistent with the section premise above. If the premise says a character is dead, that character does NOT appear alive in the scene.",
     "- Characters: every named character comes from the proposal or an accepted prior section. Names not in canon are PROHIBITED unless the user explicitly introduces them via the proposal.",
@@ -2549,7 +2558,7 @@ Structural limits:
     "- Shape the final action and image to leave the requested Ending Instruction residue, particularly in the novel's closing sections. Preserve the exact planned resolution and character outcomes; do not turn a bleak, disturbing, ambiguous, or absurd outcome into reassurance. Do not quote the residue label, force it literally, or add a second ending after the Terminal Beat.",
     "- Respect the reading level, content rating, and audience notes at all times",
     "- Do not include meta-commentary, titles, or headings unless explicitly requested",
-    "End cleanly within the requested length. Do not stop mid-sentence. Complete all assigned core and supporting events; compress description and transitions before compressing required action. Never exceed the Container hard cap.",
+    "End cleanly. Do not stop mid-sentence. Complete all assigned core and supporting events; compress description and transitions before compressing required action. Use emergency runway only to finish the required narrative, not to pad or add another ending.",
   );
 
   // PR-360-Z follow-up (Kevin 2026-08-22 09:50 EDT prompt cleanup):
@@ -2835,9 +2844,9 @@ async function handler(
     generationModelStore === undefined;
   let adminClient:
     // deno-lint-ignore no-explicit-any
-    any | null = null;
+    any | null = deps.adminClient ?? null;
 
-  if (requiresAdminClient) {
+  if (requiresAdminClient && !adminClient) {
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
     if (!supabaseURL || !serviceRoleKey) {
       return corsResponse(
@@ -3131,8 +3140,8 @@ async function handler(
   // legacy reliance on outputBudget here so the cap is determined by the
   // container (single source of truth), not the legacy length-mode budget.
   // OUTPUT_BUDGETS in run-outline/_generation_request.ts is also deleted
-  // (Commit 3). CONTAINER_HARD_CAPS already mirrors containerConfig.hardCap
-  // in buildPrompt — if those values diverge, this formula reads stale.
+  // (Commit 3). CONTAINER_HARD_CAPS includes provider completion runway,
+  // while containerConfig.hardCap guides normal prose length in the prompt.
   const containerHardCap = CONTAINER_HARD_CAPS[container];
   const maxCompletionTokens = Math.min(
     containerHardCap,
@@ -3439,7 +3448,9 @@ async function handler(
 
   let llm: LLMProvider;
   try {
-    llm = provider ?? buildProviderForModel(selectedModel);
+    llm = provider ?? buildProviderForModel(selectedModel, {
+      timeoutMs: PROSE_PROVIDER_TIMEOUT_MS,
+    });
   } catch (err) {
     const msg = err instanceof Error
       ? err.message
