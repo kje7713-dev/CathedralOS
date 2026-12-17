@@ -216,7 +216,7 @@ final class LocalUsageLimitService: UsageLimitServiceProtocol {
             availableCredits: credits,
             monthlyGenerationCount: count,
             monthlyOutputBudgetUsed: budget,
-            resetDate: existing.resetDate,
+            resetDate: resetDate,
             planName: planName,
             lastUpdatedAt: updatedAt,
             source: source
