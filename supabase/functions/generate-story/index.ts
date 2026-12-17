@@ -30,7 +30,7 @@
 //   Exceeded limit → 429 with errorCode "rate_limited" + retryAfterSeconds.
 //
 // Provider timeout:
-//   OpenAI calls are aborted after PROVIDER_TIMEOUT_MS (150 s). A timed-out
+//   Prose provider calls are aborted after PROSE_PROVIDER_TIMEOUT_MS (200 s). A timed-out
 //   request returns errorCode "provider_timeout" and does NOT charge credits.
 //
 // Provider billing unavailable:
@@ -267,6 +267,9 @@ export function parseGeneratedScene(
 }
 
 const BULK_ESTIMATE_ACTION = "estimate_bulk" as const;
+
+/** Prose completion deadline; other callers retain their own provider timeout. */
+export const PROSE_PROVIDER_TIMEOUT_MS = 200_000;
 
 const MAX_BUDGET: Record<LengthMode, number> = {
   short: 800,
@@ -3445,7 +3448,9 @@ async function handler(
 
   let llm: LLMProvider;
   try {
-    llm = provider ?? buildProviderForModel(selectedModel);
+    llm = provider ?? buildProviderForModel(selectedModel, {
+      timeoutMs: PROSE_PROVIDER_TIMEOUT_MS,
+    });
   } catch (err) {
     const msg = err instanceof Error
       ? err.message
