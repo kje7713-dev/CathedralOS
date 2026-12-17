@@ -5229,7 +5229,7 @@ Deno.test("buildPrompt: container density cannot discard accepted core or suppor
     craft,
     "the Section Contract controls its subject and required outcome",
   );
-  assertStringIncludes(craft, "Dramatize all accepted core and supporting events assigned to this section");
+  assertStringIncludes(craft, "Preserve every assigned core and supporting event");
   assertStringIncludes(craft, "The Container governs development density, not which committed events may be dropped");
   assertEquals(craft.includes("select one container-sized portion"), false);
   // The OLD wording from commit 1740cd7 should be gone.
@@ -5258,9 +5258,9 @@ Deno.test("buildPrompt: Section Contract Authority contains expected-range rule"
   );
   assertStringIncludes(
     craft,
-    "Develop the required events through concrete actions, obstacles, reactions, reversals, and consequences",
+    "Apportion space across the entire contract",
   );
-  assertStringIncludes(craft, "without unrelated padding");
+  assertStringIncludes(craft, "rather than overdeveloping the opening and running out of room");
 });
 
 Deno.test("buildPrompt: Beat remains focused without skipping assigned events", () => {
@@ -5394,7 +5394,7 @@ Deno.test("buildPrompt: Writing Instructions has new Container-rule text", () =>
     craft,
     "compress description and transitions before compressing required action",
   );
-  assertStringIncludes(craft, "Never exceed the Container hard cap");
+  assertStringIncludes(craft, "Use emergency runway only to finish the required narrative");
 });
 
 Deno.test("buildPrompt: Writing Instructions has Ending Instruction residue rule", () => {
@@ -6107,10 +6107,10 @@ Deno.test("planned development targets are rendered as bounded generation guidan
   assertStringIncludes(prompt, "Planned Development Length");
   assertStringIncludes(prompt, "approximately 1,000 words");
   assertStringIncludes(prompt, "615–1,385 words");
-  assertStringIncludes(prompt, "container hard cap and Section Contract remain authoritative");
+  assertStringIncludes(prompt, "Finishing the assigned narrative cleanly takes precedence over hitting a particular length");
   assertStringIncludes(prompt, "The allocated word target is the primary development target");
   assertStringIncludes(prompt, "The target is flexible");
-  assertStringIncludes(prompt, "ALL required core and supporting events");
+  assertStringIncludes(prompt, "incorporate supporting actions and consequences compactly");
 });
 
 Deno.test("prose receives separate narrative and language direction plus reader aftertaste without rewriting locked events", () => {
@@ -6204,4 +6204,154 @@ Deno.test("core-only prose contract develops locally without inventing replaceme
     assertStringIncludes(rendered, "Required terminal state: The city loses power.");
     assertEquals(rendered.includes("Expanded material to dramatize: " + core), false);
   }
+});
+
+Deno.test("prose runway: dense accepted sections retain events without targeting provider exhaustion", () => {
+  const core = "A bargain restores the hospital records. Later, a worker wins safety reforms and a meeting reveals a fatal cost.";
+  const { craft, context } = buildPrompt({
+    ...MINIMAL_PROMPT_ARGS,
+    container: "sceneSequence",
+    outputBudget: 18_000,
+    sectionTitle: "Blank Bracelets",
+    sectionCoreSummary: core,
+    sectionExpandedSummary: core,
+    plannedTargetWords: 3850,
+    plannedTargetWordsMin: 3850,
+    plannedTargetWordsMax: 3850,
+  });
+  assertStringIncludes(craft, "approximately 3,850 words");
+  assertEquals(craft.includes("3,850–3,850 words"), false);
+  assertStringIncludes(craft, "The target is flexible, not an exact word count or a minimum");
+  assertStringIncludes(craft, "Normal prose ceiling: 9000 tokens, not a minimum");
+  assertEquals(craft.includes("Hard cap: 9000 tokens"), false);
+  assertStringIncludes(craft, "extra generation runway is for completion, not a target to fill");
+  assertStringIncludes(craft, "Preserve every assigned core and supporting event");
+  assertStringIncludes(craft, "They need not each become a separate fully developed scene");
+  assertStringIncludes(craft, "Complete the required outcome before spending additional space on detail");
+  assertStringIncludes(context, core);
+  assertStringIncludes(context, "Local creative development:");
+  assertEquals(context.includes("Expanded material to dramatize:"), false);
+});
+
+Deno.test("prose runway: estimate, bulk estimate, provider dispatch and settlement respect the same widened container ceiling", async () => {
+  for (const [container, cap, modelCap] of [
+    ["sceneSequence", 18_000, null],
+    ["chapter", 20_000, null],
+    ["scene", 4_500, null],
+    ["sceneSequence", 12_000, 12_000],
+  ] as const) {
+    const { store: creditStore, state: creditState } = makeMockCreditStore(makeEntitlement());
+    const { store: rateLimitStore } = makeMockRateLimitStore({ allowed: true });
+    const { store: generationModelStore } = makeMockGenerationModelStore([{
+      id: "gpt-4o-mini", provider_model: "gpt-4o-mini", max_output_tokens: modelCap,
+    }]);
+    const { store: persistenceStore, state: persistenceState } = makeMockPersistenceStore();
+    let dispatched = 0;
+    let seenMaxTokens = 0;
+    const provider: LLMProvider = {
+      complete(_messages, maxTokens) {
+        dispatched++;
+        seenMaxTokens = maxTokens;
+        // Simulate the specific regression: a dense scene sequence needs
+        // over the former 14k cap; it can now finish without a second call.
+        const outputTokens = container === "sceneSequence" && modelCap === null ? 16_000 : 200;
+        return Promise.resolve({
+          content: "The section ends with the required outcome.",
+          modelName: "gpt-4o-mini",
+          inputTokens: 100,
+          outputTokens,
+          finishReason: outputTokens <= maxTokens ? "stop" : "length",
+        });
+      },
+    };
+    const settlements: Record<string, unknown>[] = [];
+    const adminClient = {
+      from(table: string) {
+        if (table === "generation_models") {
+          const query = { select: () => query, eq: () => query,
+            maybeSingle: async () => ({ data: null, error: null }) };
+          return query;
+        }
+        if (table === "llm_prompts") return { insert: async () => ({ error: null }) };
+        if (table === "generation_provider_attempts") return {}; // audit row optional in mocks
+        throw new Error(`Unexpected mock table ${table}`);
+      },
+      rpc(name: string, params: Record<string, unknown>) {
+        assertEquals(name, "settle_billable_usage");
+        settlements.push(params);
+        return Promise.resolve({ error: null, data: [{ settlement_status: "settled",
+          usage_event_id: "usage-test", ledger_id: "ledger-test", remaining_credits: 100 }] });
+      },
+    };
+    const deps = { provider, creditStore, rateLimitStore, generationModelStore,
+      authenticatedUserId: FAKE_USER_ID, persistenceStore, adminClient };
+    const common = {
+      selectedModelId: "gpt-4o-mini", container, generationLengthMode: "long",
+      sectionTitle: "Dense section", sectionCoreSummary: "The planned changes happen.",
+      plannedTargetWords: 3850,
+    };
+    const singleResp = await handler(makeAuthRequest(makeBaseRequest({
+      ...common, generationAction: "estimate",
+    })), deps);
+    const single = await singleResp.json();
+    assertEquals(singleResp.status, 200);
+    assertEquals(single.estimatedOutputTokens, cap);
+    const bulkResp = await handler(makeAuthRequest(makeBaseRequest({
+      ...common, generationAction: "estimate_bulk",
+      estimateSections: [{ id: "s", title: common.sectionTitle, summary: common.sectionCoreSummary,
+        core_summary: common.sectionCoreSummary, container, pov: "thirdPersonLimited", plannedTargetWords: 3850 }],
+    })), deps);
+    const bulk = await bulkResp.json();
+    assertEquals(bulkResp.status, 200);
+    assertEquals(bulk.estimates[0].estimatedOutputTokens, cap);
+    assertEquals(dispatched, 0);
+    assertEquals(creditState.chargeCalls.length, 0);
+
+    const resp = await handler(makeAuthRequest(makeBaseRequest(common)), deps);
+    const body = await resp.json();
+    assertEquals(resp.status, 200, JSON.stringify(body));
+    assertEquals(body.status, "complete");
+    assertEquals(seenMaxTokens, cap);
+    assertEquals(dispatched, 1);
+    assertEquals(persistenceState.outputInsertCalls[0].status, "complete");
+    assertEquals(settlements.length, 1);
+    assertEquals(body.maxCompletionTokens, cap);
+    assertEquals(settlements[0].p_output_budget, cap);
+    assert(Number(settlements[0].p_charge_credits) <= single.estimatedCredits);
+    assert(Number(settlements[0].p_charge_credits) <= bulk.estimates[0].generationCredits);
+    assertEquals(creditState.chargeCalls.length, 0); // atomic settlement only
+  }
+});
+
+Deno.test("prose runway: a user who can afford only the old cap is blocked before dispatch", async () => {
+  const { store: rateLimitStore } = makeMockRateLimitStore({ allowed: true });
+  const { store: generationModelStore } = makeMockGenerationModelStore();
+  const { store: persistenceStore } = makeMockPersistenceStore();
+  let providerCalled = false;
+  const provider: LLMProvider = {
+    complete() { providerCalled = true; throw new Error("must not dispatch"); },
+  };
+  const { store: funded } = makeMockCreditStore(makeEntitlement());
+  const common = {
+    selectedModelId: "gpt-4o-mini", container: "sceneSequence", generationLengthMode: "long",
+    sectionTitle: "Dense section", plannedTargetWords: 3850,
+  };
+  const deps = { provider, creditStore: funded, rateLimitStore, generationModelStore,
+    authenticatedUserId: FAKE_USER_ID, persistenceStore };
+  const estimate = await (await handler(makeAuthRequest(makeBaseRequest({
+    ...common, generationAction: "estimate",
+  })), deps)).json();
+  assertEquals(estimate.estimatedOutputTokens, 18_000);
+  // Mock pricing is 1 credit per 1k output tokens. This balance covers
+  // the former 14k ceiling (plus input) but not the extra 4k runway.
+  const { store: underfunded, state } = makeMockCreditStore(makeEntitlement({
+    monthly_credit_allowance: estimate.estimatedCredits - 2,
+  }));
+  const resp = await handler(makeAuthRequest(makeBaseRequest(common)), {
+    ...deps, creditStore: underfunded,
+  });
+  assertEquals(resp.status, 402);
+  assertEquals((await resp.json()).errorCode, "insufficient_credits");
+  assertEquals(providerCalled, false);
+  assertEquals(state.chargeCalls.length, 0);
 });
