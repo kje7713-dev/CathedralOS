@@ -10,6 +10,10 @@ preserve legacy balances/history, harden Apple fulfillment, inventory provider
 pricing, and document App Review readiness. Generation prompt architecture and
 creative budgets remain unchanged.
 
+Kevin confirmed that there are no existing subscription members or subscription
+obligations. Legacy subscription columns and fixtures remain inert historical
+compatibility surfaces rather than an active customer migration requirement.
+
 ## Evidence and completed work
 
 - Audited recent PRs and current source on a fresh origin/main worktree.

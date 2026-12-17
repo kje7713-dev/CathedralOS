@@ -29,8 +29,10 @@ legal, or operator access. It is not a claim that the app is ready to submit.
   tracked implementation blocker until Apple JWS certificate-chain validation
   and refund reconciliation are complete.
 - Verify the four products are Consumable IAPs with the localized prices above;
-  remove the retired subscription product from sale only after preserving any
-  legitimate legacy obligations.
+  remove the retired subscription product from sale. Kevin confirmed that
+  StoryDonkey has no existing subscription members or legacy subscription
+  obligations requiring renewal support, so this is an intentional migration
+  rather than a customer-impacting retirement.
 - Provide App Review with a working account, credit-purchase test steps,
   restore/recovery steps, privacy policy, support contact, and a backend that
   is live in the review environment.
