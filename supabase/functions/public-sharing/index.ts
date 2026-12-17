@@ -831,9 +831,30 @@ export async function handler(
       ? adminClient.from("shared_outputs").update(write).eq("id", existing.id)
         .eq("owner_user_id", userID)
       : adminClient.from("shared_outputs").insert(write);
-    const { data: saved, error: saveError } = await query.select(
+    let { data: saved, error: saveError } = await query.select(
       "id, visibility, published_at",
     ).single();
+    let reusedConcurrentPublication = false;
+    if (!existing && saveError?.code === "23505") {
+      // The unique export_metadata_id index may have been won by another
+      // publish request after both requests found no existing row. Read only
+      // the successful publication for this exact owned EPUB; do not suppress
+      // unrelated database failures or resurrect an unpublished row.
+      const { data: winner, error: winnerError } = await adminClient
+        .from("shared_outputs")
+        .select("id, visibility, published_at")
+        .eq("export_metadata_id", exportMetadataID)
+        .eq("owner_user_id", userID)
+        .eq("content_type", "epub")
+        .eq("visibility", "shared")
+        .is("unpublished_at", null)
+        .maybeSingle();
+      if (!winnerError && winner?.id && winner.published_at) {
+        saved = winner;
+        saveError = null;
+        reusedConcurrentPublication = true;
+      }
+    }
     if (saveError || !saved) {
       console.error("[public-sharing] EPUB publish error:", saveError);
       return jsonResponse(
@@ -842,8 +863,10 @@ export async function handler(
       );
     }
 
+    // The winning request owns cover publication; a concurrent duplicate
+    // returns its same publication rather than repeating the cover work.
     // The EPUB remains private. Only its canonical JPEG cover is copied publicly.
-    {
+    if (!reusedConcurrentPublication) {
       const cover = await extractCanonicalCover(epubBuffer);
       if (cover) {
         const coverModeration = await moderateCoverBytes(cover, "image/jpeg");
