@@ -43,6 +43,10 @@ function mockClient(options: {
   checkedHash?: string | null;
   exportedProse?: string;
   extraCachedSection?: boolean;
+  concurrentPublish?: boolean;
+  publicationInsertError?: string;
+  conflictWinnerOwner?: string;
+  conflictWinnerVisibility?: string;
   blocked?: boolean;
 } = {}) {
   const state = {
@@ -61,6 +65,8 @@ function mockClient(options: {
     eligibilityWrites: [] as Record<string, unknown>[],
     blocked: options.blocked ?? false,
     createdSignedURLCalls: 0,
+    publicationInsertAttempts: 0,
+    publicationRecoveryReads: 0,
     writes: [] as Record<string, unknown>[],
   };
   const exportRow = () => ({
@@ -83,6 +89,11 @@ function mockClient(options: {
     export_metadata_id: EXPORT_ID,
     allow_remix: true,
   });
+  let initialPublicationReads = 0;
+  let releaseInitialReads: () => void = () => {};
+  const initialReadsBarrier = new Promise<void>((resolve) => {
+    releaseInitialReads = resolve;
+  });
   const query = (
     table: string,
     operation = "select",
@@ -90,9 +101,10 @@ function mockClient(options: {
   ) => {
     const chain: Record<string, unknown> = {};
     chain.select = () => chain;
-    chain.eq = () => chain;
+    const filters = new Map<string, unknown>();
+    chain.eq = (key: string, value: unknown) => { filters.set(key, value); return chain; };
     chain.in = () => chain;
-    chain.is = () => chain;
+    chain.is = (key: string, value: unknown) => { filters.set(key, value); return chain; };
     chain.order = () => chain;
     chain.limit = () => chain;
     chain.then = (resolve: (value: unknown) => unknown) => {
@@ -133,8 +145,12 @@ function mockClient(options: {
       return resolve({ data: [], error: null });
     };
     chain.insert = (row: Record<string, unknown>) => {
-      state.writes.push(row);
-      state.existing = true;
+      if (table === "shared_outputs" && (options.concurrentPublish || options.publicationInsertError)) {
+        state.publicationInsertAttempts++;
+      } else {
+        state.writes.push(row);
+        state.existing = true;
+      }
       return query(table, "insert", row);
     };
     chain.update = (row: Record<string, unknown>) => {
@@ -188,6 +204,27 @@ function mockClient(options: {
         };
       }
       if (table === "shared_outputs") {
+        if (options.concurrentPublish && filters.has("export_metadata_id") &&
+            !filters.has("owner_user_id") && initialPublicationReads < 2) {
+          initialPublicationReads++;
+          if (initialPublicationReads === 2) releaseInitialReads();
+          await initialReadsBarrier;
+          // Both transactions saw no publication before the first insert.
+          return { data: null, error: null };
+        }
+        if (filters.has("export_metadata_id") && filters.has("owner_user_id")) {
+          state.publicationRecoveryReads++;
+          const winner = {
+            ...sharedRow(),
+            owner_user_id: options.conflictWinnerOwner ?? state.owner,
+            visibility: options.conflictWinnerVisibility ?? state.visibility,
+            published_at: "2026-09-23T00:00:00Z",
+          };
+          const matches = state.existing && [...filters].every(([key, val]) =>
+            (winner as Record<string, unknown>)[key] === val
+          );
+          return { data: matches ? winner : null, error: null };
+        }
         return { data: state.existing ? sharedRow() : null, error: null };
       }
       if (table === "user_blocks") {
@@ -197,6 +234,19 @@ function mockClient(options: {
     };
     chain.single = async () => {
       if (table === "shared_outputs") {
+        if (operation === "insert" && options.publicationInsertError) {
+          // Simulate a unique conflict without an owned, published winning row,
+          // or an unrelated database write error.
+          if (options.conflictWinnerOwner || options.conflictWinnerVisibility) state.existing = true;
+          return { data: null, error: { code: options.publicationInsertError, message: "insert failed" } };
+        }
+        if (operation === "insert" && options.concurrentPublish) {
+          if (state.existing) return {
+            data: null, error: { code: "23505", message: "duplicate export_metadata_id" },
+          };
+          state.existing = true;
+          if (value) state.writes.push(value);
+        }
         return {
           data: {
             id: SHARED_ID,
@@ -560,4 +610,51 @@ Deno.test("EPUB uses archived prose rather than approving it with a current memo
   assertEquals(inputs, ["archived & different"]);
   assertEquals(client.state.eligibilityWrites.length, 0);
   assertEquals(client.state.writes.length, 0);
+});
+
+Deno.test("simultaneous EPUB publication requests return one successful shared publication", async () => {
+  const client = mockClient({ concurrentPublish: true });
+  const publish = () => enabledHandler(
+    request("POST", "/shared-outputs/epub", { exportMetadataID: EXPORT_ID }),
+    {
+      adminClient: client,
+      authenticatedUserId: OWNER,
+      supabaseURL: "https://example.test",
+      publicShareBaseURL: "https://share.example.test",
+    },
+  );
+  const [a, b] = await Promise.all([publish(), publish()]);
+  assertEquals([a.status, b.status], [200, 200]);
+  assertEquals(await a.json(), await b.json());
+  assertEquals(client.state.publicationInsertAttempts, 2);
+  assertEquals(client.state.publicationRecoveryReads, 1);
+  assertEquals(client.state.writes.filter((row: Record<string, unknown>) =>
+    row.export_metadata_id === EXPORT_ID).length, 1);
+});
+
+Deno.test("EPUB publication does not mask unrelated insert failures", async () => {
+  const client = mockClient({ publicationInsertError: "42501" });
+  const response = await enabledHandler(
+    request("POST", "/shared-outputs/epub", { exportMetadataID: EXPORT_ID }),
+    { adminClient: client, authenticatedUserId: OWNER, supabaseURL: "https://example.test" },
+  );
+  assertEquals(response.status, 500);
+  assertEquals(client.state.publicationRecoveryReads, 0);
+});
+
+Deno.test("EPUB unique conflict without an owned published winner remains an error", async () => {
+  for (const options of [
+    { publicationInsertError: "23505" },
+    { publicationInsertError: "23505", conflictWinnerOwner: OTHER },
+    { publicationInsertError: "23505", conflictWinnerVisibility: "private" },
+  ]) {
+    const client = mockClient(options);
+    const response = await enabledHandler(
+      request("POST", "/shared-outputs/epub", { exportMetadataID: EXPORT_ID }),
+      { adminClient: client, authenticatedUserId: OWNER, supabaseURL: "https://example.test" },
+    );
+    assertEquals(response.status, 500);
+    assertEquals(client.state.publicationRecoveryReads, 1);
+    assertEquals((await response.json()).sharedOutputID, undefined);
+  }
 });
