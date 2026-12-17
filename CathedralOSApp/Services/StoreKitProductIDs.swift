@@ -7,16 +7,16 @@ import Foundation
 // submitting for review. Do NOT scatter product IDs across views or services;
 // this file is the single source of truth.
 //
-// Placeholder IDs (replace with real App Store Connect product IDs):
-//   cathedralos.pro.monthly   — monthly Pro subscription
+// Product IDs (verify the matching localized prices and Consumable type in
+// App Store Connect before submission):
 //   cathedralos.credits.small  — small one-time credit pack
 //   cathedralos.credits.medium — medium one-time credit pack
 //   cathedralos.credits.large  — large one-time credit pack
 //   cathedralos.credits.xlarge — 400-credit one-time credit pack
 //
-// For local/TestFlight testing, configure a StoreKit configuration file
-// (see Configuration/StoreKitConfig.storekit) and enable it in the scheme's
-// "Run > Options > StoreKit Configuration" setting.
+// No StoreKit configuration fixture is checked in currently. Verify these
+// products in App Store Connect and in a sandbox/TestFlight build before
+// submission; localized Product.displayPrice is the customer-facing price.
 //
 // ⚠️ Backend authority: StoreKit entitlement is client-side convenience only.
 // The backend validates transactions server-side before granting credits.
@@ -24,12 +24,16 @@ import Foundation
 
 enum StoreKitProductIDs {
 
-    // MARK: - Subscription products
-
-    /// Monthly Pro subscription (auto-renewing).
+    /// Legacy identifier retained only so old transaction fixtures can be
+    /// decoded and explicitly rejected. It is not offered or loaded.
+    @available(*, deprecated, message: "Subscriptions are no longer offered")
     static let proMonthly = "cathedralos.pro.monthly"
 
-    // MARK: - One-time credit packs
+    /// Legacy compatibility surface. New code must use creditPackIDs.
+    @available(*, deprecated, message: "Subscriptions are no longer offered")
+    static let subscriptionIDs: Set<String> = []
+
+    // MARK: - Consumable credit packs
 
     /// Small credit pack (20 credits).
     static let creditsSmall  = "cathedralos.credits.small"
@@ -45,14 +49,12 @@ enum StoreKitProductIDs {
 
     // MARK: - Grouped sets
 
-    /// All subscription product IDs.
-    static let subscriptionIDs: Set<String> = [proMonthly]
-
     /// All one-time credit pack product IDs.
     static let creditPackIDs: Set<String> = [creditsSmall, creditsMedium, creditsLarge, creditsXLarge]
 
-    /// Every product ID this app offers (subscriptions + credit packs).
-    static let allIDs: Set<String> = subscriptionIDs.union(creditPackIDs)
+    /// Every product ID this app offers. StoryDonkey sells consumable credits
+    /// only; there are no subscriptions or recurring allowances.
+    static let allIDs: Set<String> = creditPackIDs
 
     // MARK: - Credit amounts per pack
 

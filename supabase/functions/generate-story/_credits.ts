@@ -6,7 +6,7 @@
 // generationLengthMode.
 //
 // Free-tier defaults:
-//   monthly_credit_allowance  = 10  (matches StoreKitPlan.free.monthlyCreditAllowance)
+//   monthly_credit_allowance  = 10 for the one-time introductory grant.
 //   purchased_credit_balance  = 0
 //
 // Cost table (mirrors GenerationLengthMode.creditCost on iOS — keep in sync):
@@ -54,7 +54,10 @@ export function getCreditCost(mode: LengthMode): number {
 // Default free-tier entitlement values (matches iOS StoreKitPlan.free)
 // ---------------------------------------------------------------------------
 
-export const FREE_TIER_MONTHLY_ALLOWANCE = 10;
+/** One-time grant for a newly-created account. It is never replenished. */
+export const INTRODUCTORY_CREDIT_GRANT = 10;
+/** @deprecated Keep the old export for historical callers; it is not a period reset. */
+export const FREE_TIER_MONTHLY_ALLOWANCE = INTRODUCTORY_CREDIT_GRANT;
 
 // ---------------------------------------------------------------------------
 // Entitlement data shape (mirrors user_entitlements table)
@@ -74,13 +77,21 @@ export interface UserEntitlement {
 
 export function toFiniteNumber(value: unknown, fallback = 0): number {
   if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string") { const parsed = Number(value); if (Number.isFinite(parsed)) return parsed; }
+  if (typeof value === "string") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
   return fallback;
 }
 
-export function normalizeUserEntitlement(row: Record<string, unknown>): UserEntitlement {
+export function normalizeUserEntitlement(
+  row: Record<string, unknown>,
+): UserEntitlement {
   return {
-    ...(row as Omit<UserEntitlement, "monthly_credit_allowance" | "purchased_credit_balance">),
+    ...(row as Omit<
+      UserEntitlement,
+      "monthly_credit_allowance" | "purchased_credit_balance"
+    >),
     monthly_credit_allowance: toFiniteNumber(row.monthly_credit_allowance),
     purchased_credit_balance: toFiniteNumber(row.purchased_credit_balance),
   } as UserEntitlement;
@@ -201,7 +212,7 @@ export class SupabaseCreditStore implements CreditStore {
       return normalizeUserEntitlement(data as Record<string, unknown>);
     }
 
-    // No row or error — upsert a free-tier default.
+    // No row or error — upsert the one-time introductory grant bucket.
     const defaultEntitlement: Omit<UserEntitlement, "updated_at"> = {
       user_id: userId,
       plan_name: "free",
@@ -210,7 +221,7 @@ export class SupabaseCreditStore implements CreditStore {
       purchased_credit_balance: 0,
       current_period_start: null,
       current_period_end: null,
-      entitlement_source: "monthly_grant",
+      entitlement_source: "introductory_grant",
     };
 
     const { data: upserted, error: upsertError } = await this.db

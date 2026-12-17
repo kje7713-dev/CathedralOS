@@ -473,16 +473,15 @@ final class ApplyBackendCreditStateTests: XCTestCase {
                        "Monthly count must be preserved after backend refresh")
     }
 
-    func testApplyBackendCreditStateParsesPeriodEnd() {
+    func testApplyBackendCreditStateDoesNotCreateAResetDate() {
         let service = makeService(availableCredits: 10)
+        let originalResetDate = service.currentState.resetDate
         let backendState = BackendCreditState.stub(
             availableCredits: 10,
             currentPeriodEnd: "2027-01-01T00:00:00Z"
         )
         service.applyBackendCreditState(backendState)
-        // Reset date should be updated to the parsed period end.
-        let expected = ISO8601DateFormatter().date(from: "2027-01-01T00:00:00Z")!
-        XCTAssertEqual(service.currentState.resetDate, expected)
+        XCTAssertEqual(service.currentState.resetDate, originalResetDate)
     }
 
     func testApplyBackendCreditStatePreservesExistingResetDateWhenNoPeriodEnd() {

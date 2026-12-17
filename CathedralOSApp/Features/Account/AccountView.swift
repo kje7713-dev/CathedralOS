@@ -6,7 +6,7 @@ import SwiftData
 // Account and backend status view.
 // Shows authentication state, backend configuration status, Sign in with Apple,
 // sign-out controls, output sync actions, a summary of features that require
-// a signed-in account, and StoreKit subscription / credit management.
+// a signed-in account, and StoreKit consumable-credit management.
 //
 // Local-only editing (projects, characters, settings, exports) is never gated
 // behind authentication. Only cloud actions (generate, sync, publish, report,
@@ -77,7 +77,7 @@ struct AccountView: View {
                 accountSection
                 deleteAccountSection
                 blockedCreatorsSection
-                subscriptionSection
+                creditsSection
                 syncSection
                 localBackupsSection
                 diagnosticsSection
@@ -88,7 +88,7 @@ struct AccountView: View {
             .task {
                 await authService.checkSession()
                 authState = authService.authState
-                // Refresh StoreKit subscription projection. Credit state is
+                // Refresh StoreKit purchase projection. Credit state is
                 // only changed by a successful backend fetch below.
                 await entitlementService.refreshEntitlement()
                 entitlementState = entitlementService.entitlementState
@@ -102,27 +102,18 @@ struct AccountView: View {
                     creditStateService: creditStateService
                 )
                 .onDisappear {
-                    // Refresh subscription projection and backend-owned consumable balance.
+                    // Refresh purchase projection and backend-owned consumable balance.
                     entitlementState = entitlementService.entitlementState
                     Task { _ = await refreshBackendCreditState() }
                 }
             }
             .alert("Delete your StoryDonkey account?", isPresented: $showDeleteAccountConfirmation) {
                 Button("Cancel", role: .cancel) {}
-                if entitlementState.isPro {
-                    Button("Manage Subscription") {
-                        openURL(URL(string: "https://apps.apple.com/account/subscriptions")!)
-                    }
-                }
                 Button("Delete Account", role: .destructive) {
                     Task { await attemptDeleteAccount() }
                 }
             } message: {
-                if entitlementState.isPro {
-                    Text("This permanently removes your account, cloud data, and local drafts on this device. Deleting your StoryDonkey account does not cancel your Apple subscription; auto-renewal continues until you cancel it in Apple subscription settings. This cannot be undone.")
-                } else {
-                    Text("This permanently removes your account, cloud data, and local drafts on this device. This cannot be undone.")
-                }
+                Text("This permanently removes your account, cloud data, and local drafts on this device. Any unspent purchased credits are not recoverable after deletion. This cannot be undone.")
             }
         }
     }
@@ -236,9 +227,9 @@ struct AccountView: View {
         }
     }
 
-    // MARK: - Subscription section
+    // MARK: - Credits section
 
-    private var subscriptionSection: some View {
+    private var creditsSection: some View {
         Group {
             Section("Credits") {
                 VStack(alignment: .leading, spacing: 8) {
@@ -288,11 +279,6 @@ struct AccountView: View {
                 .padding(.vertical, 4)
             }
 
-            Section("Subscriptions") {
-                Link(destination: URL(string: "https://apps.apple.com/account/subscriptions")!) {
-                    Label("Manage Subscriptions", systemImage: "arrow.up.forward.app")
-                }
-            }
         }
     }
 
@@ -448,7 +434,7 @@ struct AccountView: View {
         do {
             try await entitlementService.restorePurchases()
             entitlementState = entitlementService.entitlementState
-            // StoreKit may update subscription UI, but never overwrites the
+            // StoreKit may update purchase UI, but never overwrites the
             // backend-owned generation-credit snapshot.
             // Restore itself succeeded; keep that success separate from a
             // best-effort balance-display refresh.

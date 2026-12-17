@@ -42,8 +42,9 @@ private func signedInState() -> AuthState {
 
 final class ProductIDTests: XCTestCase {
 
-    func testProMonthlyIsInSubscriptionIDs() {
-        XCTAssertTrue(StoreKitProductIDs.subscriptionIDs.contains(StoreKitProductIDs.proMonthly))
+    func testSubscriptionProductsAreNoLongerOffered() {
+        XCTAssertTrue(StoreKitProductIDs.subscriptionIDs.isEmpty)
+        XCTAssertFalse(StoreKitProductIDs.allIDs.contains(StoreKitProductIDs.proMonthly))
     }
 
     func testCreditPackIDsContainAllFourPacks() {
@@ -53,9 +54,9 @@ final class ProductIDTests: XCTestCase {
         XCTAssertTrue(StoreKitProductIDs.creditPackIDs.contains(StoreKitProductIDs.creditsXLarge))
     }
 
-    func testAllIDsContainsBothSubscriptionsAndPacks() {
+    func testAllIDsContainsOnlyCreditPacks() {
         let all = StoreKitProductIDs.allIDs
-        XCTAssertTrue(all.contains(StoreKitProductIDs.proMonthly))
+        XCTAssertFalse(all.contains(StoreKitProductIDs.proMonthly))
         XCTAssertTrue(all.contains(StoreKitProductIDs.creditsSmall))
         XCTAssertTrue(all.contains(StoreKitProductIDs.creditsMedium))
         XCTAssertTrue(all.contains(StoreKitProductIDs.creditsLarge))

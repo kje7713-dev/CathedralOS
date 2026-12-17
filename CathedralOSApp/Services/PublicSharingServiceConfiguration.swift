@@ -14,13 +14,13 @@ import Foundation
 
 enum PublicSharingServiceConfiguration {
 
-    /// Public sharing remains enabled unless an explicit release kill switch
-    /// is supplied. Publication itself is protected by server eligibility.
+    /// Public sharing is opt-in. A release must explicitly enable the surface
+    /// after the backend URL and moderation configuration have been verified.
     static var isEnabled: Bool {
         let raw = (Bundle.main.infoDictionary?["PublicSharingEnabled"] as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
-        return !["0", "false", "no"].contains(raw)
+        return ["1", "true", "yes"].contains(raw)
     }
 
     // MARK: - Base URL

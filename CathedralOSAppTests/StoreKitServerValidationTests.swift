@@ -420,7 +420,7 @@ final class CreditStateRefreshAfterValidationTests: XCTestCase {
 // MARK: - Canonical transaction processing regression tests
 
 final class StoreKitRestoreSelectionTests: XCTestCase {
-    func testRestoreIncludesUnfinishedAndActiveSubscriptionsOnce() {
+    func testRestoreIncludesUnfinishedTransactionsOnce() {
         let unfinished = [
             StoreKitTransactionIdentity(transactionID: "consumable-1", productID: StoreKitProductIDs.creditsSmall),
             StoreKitTransactionIdentity(transactionID: "subscription-1", productID: StoreKitProductIDs.proMonthly)
@@ -435,7 +435,7 @@ final class StoreKitRestoreSelectionTests: XCTestCase {
             unfinished: unfinished,
             currentEntitlements: current
         )
-        XCTAssertEqual(selected.map(\.transactionID), ["consumable-1", "subscription-1", "subscription-2"])
+        XCTAssertEqual(selected.map(\.transactionID), ["consumable-1", "subscription-1", "subscription-2", "historical-consumable"])
     }
 }
 

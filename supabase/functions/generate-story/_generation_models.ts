@@ -87,6 +87,11 @@ export interface GenerationModel {
    */
   provider_cache_write_usd_per_1m: number | null;
   provider_output_usd_per_1m: number | null;
+  /** Model-specific Fast rates. Null means Fast is not enabled. */
+  provider_fast_input_usd_per_1m?: number | null;
+  provider_fast_cached_input_usd_per_1m?: number | null;
+  provider_fast_cache_write_usd_per_1m?: number | null;
+  provider_fast_output_usd_per_1m?: number | null;
   pricing_effective_at: string;
   /**
    * PR-372: cache capability enum. Replaces the planned `cache_supported`
@@ -211,6 +216,10 @@ export function mapModelRow(row: Record<string, unknown>): GenerationModel {
   const providerCacheWrite = toNullableNumber(
     row.provider_cache_write_usd_per_1m,
   );
+  const providerFastInput = toNullableNumber(row.provider_fast_input_usd_per_1m);
+  const providerFastCachedInput = toNullableNumber(row.provider_fast_cached_input_usd_per_1m);
+  const providerFastCacheWrite = toNullableNumber(row.provider_fast_cache_write_usd_per_1m);
+  const providerFastOutput = toNullableNumber(row.provider_fast_output_usd_per_1m);
   // PR-372 cache mode: default "implicit" (automatic prefix matching with
   // prompt_cache_key). Models that don't support caching at all will still
   // work — the provider skips the cache fields. Set cache_mode explicitly
@@ -265,6 +274,10 @@ export function mapModelRow(row: Record<string, unknown>): GenerationModel {
     provider_cached_input_usd_per_1m: providerCached,
     provider_cache_write_usd_per_1m: providerCacheWrite,
     provider_output_usd_per_1m: providerOutput,
+    provider_fast_input_usd_per_1m: providerFastInput,
+    provider_fast_cached_input_usd_per_1m: providerFastCachedInput,
+    provider_fast_cache_write_usd_per_1m: providerFastCacheWrite,
+    provider_fast_output_usd_per_1m: providerFastOutput,
     pricing_effective_at: row.pricing_effective_at == null
       ? new Date(0).toISOString()
       : String(row.pricing_effective_at),
@@ -811,6 +824,8 @@ export function computeGenerationCreditCharge(
 // =============================================================================
 
 export interface PricingSnapshot {
+  /** Effective provider processing tier used for this snapshot. */
+  serviceTier: "default" | "fast";
   // -----------------------------------------------------------------------
   // Customer-facing rates (credits per 1K tokens, with markup and the canonical
   // credit denomination already applied)
@@ -889,31 +904,45 @@ export const DEFAULT_PRICING: PricingDefaults = {
 export function snapshotPricing(
   model: GenerationModel,
   defaults: PricingDefaults = DEFAULT_PRICING,
+  serviceTier: "default" | "fast" = "default",
 ): PricingSnapshot {
   const multiplier = model.billing_multiplier;
+  const providerInput = serviceTier === "fast"
+    ? model.provider_fast_input_usd_per_1m
+    : model.provider_input_usd_per_1m;
+  const providerCachedInput = serviceTier === "fast"
+    ? model.provider_fast_cached_input_usd_per_1m
+    : model.provider_cached_input_usd_per_1m;
+  const providerCacheWrite = serviceTier === "fast"
+    ? model.provider_fast_cache_write_usd_per_1m
+    : model.provider_cache_write_usd_per_1m;
+  const providerOutput = serviceTier === "fast"
+    ? model.provider_fast_output_usd_per_1m
+    : model.provider_output_usd_per_1m;
   if (
     !Number.isFinite(multiplier) || multiplier <= 0 ||
-    model.provider_input_usd_per_1m == null ||
-    !Number.isFinite(model.provider_input_usd_per_1m) ||
-    model.provider_input_usd_per_1m < 0 ||
-    model.provider_cached_input_usd_per_1m == null ||
-    !Number.isFinite(model.provider_cached_input_usd_per_1m) ||
-    model.provider_cached_input_usd_per_1m < 0 ||
-    model.provider_output_usd_per_1m == null ||
-    !Number.isFinite(model.provider_output_usd_per_1m) ||
-    model.provider_output_usd_per_1m < 0 ||
+    providerInput == null ||
+    !Number.isFinite(providerInput) ||
+    providerInput < 0 ||
+    providerCachedInput == null ||
+    !Number.isFinite(providerCachedInput) ||
+    providerCachedInput < 0 ||
+    providerOutput == null ||
+    !Number.isFinite(providerOutput) ||
+    providerOutput < 0 ||
     (model.cache_write_pricing_required &&
-      (model.provider_cache_write_usd_per_1m == null ||
-        !Number.isFinite(model.provider_cache_write_usd_per_1m) ||
-        model.provider_cache_write_usd_per_1m < 0))
+      (providerCacheWrite == null ||
+        !Number.isFinite(providerCacheWrite) ||
+        providerCacheWrite < 0))
   ) {
     throw new Error("model pricing is incomplete or unusable");
   }
   return {
+    serviceTier,
     // Customer-facing rates (with markup)
-    inputCreditRatePer1k: (model.provider_input_usd_per_1m / 1000) *
+    inputCreditRatePer1k: (providerInput / 1000) *
       multiplier / defaults.creditValueUsd,
-    outputCreditRatePer1k: (model.provider_output_usd_per_1m / 1000) *
+    outputCreditRatePer1k: (providerOutput / 1000) *
       multiplier / defaults.creditValueUsd,
     billingMultiplier: multiplier,
     minimumChargeCredits: Number.isFinite(model.minimum_charge_credits) &&
@@ -923,10 +952,10 @@ export function snapshotPricing(
     creditValueUsd: defaults.creditValueUsd,
     effectiveAt: model.pricing_effective_at,
     // PR-372 provider-facing rates for COGS math
-    providerInputUsdPer1m: model.provider_input_usd_per_1m,
-    providerCachedInputUsdPer1m: model.provider_cached_input_usd_per_1m,
-    providerCacheWriteUsdPer1m: model.provider_cache_write_usd_per_1m,
-    providerOutputUsdPer1m: model.provider_output_usd_per_1m,
+    providerInputUsdPer1m: providerInput,
+    providerCachedInputUsdPer1m: providerCachedInput,
+    providerCacheWriteUsdPer1m: providerCacheWrite ?? null,
+    providerOutputUsdPer1m: providerOutput,
   };
 }
 

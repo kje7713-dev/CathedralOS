@@ -33,19 +33,18 @@ StoreKit configuration file used for local / TestFlight testing:
 
 | Product ID | Type | Description |
 |-----------|------|-------------|
-| `cathedralos.pro.monthly` | Auto-Renewing Subscription | Monthly Pro subscription |
 | `cathedralos.credits.small` | Consumable | Small credit pack (20 credits) |
 | `cathedralos.credits.medium` | Consumable | Medium credit pack (60 credits) |
 | `cathedralos.credits.large` | Consumable | Large credit pack (150 credits) |
+| `cathedralos.credits.xlarge` | Consumable | Extra-large credit pack (400 credits) |
 
 **For local development and TestFlight:**
 Use a `.storekit` configuration file in Xcode (Scheme → Run → Options → StoreKit Configuration).
 
 **What the Diagnostics screen checks:**
-- `Configured product IDs` — count of IDs the app expects (currently 4)
+- `Configured product IDs` — count of IDs the app expects (currently 4 consumables)
 - `Products loaded` — count of products successfully fetched from the App Store
-- `Plan` — current subscription plan
-- `Pro subscription` — whether the user holds an active Pro tier
+- `Credits` — backend-authoritative purchased and introductory balances
 - `Last purchase error` and `Last validation error` — shown if non-nil
 
 **For App Review:**
@@ -59,7 +58,7 @@ purchase, provide a sandbox test account in the App Review notes.
 Sandbox purchase accounts and app sign-in identities are separate:
 
 1. Create a dedicated Sandbox Apple Account in App Store Connect (**Users & Access →
-   Sandbox → Testers**) for subscription/credit purchase testing.
+   Sandbox → Testers**) for consumable credit-purchase testing.
 2. On a test device, use Settings → App Store → **SANDBOX ACCOUNT** for StoreKit
    transactions. Do **not** sign out of the main Apple ID.
 3. StoryDonkey’s normal app sign-in is **Sign in with Apple**. The reviewer should
@@ -107,8 +106,7 @@ To verify generation works in a test build:
    the scheme's `.xcconfig`.
 3. If "Endpoint reachable" is unknown, tap **Check Backend Health** to probe the
    `backend-health` edge function.
-4. If credits are insufficient, restore purchases or use a sandbox account with a
-   Pro subscription.
+4. If credits are insufficient, purchase or restore a sandbox credit pack.
 5. Navigate to a Project → tap Generate. The request is routed through the edge
    function — no OpenAI key ever leaves the server.
 
@@ -129,7 +127,7 @@ To verify generation works in a test build:
 Before submitting to App Review:
 
 - [ ] `SupabaseProjectURL` and `SupabaseAnonKey` set in the production scheme
-- [ ] All four StoreKit product IDs configured in App Store Connect
+- [ ] All four consumable StoreKit product IDs configured in App Store Connect
 - [ ] Sandbox test account created and added to App Review notes (if needed)
 - [ ] Diagnostics screen shows Backend configured: Yes
 - [ ] Diagnostics screen shows all Generation Preflight items passing
