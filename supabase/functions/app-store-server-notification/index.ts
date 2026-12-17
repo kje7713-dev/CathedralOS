@@ -16,8 +16,8 @@
 //
 // Current state:
 //   - Accepts POST requests.
-//   - Verifies that the request carries a valid Apple-signed payload envelope
-//     before doing any work (returns 400 for clearly invalid payloads).
+//   - Decodes the request envelope only to provide diagnostics (returns 400 for
+//     clearly malformed payloads; decoding is not signature verification).
 //   - Logs the notification type and transaction ID for observability.
 //   - Returns 501 for all notification types until full handling is implemented.
 //   - Does NOT yet update user_entitlements on renewal/expiration/refund.

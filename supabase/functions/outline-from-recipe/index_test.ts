@@ -8567,11 +8567,13 @@ Deno.test("outline billing estimate keeps provider-specific output ceilings", ()
   assertEquals(GROK_OUTLINE_OUTPUT_TOKEN_BUDGET, 32_000);
   assertEquals(outlineOutputTokenBudget({ provider: "xai", max_output_tokens: null } as any), 32_000);
   assertEquals(outlineOutputTokenBudget({ provider: "openai", max_output_tokens: null } as any), 16_000);
-  const luna = integratedStageExecutionConfig({ provider_model: "gpt-6-luna", billing_multiplier: 1, max_output_tokens: null } as any);
+  const luna = integratedStageExecutionConfig({ provider_model: "gpt-6-luna", billing_multiplier: 1, max_output_tokens: null,
+    provider_fast_input_usd_per_1m: 2, provider_fast_cached_input_usd_per_1m: 1,
+    provider_fast_output_usd_per_1m: 4 } as any);
   const mini = integratedStageExecutionConfig({ provider_model: "gpt-5.4-mini", billing_multiplier: 1, max_output_tokens: 20_000 } as any);
   const catalogOverride = integratedStageExecutionConfig({ provider_model: "gpt-5.4-mini", billing_multiplier: 1, max_output_tokens: 16_000 } as any);
   assertEquals(luna.serviceTier, "fast");
-  assertEquals(luna.billingModel.billing_multiplier, 2);
+  assertEquals(luna.billingModel.billing_multiplier, 1);
   assertEquals(luna.outputLimit, OUTLINE_OUTPUT_TOKEN_BUDGET);
   assertEquals(mini.serviceTier, undefined);
   assertEquals(mini.billingModel.billing_multiplier, 1);

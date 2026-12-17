@@ -326,7 +326,12 @@ final class StoreKitEntitlementService: StoreKitEntitlementServiceProtocol {
     func purchase(_ product: Product) async throws {
         purchaseError = nil
         backendValidationError = nil
-        let result = try await product.purchase()
+        var options = Set<Product.PurchaseOption>()
+        if let userID = BackendAuthService.shared.currentUserID,
+           let accountToken = UUID(uuidString: userID) {
+            options.insert(.appAccountToken(accountToken))
+        }
+        let result = try await product.purchase(options: options)
         switch result {
         case .success(let verification):
             switch verification {
@@ -370,7 +375,6 @@ final class StoreKitEntitlementService: StoreKitEntitlementServiceProtocol {
         var retryableError: StoreKitValidationError?
         var terminalError: StoreKitValidationError?
         var unfinishedIdentities: [StoreKitTransactionIdentity] = []
-        var currentEntitlementIdentities: [StoreKitTransactionIdentity] = []
         var transactionsByID: [String: VerificationResult<Transaction>] = [:]
 
         // A. Drain unfinished transactions first. This is the recovery path
@@ -388,29 +392,13 @@ final class StoreKitEntitlementService: StoreKitEntitlementServiceProtocol {
             transactionsByID[identity.transactionID] = result
         }
 
-        // B. Reconcile active subscription entitlements as well. This repairs
-        // subscriptions that an older app version finished before backend grant.
-        // Consumables are intentionally excluded: they are not current
-        // entitlements and must never be reconstructed client-side.
-        for await result in Transaction.currentEntitlements {
-            guard case .verified(let transaction) = result,
-                  transaction.revocationDate == nil,
-                  StoreKitProductIDs.subscriptionIDs.contains(transaction.productID) else {
-                continue
-            }
-            let identity = StoreKitTransactionIdentity(
-                transactionID: String(transaction.id),
-                productID: transaction.productID
-            )
-            currentEntitlementIdentities.append(identity)
-            if transactionsByID[identity.transactionID] == nil {
-                transactionsByID[identity.transactionID] = result
-            }
-        }
+        // Consumables are recovered only from unfinished verified transactions.
+        // They are not current entitlements and must never be reconstructed from
+        // Transaction.currentEntitlements.
 
         let identities = StoreKitRestoreTransactionSelection.uniqueTransactions(
             unfinished: unfinishedIdentities,
-            currentEntitlements: currentEntitlementIdentities
+            currentEntitlements: []
         )
         for identity in identities {
             guard let result = transactionsByID[identity.transactionID] else { continue }
@@ -424,8 +412,7 @@ final class StoreKitEntitlementService: StoreKitEntitlementServiceProtocol {
             }
         }
 
-        // Subscription projection is still refreshed locally, but consumable
-        // credit balance remains owned by the backend ledger.
+        // Consumable credit balance remains owned by the backend ledger.
         await refreshEntitlement()
 
         if let error = retryableError {
@@ -439,10 +426,9 @@ final class StoreKitEntitlementService: StoreKitEntitlementServiceProtocol {
             )
         }
 
-        // An empty candidate set is a valid restore. Active subscriptions are
-        // reconciled from currentEntitlements; consumables are never inferred
-        // from that stream. The unfinished drain makes failed consumable
-        // purchases recoverable.
+        // An empty candidate set is a valid restore. Consumables are never
+        // inferred from currentEntitlements; the unfinished drain makes failed
+        // consumable purchases recoverable.
     }
 
     // MARK: - Entitlement Refresh
@@ -450,51 +436,10 @@ final class StoreKitEntitlementService: StoreKitEntitlementServiceProtocol {
     // entitlement state. This is safe to call at any time.
 
     func refreshEntitlement() async {
-        var hasActiveSubscription = false
-        var subscriptionExpiresAt: Date? = nil
-        // Consumable credit packs are not persistent current entitlements.
-        // Their unused balance comes only from the backend credit ledger.
-        let purchasedCreditBalance: Double = 0
-
-        for await result in Transaction.currentEntitlements {
-            guard case .verified(let transaction) = result else {
-                // Skip unverified transactions — do not count toward entitlement.
-                continue
-            }
-            // Skip revoked transactions.
-            guard transaction.revocationDate == nil else { continue }
-
-            if StoreKitProductIDs.subscriptionIDs.contains(transaction.productID) {
-                hasActiveSubscription = true
-                // Use the latest expiration date if multiple subscription periods exist.
-                if let expires = transaction.expirationDate {
-                    if let current = subscriptionExpiresAt {
-                        subscriptionExpiresAt = max(current, expires)
-                    } else {
-                        subscriptionExpiresAt = expires
-                    }
-                }
-            }
-        }
-
-        if hasActiveSubscription, let subscriptionExpiresAt {
-            entitlementState = .proTier(
-                expiresAt: subscriptionExpiresAt,
-                purchasedCredits: purchasedCreditBalance
-            )
-        } else {
-            // No active subscription (or subscription has no expiration date — which
-            // should not occur for auto-renewing subscriptions but is treated as
-            // inactive to avoid incorrectly granting Pro access).
-            entitlementState = StoreKitEntitlementState(
-                plan: .free,
-                isPro: false,
-                monthlyCreditAllowance: StoreKitPlan.free.monthlyCreditAllowance,
-                purchasedCreditBalance: purchasedCreditBalance,
-                entitlementExpiresAt: nil,
-                lastVerifiedAt: Date()
-            )
-        }
+        // Consumable purchases are not current entitlements in StoreKit 2.
+        // The backend credit ledger is authoritative and is refreshed by the
+        // account credit-state service; never infer purchased credits locally.
+        entitlementState = .freeTier()
     }
 
     // MARK: - Backend Validation
@@ -527,8 +472,7 @@ enum StoreKitRestoreTransactionSelection {
             result.append(identity)
         }
         for identity in currentEntitlements {
-            guard StoreKitProductIDs.subscriptionIDs.contains(identity.productID),
-                  seen.insert(identity.transactionID).inserted else { continue }
+            guard seen.insert(identity.transactionID).inserted else { continue }
             result.append(identity)
         }
         return result
@@ -562,7 +506,8 @@ final class StubStoreKitEntitlementService: StoreKitEntitlementServiceProtocol {
 
     var shouldThrowOnPurchase = false
     var shouldThrowOnRestore = false
-    var purchaseGrantsProTier = true
+    @available(*, deprecated, message: "Subscriptions are no longer offered")
+    var purchaseGrantsProTier = false
     var shouldThrowOnBackendValidation = false
     var backendValidationResult: StoreKitValidationResponse = .stubPro()
 
@@ -588,9 +533,8 @@ final class StubStoreKitEntitlementService: StoreKitEntitlementServiceProtocol {
         if shouldThrowOnPurchase {
             throw StoreKitEntitlementError.verificationFailed
         }
-        if purchaseGrantsProTier {
-            entitlementState = .proTier(expiresAt: Date().addingTimeInterval(30 * 86_400))
-        }
+        // Consumable balances are granted only by backend validation. The stub
+        // intentionally does not synthesize a subscription entitlement.
     }
 
     func restorePurchases() async throws {

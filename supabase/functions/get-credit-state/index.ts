@@ -149,7 +149,7 @@ Deno.serve(async (req: Request) => {
       purchased_credit_balance: 0,
       current_period_start: null,
       current_period_end: null,
-      entitlement_source: "monthly_grant",
+      entitlement_source: "introductory_grant",
     };
 
     const { data: upserted, error: upsertError } = await adminClient

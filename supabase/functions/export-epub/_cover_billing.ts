@@ -56,6 +56,7 @@ export interface AiCoverBilling {
 
 export function aiCoverPricing(): PricingSnapshot {
   return {
+    serviceTier: "default",
     inputCreditRatePer1k: (AI_COVER_TEXT_INPUT_USD_PER_1M / 1000) *
       AI_COVER_BILLING_MULTIPLIER / AI_COVER_CREDIT_VALUE_USD,
     outputCreditRatePer1k: (AI_COVER_IMAGE_OUTPUT_USD_PER_1M / 1000) *

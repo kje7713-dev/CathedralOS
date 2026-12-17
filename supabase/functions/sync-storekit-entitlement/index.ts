@@ -15,11 +15,9 @@ import { normalizeUserEntitlement } from "../generate-story/_credits.ts";
 //
 // Security model:
 //   - iOS clients are authenticated via their Supabase JWT (user scope).
-//   - Apple transaction data is ALWAYS verified via the App Store Server API
-//     when APP_STORE_* secrets are configured.
-//   - If Apple API secrets are absent, the JWS payload is decoded for the
-//     transactionId but the function logs a warning and marks the transaction
-//     as environment=unconfigured. Configure secrets before production launch.
+//   - Apple transaction data is ALWAYS verified via the App Store Server API.
+//   - Missing APP_STORE_* secrets fail closed with 503; a client-decoded JWS
+//     is never sufficient to credit an account.
 //   - Idempotency: if a transaction has already been applied (row exists in
 //     app_store_transactions), the function returns the current state without
 //     re-granting credits.
@@ -41,11 +39,7 @@ import { normalizeUserEntitlement } from "../generate-story/_credits.ts";
 // =============================================================================
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import {
-  type ConsumableGrant,
-  getProductGrant,
-  type SubscriptionGrant,
-} from "./_product_map.ts";
+import { getProductGrant } from "./_product_map.ts";
 import {
   type AppleTransactionPayload,
   decodeJWSPayload,
@@ -53,7 +47,7 @@ import {
   verifyTransactionWithApple,
 } from "./_apple_api.ts";
 import {
-  FREE_TIER_MONTHLY_ALLOWANCE,
+  INTRODUCTORY_CREDIT_GRANT,
   type UserEntitlement,
 } from "../generate-story/_credits.ts";
 
@@ -296,26 +290,16 @@ async function handleValidateTransaction(
       );
     }
   } else {
-    // Apple API not yet configured — decode JWS payload directly.
-    // ⚠️ Warning: this path does NOT verify Apple's signature. Configure
-    // APP_STORE_* secrets before production launch.
-    console.warn(
-      "APP_STORE_* secrets not configured. Falling back to unverified JWS decode. " +
-        "Configure secrets before production launch.",
+    // Never credit a transaction from a client-decoded JWS. Missing Apple
+    // server credentials are an operator blocker, not a verification fallback.
+    return corsResponse(
+      JSON.stringify({
+        error: "Apple API not configured",
+        detail:
+          "Server-side Apple transaction verification is required before a purchase can be credited.",
+      }),
+      { status: 503 },
     );
-    if (!jwsPayload) {
-      return corsResponse(
-        JSON.stringify({
-          error: "Apple API not configured",
-          detail:
-            "APP_STORE_KEY_ID, APP_STORE_ISSUER_ID, APP_STORE_PRIVATE_KEY, and " +
-            "APP_STORE_BUNDLE_ID must be configured to validate transactions. " +
-            "See docs/storekit-entitlements.md.",
-        }),
-        { status: 503 },
-      );
-    }
-    applePayload = jwsPayload as unknown as AppleTransactionPayload;
   }
 
   // 4. Security: ensure the transaction belongs to the authenticated user's bundle.
@@ -334,6 +318,37 @@ async function handleValidateTransaction(
       }),
       { status: 403 },
     );
+  }
+
+  // Only one-time consumables are supported by the current product model.
+  if (applePayload.type !== "Consumable") {
+    return corsResponse(
+      JSON.stringify({
+        error: "Only consumable credit purchases are supported.",
+      }),
+      { status: 422 },
+    );
+  }
+
+  // Bind the verified Apple transaction to the authenticated account. Legacy
+  // transactions without an appAccountToken remain recoverable only when the
+  // transaction is already recorded for this same user.
+  const transactionAccountToken = applePayload.appAccountToken?.toLowerCase();
+  if (transactionAccountToken !== userId.toLowerCase()) {
+    const { data: legacyOwnedTransaction } = await adminClient
+      .from("app_store_transactions")
+      .select("transaction_id")
+      .eq("transaction_id", transactionId)
+      .eq("user_id", userId)
+      .maybeSingle();
+    if (!legacyOwnedTransaction) {
+      return corsResponse(
+        JSON.stringify({
+          error: "Purchase account binding could not be verified.",
+        }),
+        { status: 403 },
+      );
+    }
   }
 
   // 5. Check for revocation.
@@ -369,17 +384,29 @@ async function handleValidateTransaction(
     body.originalTransactionId ?? transactionId;
 
   // 7. Apply the grant.
-  const updatedEntitlement = await applyGrant({
-    userId,
-    grant,
-    applePayload,
-    transactionId,
-    originalTransactionId,
-    productId,
-    environment,
-    adminClient,
-    signedTransactionInfo: body.signedTransactionInfo,
-  });
+  let updatedEntitlement: UserEntitlement;
+  try {
+    updatedEntitlement = await applyGrant({
+      userId,
+      grant,
+      applePayload,
+      transactionId,
+      originalTransactionId,
+      productId,
+      environment,
+      adminClient,
+      signedTransactionInfo: body.signedTransactionInfo,
+    });
+  } catch (error) {
+    console.error("Consumable purchase fulfillment rejected:", error);
+    return corsResponse(
+      JSON.stringify({
+        error: "Purchase fulfillment failed",
+        detail: "No credit balance or ledger mutation was committed.",
+      }),
+      { status: 503 },
+    );
+  }
 
   return corsResponse(
     JSON.stringify({
@@ -423,139 +450,43 @@ async function applyGrant(params: ApplyGrantParams): Promise<UserEntitlement> {
     signedTransactionInfo,
   } = params;
 
-  // Load (or create) the current entitlement row.
-  const { data: existing } = await adminClient
-    .from("user_entitlements")
-    .select("*")
-    .eq("user_id", userId)
-    .single();
-
-  const current: UserEntitlement = existing
-    ? normalizeUserEntitlement(existing as Record<string, unknown>)
-    : {
-    user_id: userId,
-    plan_name: "free",
-    is_pro: false,
-    monthly_credit_allowance: FREE_TIER_MONTHLY_ALLOWANCE,
-    purchased_credit_balance: 0,
-    current_period_start: null,
-    current_period_end: null,
-    entitlement_source: "monthly_grant",
-    updated_at: new Date().toISOString(),
-  };
-
-  let creditedAmount: number | null = null;
-  let upsertPayload: Record<string, unknown>;
-  let ledgerReason: string;
-
-  if (grant!.type === "subscription") {
-    const sub = grant as SubscriptionGrant;
-    const expiresDate = applePayload.expiresDate
-      ? new Date(applePayload.expiresDate).toISOString()
-      : null;
-    const purchaseDate = applePayload.purchaseDate
-      ? new Date(applePayload.purchaseDate).toISOString()
-      : null;
-
-    upsertPayload = {
-      user_id: userId,
-      plan_name: sub.planName,
-      is_pro: sub.isPro,
-      monthly_credit_allowance: sub.monthlyCreditAllowance,
-      purchased_credit_balance: current.purchased_credit_balance,
-      current_period_start: purchaseDate,
-      current_period_end: expiresDate,
-      entitlement_source: "storekit_receipt",
-      app_store_original_transaction_id: originalTransactionId,
-      app_store_latest_transaction_id: transactionId,
-      app_store_product_id: productId,
-      app_store_environment: environment,
-      last_validated_at: new Date().toISOString(),
-    };
-    ledgerReason = "subscription_grant";
-  } else {
-    const pack = grant as ConsumableGrant;
-    creditedAmount = pack.creditAmount;
-    const newPurchasedBalance = current.purchased_credit_balance +
-      creditedAmount;
-
-    upsertPayload = {
-      user_id: userId,
-      plan_name: current.plan_name,
-      is_pro: current.is_pro,
-      monthly_credit_allowance: current.monthly_credit_allowance,
-      purchased_credit_balance: newPurchasedBalance,
-      current_period_start: current.current_period_start,
-      current_period_end: current.current_period_end,
-      entitlement_source: "storekit_receipt",
-      app_store_latest_transaction_id: transactionId,
-      app_store_product_id: productId,
-      app_store_environment: environment,
-      last_validated_at: new Date().toISOString(),
-    };
-    ledgerReason = "purchase_credit_pack";
+  if (!grant || grant.type !== "consumable") {
+    throw new Error("Only consumable credit grants are supported");
   }
 
-  // Upsert entitlement.
-  const { data: upserted, error: upsertError } = await adminClient
-    .from("user_entitlements")
-    .upsert(upsertPayload, { onConflict: "user_id" })
-    .select("*")
-    .single();
-
-  if (upsertError) {
-    console.error("user_entitlements upsert error:", upsertError);
+  const accountToken = applePayload.appAccountToken?.toLowerCase();
+  if (!accountToken || accountToken !== userId.toLowerCase()) {
+    throw new Error(
+      "Verified Apple appAccountToken does not match the authenticated account",
+    );
   }
 
-  // Insert ledger row.
-  const ledgerDelta = grant!.type === "subscription"
-    ? 0 // subscription grants monthly allowance via plan, not a direct credit delta
-    : (creditedAmount ?? 0);
+  const credits = grant.creditAmount * Math.max(1, applePayload.quantity ?? 1);
+  const { data, error } = await adminClient.rpc("apply_consumable_purchase", {
+    p_user_id: userId,
+    p_transaction_id: transactionId,
+    p_original_transaction_id: originalTransactionId,
+    p_product_id: productId,
+    p_environment: environment,
+    p_credits: credits,
+    p_app_account_token: accountToken,
+    p_raw_payload: signedTransactionInfo
+      ? { signedTransactionInfo, decodedPayload: applePayload }
+      : applePayload,
+  });
 
-  if (ledgerDelta > 0) {
-    const { error: ledgerError } = await adminClient
-      .from("user_credit_ledger")
-      .insert({
-        user_id: userId,
-        delta: ledgerDelta,
-        reason: ledgerReason,
-        related_transaction_id: transactionId,
-        metadata: {
-          productId,
-          environment,
-          originalTransactionId,
-        },
-      });
-
-    if (ledgerError) {
-      console.error("user_credit_ledger insert error:", ledgerError);
-    }
+  if (error) {
+    console.error("Atomic consumable purchase fulfillment failed:", error);
+    throw new Error("Purchase could not be fulfilled atomically");
   }
 
-  // Record the transaction for idempotency.
-  const { error: txInsertError } = await adminClient
-    .from("app_store_transactions")
-    .insert({
-      user_id: userId,
-      transaction_id: transactionId,
-      original_transaction_id: originalTransactionId,
-      product_id: productId,
-      environment,
-      type: applePayload.type ??
-        (grant!.type === "subscription"
-          ? "Auto-Renewable Subscription"
-          : "Consumable"),
-      credited_amount: creditedAmount,
-      raw_payload: signedTransactionInfo
-        ? { signedTransactionInfo, decodedPayload: applePayload }
-        : applePayload,
-    });
-
-  if (txInsertError) {
-    console.error("app_store_transactions insert error:", txInsertError);
+  const result = Array.isArray(data) ? data[0] : data;
+  if (!result?.entitlement) {
+    throw new Error("Purchase fulfillment returned no entitlement");
   }
-
-  return normalizeUserEntitlement((upserted ?? upsertPayload) as Record<string, unknown>);
+  return normalizeUserEntitlement(
+    result.entitlement as Record<string, unknown>,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -588,7 +519,7 @@ async function handleManualGrant(
     plan_name: body.planName ?? existing?.plan_name ?? "free",
     is_pro: body.isPro ?? existing?.is_pro ?? false,
     monthly_credit_allowance: body.monthlyCreditAllowance ??
-      existing?.monthly_credit_allowance ?? FREE_TIER_MONTHLY_ALLOWANCE,
+      existing?.monthly_credit_allowance ?? INTRODUCTORY_CREDIT_GRANT,
     purchased_credit_balance: newPurchasedBalance,
     entitlement_source: "admin_adjustment",
     current_period_start: existing?.current_period_start ?? null,
@@ -650,11 +581,11 @@ async function loadCurrentEntitlement(
       user_id: userId,
       plan_name: "free",
       is_pro: false,
-      monthly_credit_allowance: FREE_TIER_MONTHLY_ALLOWANCE,
+      monthly_credit_allowance: INTRODUCTORY_CREDIT_GRANT,
       purchased_credit_balance: 0,
       current_period_start: null,
       current_period_end: null,
-      entitlement_source: "monthly_grant",
+      entitlement_source: "introductory_grant",
       updated_at: new Date().toISOString(),
     };
   }
