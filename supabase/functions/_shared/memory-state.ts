@@ -219,9 +219,14 @@ export function formatCanonicalProjectState(
         )
         .filter(Boolean),
     );
-    selectedCharacters = selectedCharacters.filter((item) =>
-      relevantRecord(item, queryTokens, forcedNames)
-    );
+    const normalizedQuery = ` ${key(relevance.query)} `;
+    selectedCharacters = selectedCharacters.filter((item) => {
+      const name = key(item.character_name);
+      // Exact named participants (including short names) are relevant even
+      // when the description has no second matching token.
+      return (name !== "" && normalizedQuery.includes(` ${name} `)) ||
+        relevantRecord(item, queryTokens, forcedNames);
+    });
     const selectedNames = new Set(
       selectedCharacters.map((item) =>
         String(item.character_name ?? "").toLocaleLowerCase()
@@ -237,6 +242,10 @@ export function formatCanonicalProjectState(
     // Active continuity facts are durable canon. Keep them all even when the
     // current scene uses different terminology; only volatile context is
     // relevance-filtered. Inactive/superseded facts were removed above.
+    // Order relevant continuity facts first without dropping any active fact.
+    selectedFacts = [...selectedFacts].sort((a, b) =>
+      Number(selectRelated(b)) - Number(selectRelated(a))
+    );
     selectedLoops = selectedLoops.filter(selectRelated);
   }
 
