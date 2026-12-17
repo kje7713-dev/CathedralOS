@@ -115,6 +115,12 @@ jobs:
           supabase/functions/generate-story/index_test.ts
           --filter="PR-360-Z regression A"
 
+      - name: Test prose target, completion runway, and billing alignment
+        run: >-
+          deno test --no-check -A
+          supabase/functions/generate-story/index_test.ts
+          --filter="prose runway:"
+
       - name: Test identity continuity generation wiring
         run: >-
           deno test --no-check -A
