@@ -5229,7 +5229,7 @@ Deno.test("buildPrompt: container density cannot discard accepted core or suppor
     craft,
     "the Section Contract controls its subject and required outcome",
   );
-  assertStringIncludes(craft, "Preserve every assigned core and supporting event");
+  assertStringIncludes(craft, "Dramatize all accepted core and supporting events assigned to this section");
   assertStringIncludes(craft, "The Container governs development density, not which committed events may be dropped");
   assertEquals(craft.includes("select one container-sized portion"), false);
   // The OLD wording from commit 1740cd7 should be gone.
@@ -5258,9 +5258,9 @@ Deno.test("buildPrompt: Section Contract Authority contains expected-range rule"
   );
   assertStringIncludes(
     craft,
-    "Apportion space across the entire contract",
+    "Develop the required events through concrete actions, obstacles, reactions, reversals, and consequences",
   );
-  assertStringIncludes(craft, "rather than overdeveloping the opening and running out of room");
+  assertStringIncludes(craft, "without unrelated padding");
 });
 
 Deno.test("buildPrompt: Beat remains focused without skipping assigned events", () => {
@@ -6110,7 +6110,7 @@ Deno.test("planned development targets are rendered as bounded generation guidan
   assertStringIncludes(prompt, "Finishing the assigned narrative cleanly takes precedence over hitting a particular length");
   assertStringIncludes(prompt, "The allocated word target is the primary development target");
   assertStringIncludes(prompt, "The target is flexible");
-  assertStringIncludes(prompt, "incorporate supporting actions and consequences compactly");
+  assertStringIncludes(prompt, "Develop every assigned core and supporting event on-page");
 });
 
 Deno.test("prose receives separate narrative and language direction plus reader aftertaste without rewriting locked events", () => {
@@ -6225,9 +6225,12 @@ Deno.test("prose runway: dense accepted sections retain events without targeting
   assertStringIncludes(craft, "Normal prose ceiling: 9000 tokens, not a minimum");
   assertEquals(craft.includes("Hard cap: 9000 tokens"), false);
   assertStringIncludes(craft, "extra generation runway is for completion, not a target to fill");
-  assertStringIncludes(craft, "Preserve every assigned core and supporting event");
-  assertStringIncludes(craft, "They need not each become a separate fully developed scene");
-  assertStringIncludes(craft, "Complete the required outcome before spending additional space on detail");
+  assertStringIncludes(craft, "Dramatize all accepted core and supporting events assigned to this section");
+  assertStringIncludes(craft, "Develop every assigned core and supporting event on-page");
+  assertEquals(craft.includes("They need not each become a separate fully developed scene"), false);
+  assertEquals(craft.includes("compress supporting material"), false);
+  assertStringIncludes(craft, "Render the selected required event on-page and every other assigned event");
+  assertStringIncludes(craft, "trim optional description and redundant transitions rather than reducing required action");
   assertStringIncludes(context, core);
   assertStringIncludes(context, "Local creative development:");
   assertEquals(context.includes("Expanded material to dramatize:"), false);
