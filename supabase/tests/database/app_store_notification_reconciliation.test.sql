@@ -1,5 +1,5 @@
 begin;
-select plan(13);
+select plan(14);
 
 -- Refund/reversal fixtures prove notification UUID idempotency and bounded
 -- purchased-credit reconciliation without touching a production account.
@@ -73,6 +73,28 @@ select is(
     'notif-test-1', 'TEST', null, null, 'Sandbox'
   )),
   'already_applied', 'summary/test notification UUIDs are idempotent'
+);
+
+-- A notification can arrive before the purchase sync creates the entitlement.
+-- It must remain retryable rather than being consumed as handled.
+insert into auth.users (id, aud, role, email)
+values ('00000000-0000-4000-8000-000000009702', 'authenticated', 'authenticated', 'pr970-missing-entitlement@example.invalid')
+on conflict (id) do nothing;
+insert into public.app_store_transactions (
+  user_id, transaction_id, original_transaction_id, product_id,
+  environment, type, credited_amount
+) values (
+  '00000000-0000-4000-8000-000000009702', 'notif-missing-entitlement-tx',
+  'notif-missing-entitlement-tx', 'cathedralos.credits.medium', 'Sandbox',
+  'Consumable', 60
+);
+select is(
+  (select reconciliation_status from public.reconcile_app_store_notification(
+    'notif-missing-entitlement', 'REFUND', null,
+    'notif-missing-entitlement-tx', 'Sandbox'
+  )),
+  'entitlement_not_found',
+  'missing entitlements remain retryable for the HTTP 409 handler path'
 );
 
 insert into public.user_entitlements (
