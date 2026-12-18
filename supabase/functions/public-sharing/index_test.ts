@@ -307,7 +307,7 @@ Deno.test("blocks list includes creator display names", async () => {
     request("GET", "/blocks"),
     {
       adminClient: mockClient({ blocked: true }),
-      authenticatedUserId: OTHER,
+      consentCheck: async () => {}, authenticatedUserId: OTHER,
       supabaseURL: "https://example.test",
     },
   );
@@ -327,7 +327,7 @@ Deno.test("EPUB publish rejects non-owner and inactive exports", async () => {
     request("POST", "/shared-outputs/epub", { exportMetadataID: EXPORT_ID }),
     {
       adminClient: mockClient({ exportOwner: OTHER }),
-      authenticatedUserId: OWNER,
+      consentCheck: async () => {}, authenticatedUserId: OWNER,
       supabaseURL: "https://example.test",
     },
   );
@@ -337,7 +337,7 @@ Deno.test("EPUB publish rejects non-owner and inactive exports", async () => {
     request("POST", "/shared-outputs/epub", { exportMetadataID: EXPORT_ID }),
     {
       adminClient: mockClient({ active: false }),
-      authenticatedUserId: OWNER,
+      consentCheck: async () => {}, authenticatedUserId: OWNER,
       supabaseURL: "https://example.test",
     },
   );
@@ -348,7 +348,7 @@ Deno.test("EPUB publish uses canonical metadata and reuses the same shared row",
   const client = mockClient();
   const overrides = {
     adminClient: client,
-    authenticatedUserId: OWNER,
+    consentCheck: async () => {}, authenticatedUserId: OWNER,
     supabaseURL: "https://example.test",
     publicShareBaseURL: "https://share.example.test",
   };
@@ -384,7 +384,7 @@ Deno.test("normal publication uses persisted generation output text, not client 
     }),
     {
       adminClient: client,
-      authenticatedUserId: OWNER,
+      consentCheck: async () => {}, authenticatedUserId: OWNER,
       supabaseURL: "https://example.test",
       publicShareBaseURL: "https://share.example.test",
     },
@@ -398,7 +398,7 @@ Deno.test("EPUB publication rejects a current restricted section", async () => {
     request("POST", "/shared-outputs/epub", { exportMetadataID: EXPORT_ID }),
     {
       adminClient: mockClient({ eligible: false }),
-      authenticatedUserId: OWNER,
+      consentCheck: async () => {}, authenticatedUserId: OWNER,
       supabaseURL: "https://example.test",
       publicShareBaseURL: "https://share.example.test",
     },
@@ -470,7 +470,7 @@ Deno.test("remix-events rejects a blocked creator without inserting an event", a
   const client = mockClient({ existing: true, blocked: true });
   const response = await enabledHandler(
     request("POST", "/remix-events", { sharedOutputID: SHARED_ID }),
-    { adminClient: client, authenticatedUserId: OTHER, supabaseURL: "https://example.test" },
+    { adminClient: client, consentCheck: async () => {}, authenticatedUserId: OTHER, supabaseURL: "https://example.test" },
   );
   assertEquals(response.status, 404);
   assertEquals(client.state.writes.filter((row: Record<string, unknown>) => row.shared_output_id === SHARED_ID), []);
@@ -480,7 +480,7 @@ Deno.test("remix-events inserts an event for an unblocked creator", async () => 
   const client = mockClient({ existing: true, blocked: false });
   const response = await enabledHandler(
     request("POST", "/remix-events", { sharedOutputID: SHARED_ID }),
-    { adminClient: client, authenticatedUserId: OTHER, supabaseURL: "https://example.test" },
+    { adminClient: client, consentCheck: async () => {}, authenticatedUserId: OTHER, supabaseURL: "https://example.test" },
   );
   assertEquals(response.status, 204);
   assertEquals(client.state.writes.filter((row: Record<string, unknown>) => row.shared_output_id === SHARED_ID).length, 1);
@@ -522,7 +522,7 @@ Deno.test("EPUB publish retries the missing eligibility, persists it and publish
   const inputs: string[] = [];
   const overrides = {
     adminClient: client,
-    authenticatedUserId: OWNER,
+    consentCheck: async () => {}, authenticatedUserId: OWNER,
     supabaseURL: "https://example.test",
     epubModerationKey: "test-key",
     epubModerationFetch: async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -547,7 +547,7 @@ Deno.test("EPUB stale restriction is rechecked against the exported prose", asyn
   const response = await enabledHandler(
     request("POST", "/shared-outputs/epub", { exportMetadataID: EXPORT_ID }),
     {
-      adminClient: client, authenticatedUserId: OWNER, supabaseURL: "https://example.test",
+      adminClient: client, consentCheck: async () => {}, authenticatedUserId: OWNER, supabaseURL: "https://example.test",
       epubModerationKey: "test-key",
       epubModerationFetch: async () => moderationResponse(true),
     },
@@ -561,7 +561,7 @@ Deno.test("EPUB refuses publication when the missing check returns a restriction
   const response = await enabledHandler(
     request("POST", "/shared-outputs/epub", { exportMetadataID: EXPORT_ID }),
     {
-      adminClient: client, authenticatedUserId: OWNER, supabaseURL: "https://example.test",
+      adminClient: client, consentCheck: async () => {}, authenticatedUserId: OWNER, supabaseURL: "https://example.test",
       epubModerationKey: "test-key",
       epubModerationFetch: async () => moderationResponse(false),
     },
@@ -578,7 +578,7 @@ Deno.test("EPUB public sharing remains retryable when both moderation attempts t
   const response = await enabledHandler(
     request("POST", "/shared-outputs/epub", { exportMetadataID: EXPORT_ID }),
     {
-      adminClient: client, authenticatedUserId: OWNER, supabaseURL: "https://example.test",
+      adminClient: client, consentCheck: async () => {}, authenticatedUserId: OWNER, supabaseURL: "https://example.test",
       epubModerationKey: "test-key", epubModerationFetch: async () => {
         calls++;
         return new Response("timeout", { status: 504 });
@@ -598,7 +598,7 @@ Deno.test("EPUB uses archived prose rather than approving it with a current memo
   const response = await enabledHandler(
     request("POST", "/shared-outputs/epub", { exportMetadataID: EXPORT_ID }),
     {
-      adminClient: client, authenticatedUserId: OWNER, supabaseURL: "https://example.test",
+      adminClient: client, consentCheck: async () => {}, authenticatedUserId: OWNER, supabaseURL: "https://example.test",
       epubModerationKey: "test-key",
       epubModerationFetch: async (_input: RequestInfo | URL, init?: RequestInit) => {
         inputs.push(JSON.parse(String(init?.body)).input);
@@ -618,7 +618,7 @@ Deno.test("simultaneous EPUB publication requests return one successful shared p
     request("POST", "/shared-outputs/epub", { exportMetadataID: EXPORT_ID }),
     {
       adminClient: client,
-      authenticatedUserId: OWNER,
+      consentCheck: async () => {}, authenticatedUserId: OWNER,
       supabaseURL: "https://example.test",
       publicShareBaseURL: "https://share.example.test",
     },
@@ -636,7 +636,7 @@ Deno.test("EPUB publication does not mask unrelated insert failures", async () =
   const client = mockClient({ publicationInsertError: "42501" });
   const response = await enabledHandler(
     request("POST", "/shared-outputs/epub", { exportMetadataID: EXPORT_ID }),
-    { adminClient: client, authenticatedUserId: OWNER, supabaseURL: "https://example.test" },
+    { adminClient: client, consentCheck: async () => {}, authenticatedUserId: OWNER, supabaseURL: "https://example.test" },
   );
   assertEquals(response.status, 500);
   assertEquals(client.state.publicationRecoveryReads, 0);
@@ -651,7 +651,7 @@ Deno.test("EPUB unique conflict without an owned published winner remains an err
     const client = mockClient(options);
     const response = await enabledHandler(
       request("POST", "/shared-outputs/epub", { exportMetadataID: EXPORT_ID }),
-      { adminClient: client, authenticatedUserId: OWNER, supabaseURL: "https://example.test" },
+      { adminClient: client, consentCheck: async () => {}, authenticatedUserId: OWNER, supabaseURL: "https://example.test" },
     );
     assertEquals(response.status, 500);
     assertEquals(client.state.publicationRecoveryReads, 1);

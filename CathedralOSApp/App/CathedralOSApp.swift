@@ -48,6 +48,7 @@ private struct AppRootView: View {
     let recoveryContext: PersistenceRecoveryContext?
 
     @State private var hasRunLaunchTasks = false
+    @State private var showAIConsentDisclosure = false
     @State private var syncSplashTimedOut = false
     @State private var selectedTab = 0
     @State private var projectCreationIntent: ProjectCreationIntent?
@@ -110,6 +111,14 @@ private struct AppRootView: View {
                 try? await KokoroModelProvisioner.shared.provision { _ in }
             }
             await performLaunchRecoveryTasks()
+            if BackendAuthService.shared.authState.isSignedIn,
+               let status = try? await AITransferConsentService.read(),
+               status.currentDecision == nil {
+                showAIConsentDisclosure = true
+            }
+        }
+        .sheet(isPresented: $showAIConsentDisclosure) {
+            AIConsentDisclosureView { _ in }
         }
     }
 

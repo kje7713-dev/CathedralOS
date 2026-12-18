@@ -346,6 +346,20 @@ async function handleValidateTransaction(
     );
   }
 
+  // The Apple-authenticated transaction must identify the same purchase,
+  // application, environment and signed-in StoryDonkey account.
+  // The explicitly local, unverified fixture path remains a testing seam.
+  if (appleConfig && (
+    applePayload.transactionId !== transactionId ||
+    applePayload.bundleId !== appleConfig.bundleId ||
+    applePayload.environment !== appleConfig.environment ||
+    applePayload.appAccountToken?.toLowerCase() !== userId.toLowerCase()
+  )) {
+    return corsResponse(JSON.stringify({
+      error: "Transaction ownership or environment could not be verified.",
+    }), { status: 403 });
+  }
+
   // 5. Check for revocation.
   if (applePayload.revocationDate) {
     return corsResponse(
@@ -370,6 +384,12 @@ async function handleValidateTransaction(
       }),
       { status: 422 },
     );
+  }
+
+  if (grant.type === "consumable" &&
+      (appleConfig && (applePayload.type !== "Consumable" ||
+        !Number.isSafeInteger(applePayload.quantity) || applePayload.quantity < 1 || applePayload.quantity > 10000))) {
+    return corsResponse(JSON.stringify({ error: "Invalid verified consumable transaction." }), { status: 422 });
   }
 
   const environment = appleConfig
@@ -462,7 +482,7 @@ async function applyGrant(params: ApplyGrantParams): Promise<UserEntitlement> {
         p_original_transaction_id: originalTransactionId,
         p_product_id: productId,
         p_environment: environment,
-        p_credits: (grant as ConsumableGrant).creditAmount,
+        p_credits: (grant as ConsumableGrant).creditAmount * Math.max(1, applePayload.quantity ?? 1),
         p_app_account_token: appAccountToken,
         p_raw_payload: signedTransactionInfo
           ? { signedTransactionInfo, decodedPayload: applePayload }

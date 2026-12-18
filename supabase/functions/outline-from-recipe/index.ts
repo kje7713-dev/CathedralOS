@@ -1,3 +1,4 @@
+import { AI_CONSENT_MESSAGE, requireAIConsent, consentScopedProvider } from "../_shared/ai-consent.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { BillableLLMError, runBillableLLM } from "../_shared/billable-llm.ts";
 import { SupabaseCreditStore } from "../generate-story/_credits.ts";
@@ -8770,8 +8771,9 @@ export async function runSuggestionJob(
       if (cached) return cached;
       const created = buildProviderForModel(stageModel, { openaiKey: Deno.env.get("OPENAI_API_KEY") ?? undefined, xaiKey: Deno.env.get("XAI_API_KEY") ?? undefined, timeoutMs: planningState.generationMode === DELEGATED_OUTLINE_MODE && stageModel.id === DELEGATED_CREATIVE_MODEL
         ? DELEGATED_CREATIVE_TIMEOUT_MS : OUTLINE_PROVIDER_TIMEOUT_MS });
-      providerCache.set(cacheKey, created);
-      return created;
+      const scoped = consentScopedProvider(created, db, userId);
+      providerCache.set(cacheKey, scoped);
+      return scoped;
     };
     const billableLLM = dependencies.billableLLM ?? runBillableLLM;
     // Reclaimed workers resume from persisted billing/material state. The
@@ -11380,6 +11382,12 @@ export async function handleOutlineSuggestionRequest(
     } catch (error) {
       console.error("[outline-from-recipe] estimate failed", error);
       return errorResponse("estimate_unavailable", "Outline pricing could not be estimated", 503);
+    }
+  }
+
+  if (!dependencies.createAdminClient) {
+    try { await requireAIConsent(db, user.id); } catch {
+      return errorResponse("ai_consent_required", AI_CONSENT_MESSAGE, 403);
     }
   }
 

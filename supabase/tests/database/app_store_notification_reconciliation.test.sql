@@ -1,5 +1,5 @@
 begin;
-select plan(14);
+select plan(16);
 
 -- Refund/reversal fixtures prove notification UUID idempotency and bounded
 -- purchased-credit reconciliation without touching a production account.
@@ -31,7 +31,7 @@ select is(
 select is(
   (select purchased_credit_balance from public.user_entitlements
    where user_id = '00000000-0000-4000-8000-000000009701'),
-  0, 'refund cannot make the purchased balance negative'
+  0::numeric, 'refund cannot make the purchased balance negative'
 );
 select is(
   (select reconciliation_status from public.reconcile_app_store_notification(
@@ -54,7 +54,17 @@ select is(
 select is(
   (select purchased_credit_balance from public.user_entitlements
    where user_id = '00000000-0000-4000-8000-000000009701'),
-  60, 'refund reversal restores purchased credits'
+  60::numeric, 'refund reversal restores purchased credits'
+);
+select is(
+  (select applied_credit_delta from public.reconcile_app_store_notification(
+    'notif-reversal-2', 'REFUND_REVERSED', null, 'notif-credit-tx', 'Sandbox'
+  )), 0::numeric, 'a reversal with a different UUID cannot mint credits'
+);
+select is(
+  (select reconciliation_status from public.reconcile_app_store_notification(
+    'notif-wrong-env', 'REFUND', null, 'notif-credit-tx', 'Production'
+  )), 'environment_mismatch', 'notification environment must match the transaction'
 );
 select is(
   (select reconciliation_status from public.reconcile_app_store_notification(

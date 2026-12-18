@@ -6,7 +6,7 @@ create table if not exists public.app_store_notification_events (
   subtype text,
   transaction_id text,
   environment text not null,
-  applied_credit_delta integer not null default 0,
+  applied_credit_delta numeric(18,6) not null default 0,
   created_at timestamptz not null default now()
 );
 
@@ -21,7 +21,7 @@ create or replace function public.reconcile_app_store_notification(
 ) returns table(
   reconciliation_status text,
   user_id uuid,
-  applied_credit_delta integer
+  applied_credit_delta numeric
 )
 language plpgsql
 security definer
@@ -31,8 +31,9 @@ declare
   tx public.app_store_transactions%rowtype;
   entitlement public.user_entitlements%rowtype;
   event_inserted boolean;
-  requested_delta integer := 0;
-  actual_delta integer := 0;
+  prior_net numeric(18,6) := 0;
+  requested_delta numeric(18,6) := 0;
+  actual_delta numeric(18,6) := 0;
 begin
   if p_notification_uuid is null or length(trim(p_notification_uuid)) = 0 then
     raise exception 'notification identity required';
@@ -47,9 +48,9 @@ begin
       p_notification_uuid, p_notification_type, p_subtype, null, p_environment
     ) on conflict (notification_uuid) do nothing;
     if found then
-      return query select 'acknowledged'::text, null::uuid, 0;
+      return query select 'acknowledged'::text, null::uuid, 0::numeric;
     end if;
-    return query select 'already_applied'::text, null::uuid, 0;
+    return query select 'already_applied'::text, null::uuid, 0::numeric;
     return;
   end if;
 
@@ -59,28 +60,38 @@ begin
    for update;
 
   if not found then
-    return query select 'transaction_not_found'::text, null::uuid, 0;
+    return query select 'transaction_not_found'::text, null::uuid, 0::numeric;
     return;
   end if;
 
-  -- Apple should not cause two separate clawbacks for the same transaction
-  -- even if it delivers the same semantic event with a different UUID.
+  -- Match verified environment to the original purchase. Sandbox events
+  -- cannot remove balances granted for production transactions.
+  if tx.environment is distinct from p_environment then
+    return query select 'environment_mismatch'::text, tx.user_id, 0::numeric;
+    return;
+  end if;
+
+  -- Net all refund and reversal deltas under the original transaction lock.
+  -- A repeated reversal cannot restore more than was actually removed.
+  select coalesce(sum(ane.applied_credit_delta), 0)
+    into prior_net
+    from public.app_store_notification_events ane
+    where ane.transaction_id = p_transaction_id
+      and ane.notification_type in ('REFUND', 'REVOKE', 'REFUND_REVERSED');
+
   if p_notification_type in ('REFUND', 'REVOKE') and exists (
     select 1 from public.app_store_notification_events
-     where transaction_id = p_transaction_id
-       and notification_type in ('REFUND', 'REVOKE')
+      where transaction_id = p_transaction_id
+        and notification_type in ('REFUND', 'REVOKE')
   ) then
-    return query select 'already_applied'::text, tx.user_id, 0;
+    return query select 'already_applied'::text, tx.user_id, 0::numeric;
     return;
   end if;
 
   if tx.credited_amount is not null and p_notification_type in ('REFUND', 'REVOKE') then
     requested_delta := -tx.credited_amount;
   elsif tx.credited_amount is not null and p_notification_type = 'REFUND_REVERSED' then
-    select coalesce(-sum(ane.applied_credit_delta), 0)::integer into requested_delta
-      from public.app_store_notification_events as ane
-     where ane.transaction_id = p_transaction_id
-       and ane.notification_type in ('REFUND', 'REVOKE');
+    requested_delta := greatest(0, -prior_net);
   end if;
 
   select ue.* into entitlement
@@ -89,7 +100,7 @@ begin
    for update;
 
   if not found then
-    return query select 'entitlement_not_found'::text, tx.user_id, 0;
+    return query select 'entitlement_not_found'::text, tx.user_id, 0::numeric;
     return;
   end if;
 
@@ -102,7 +113,7 @@ begin
   event_inserted := found;
 
   if not event_inserted then
-    return query select 'already_applied'::text, tx.user_id, 0;
+    return query select 'already_applied'::text, tx.user_id, 0::numeric;
     return;
   end if;
 

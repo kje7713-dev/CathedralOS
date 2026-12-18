@@ -55,31 +55,23 @@ medium **$2.99**, large **$6.99**, extra-large **$14.99**. Configure and verify
 product names, prices, availability, review screenshots, and subscription group
 settings in App Store Connect: **NEEDS OPERATOR**.
 
-## Age rating and content declaration — proposed values
+## Age rating and content declaration
 
-Recommended store rating: **13+** under Apple’s current rating model, or the
-regional equivalent shown by App Store Connect.
-
-The questionnaire should document the app’s actual capabilities, not only the
-safest example output:
-
-- Public user-created/shared content: **Yes**
-- General manuscript or arbitrary-file upload: **No**
-- AI-generated writing: **Yes**
-- Romantic/sexual themes: **Infrequent/Mild**; the model does not intentionally render explicit sex
-- Violence, horror, and disturbing mature themes: **Infrequent/Mild**, unless production behavior demonstrates otherwise
-- Sexual content involving minors: **No; blocked by the public-sharing safety gate**
-- Gambling, real-money gaming, or unrestricted web access: **No**
-
-The reviewed declaration is submitted by the explicit `age_rating` workflow mode;
-that mode is a protected App Store Connect write.
+Target rating: **18+**, via Apple's higher-rating override. The explicit
+`age_rating` workflow updates only the override and preserves all existing
+questionnaire responses. Validate the actual questionnaire in App Store Connect
+against StoryDonkey's capabilities, including mature themes, violence, profanity,
+sexual themes, user-generated content and AI-assisted writing. The override does
+not establish that any particular questionnaire response is accurate and does
+not exempt the app from Apple's content rules. No moderation or generation
+policy is changed by this metadata update.
 
 ## Remaining release metadata checklist
 
 - Read-only ASC audit after the next metadata apply: **AUTOMATED; required for verification**
 - Custom App Store EULA: **intentionally blank; Apple standard EULA selected**
 - Additional screenshot display sizes or localizations, if required: **OPERATOR review**
-- Age rating and content declarations: **13+ / infrequent-mild documented; submit via explicit age_rating workflow**
+- Age rating and content declarations: **18+ override prepared; verify actual questionnaire and apply via explicit age_rating workflow**
 - App privacy questionnaire: **OPERATOR review** after final data-use review
 - App Review contact, demo account, and purchase instructions: **OPERATOR input**
 - Sign in with Apple capability and review path: **OPERATOR verification**

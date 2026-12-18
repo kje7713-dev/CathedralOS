@@ -17,6 +17,7 @@
 // server-registration side effects. Safe to import into unit tests.
 // =============================================================================
 
+import { AIConsentRequiredError } from "./ai-consent.ts";
 import {
   computeActualChargeCredits,
   computeRawChargeCredits,
@@ -520,7 +521,7 @@ export async function runBillableLLM<T>(
     // provider_error_code was always "ProviderError" for any provider
     // failure, hiding the upstream classification from telemetry.
     const isProviderError = err instanceof ProviderError;
-    const stableCode = isProviderError
+    const stableCode = isProviderError || err instanceof AIConsentRequiredError
       ? err.errorCode
       : (err instanceof Error ? err.name : "provider_error");
     await updateProviderAttempt(deps.adminClient, attemptID, {
@@ -555,6 +556,7 @@ export async function runBillableLLM<T>(
         err instanceof Error ? err.message : String(err),
       );
     }
+    if (err instanceof AIConsentRequiredError) throw err;
     if (req.recordProviderFailureUsage !== false) {
       await recordFailedUsageEvent(deps.adminClient, {
         userID: req.userID,

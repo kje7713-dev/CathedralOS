@@ -1,3 +1,4 @@
+import { AIConsentRequiredError, requireAIConsent } from "../_shared/ai-consent.ts";
 import { normalizeUserEntitlement } from "../generate-story/_credits.ts";
 // =============================================================================
 // run-outline Edge Function (Phase 8 per docs/multi-section-generation.md)
@@ -304,6 +305,18 @@ async function handleKickoff(req: Request): Promise<Response> {
     return errorResponse("unauthorized", "invalid JWT", 401);
   }
   const userId = userData.user.id;
+
+  // AI transfers are opt-in. Estimates remain available without consent.
+  if (!body.estimate_only || body.resume_run_id) {
+    try {
+      await requireAIConsent(adminClient, userId);
+    } catch (error) {
+      if (error instanceof AIConsentRequiredError) {
+        return errorResponse(error.errorCode, error.message, 403);
+      }
+      throw error;
+    }
+  }
 
   // 2. Resume an ordinary user-initiated recovery request.
   if (body.resume_run_id) {

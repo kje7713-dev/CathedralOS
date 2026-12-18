@@ -326,7 +326,11 @@ final class StoreKitEntitlementService: StoreKitEntitlementServiceProtocol {
     func purchase(_ product: Product) async throws {
         purchaseError = nil
         backendValidationError = nil
-        let result = try await product.purchase()
+        guard let userID = BackendAuthService.shared.currentUserID,
+              let accountToken = UUID(uuidString: userID) else {
+            throw StoreKitEntitlementError.verificationFailed
+        }
+        let result = try await product.purchase(options: [.appAccountToken(accountToken)])
         switch result {
         case .success(let verification):
             switch verification {

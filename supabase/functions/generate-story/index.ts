@@ -56,6 +56,7 @@
 // control. See docs/generate-story-edge-function.md for setup instructions.
 // =============================================================================
 
+import { AI_CONSENT_MESSAGE, requireAIConsent, consentScopedProvider } from "../_shared/ai-consent.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { resolveAudienceFields, validateAudienceCompatibility } from "./_audience.ts";
 import { notifyProviderBillingUnavailable } from "../_shared/_operator_alert.ts";
@@ -3377,6 +3378,12 @@ async function handler(
   // back off appropriately.
   // -------------------------------------------------------------------------
 
+  if (!provider) {
+    try { await requireAIConsent(adminClient, userId); } catch {
+      return corsResponse(JSON.stringify({ status: "failed", errorCode: "ai_consent_required", errorMessage: AI_CONSENT_MESSAGE }), { status: 403 });
+    }
+  }
+
   const rateLimitCheck = await limiter.checkLimits(userId, requestClass);
   if (!rateLimitCheck.allowed) {
     await limiter.recordRequest(userId, {
@@ -3886,7 +3893,7 @@ async function handler(
       },
       {
         adminClient,
-        provider: llm,
+        provider: provider ? llm : consentScopedProvider(llm, adminClient, userId),
         creditStore: store,
       },
     );

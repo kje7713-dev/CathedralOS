@@ -77,6 +77,7 @@ struct AccountView: View {
                 accountSection
                 deleteAccountSection
                 blockedCreatorsSection
+                if authState.isSignedIn { AIConsentAccountSection() }
                 subscriptionSection
                 syncSection
                 localBackupsSection
