@@ -242,6 +242,7 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
             "church": "ʧˈɜɹʧ",
             "judge": "ʤˈʌʤ",
             "manager": "mˈænɪʤəɹ",
+            "Hester": "hˈɛstəɹ",
             "cat": "kˈæt",
             "class": "klˈæs",
         ])
@@ -269,6 +270,12 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
                 for: "manager's", nextWord: "office", lexicon: lexicon
             ),
             "mˈænɪʤəɹz"
+        )
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "Hester's", nextWord: "voice", lexicon: lexicon
+            ),
+            "hˈɛstəɹz"
         )
         XCTAssertEqual(
             KokoroContextualPronunciation.pronunciation(
