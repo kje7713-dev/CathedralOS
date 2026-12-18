@@ -1240,23 +1240,13 @@ export interface IntegratedStageExecutionConfig {
 
 /** One effective stage policy shared by estimation and live dispatch. */
 export function integratedStageExecutionConfig(model: GenerationModel): IntegratedStageExecutionConfig {
-  const hasVerifiedFastPricing = [
-    model.provider_fast_input_usd_per_1m,
-    model.provider_fast_cached_input_usd_per_1m,
-    model.provider_fast_output_usd_per_1m,
-  ].every((rate) => rate != null && Number.isFinite(rate) && rate >= 0);
-  // Fast is opt-in per catalog row. Never request a tier whose provider rates
-  // have not been independently verified; standard remains the safe path.
-  const serviceTier = model.provider !== "xai" &&
-      model.provider_model === "gpt-6-luna" && hasVerifiedFastPricing
-    ? "fast" as const
-    : undefined;
+  const serviceTier = model.provider !== "xai" && model.provider_model === "gpt-6-luna" ? "fast" as const : undefined;
   return {
     model,
     serviceTier,
-    // Fast pricing is selected by snapshotPricing() from the model's
-    // service-tier rates. Do not encode a processing premium in the markup.
-    billingModel: model,
+    billingModel: serviceTier === "fast"
+      ? { ...model, billing_multiplier: model.billing_multiplier * 2 }
+      : model,
     outputLimit: model.provider_model === INTEGRATED_EXTRACTION_PROVIDER_MODEL
       ? INTEGRATED_EXTRACTION_OUTPUT_BUDGET
       : outlineOutputTokenBudget(model),

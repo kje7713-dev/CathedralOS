@@ -62,7 +62,6 @@ function makeSnapshot(
   overrides: Partial<PricingSnapshot> = {},
 ): PricingSnapshot {
   return {
-    serviceTier: "default",
     // Customer-facing rates (with markup)
     inputCreditRatePer1k: 1.0, // Test snapshot rate; provider rates are below.
     outputCreditRatePer1k: 6.0, // Test snapshot rate; provider rates are below.
@@ -785,28 +784,6 @@ Deno.test("pricing safety: incomplete pricing cannot produce a snapshot", () => 
     threw = true;
   }
   assertEquals(threw, true);
-});
-
-Deno.test("pricing safety: Fast requires model-specific provider rates", () => {
-  const model = makeModel();
-  let threw = false;
-  try {
-    snapshotPricing(model, DEFAULT_PRICING, "fast");
-  } catch {
-    threw = true;
-  }
-  assertEquals(threw, true);
-
-  const fastModel = makeModel({
-    provider_fast_input_usd_per_1m: 10,
-    provider_fast_cached_input_usd_per_1m: 1,
-    provider_fast_cache_write_usd_per_1m: 12.5,
-    provider_fast_output_usd_per_1m: 60,
-  });
-  const fast = snapshotPricing(fastModel, DEFAULT_PRICING, "fast");
-  assertEquals(fast.serviceTier, "fast");
-  assertEquals(fast.providerInputUsdPer1m, 10);
-  assertEquals(fast.providerOutputUsdPer1m, 60);
 });
 
 Deno.test("pricing safety: only verified available text models are billable", async () => {

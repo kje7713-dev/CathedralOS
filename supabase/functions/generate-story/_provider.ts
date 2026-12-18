@@ -432,8 +432,6 @@ export interface LLMResponse {
   providerCostUsd?: number;
   /** Original provider cost unit, retained for internal reconciliation. */
   providerCostTicks?: number;
-  /** Provider-reported effective processing tier (may differ from request). */
-  effectiveServiceTier?: "default" | "fast";
 }
 
 /**
@@ -803,7 +801,6 @@ export class OpenAIProvider implements LLMProvider {
       outputTokens: usage?.output_tokens as number | undefined,
       totalTokens: usage?.total_tokens as number | undefined,
       toolCostUsd: 0,
-      effectiveServiceTier: json.service_tier === "fast" ? "fast" : "default",
       };
     } catch (err) {
       if (err instanceof ProviderError) throw err;
@@ -963,7 +960,6 @@ export class OpenAIProvider implements LLMProvider {
       totalTokens: (json.usage as Record<string, unknown> | undefined)
         ?.total_tokens as number | undefined,
       toolCostUsd: 0,
-      effectiveServiceTier: json.service_tier === "fast" ? "fast" : "default",
       };
     } catch (err) {
       if (err instanceof ProviderError) throw err;
@@ -1084,7 +1080,6 @@ export class XAIProvider implements LLMProvider {
         providerCostUsd: cost.usd,
         providerCostTicks: cost.ticks,
         toolCostUsd: 0,
-        effectiveServiceTier: json.service_tier === "fast" ? "fast" : "default",
       };
     } catch (error) {
       if (error instanceof ProviderError) throw error;

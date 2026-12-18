@@ -1,11 +1,4 @@
-# Generation Budget & Free Tier (historical design note)
-
-> **Retired product direction:** this document describes an earlier free-tier and
-> budget-picker proposal. It is not the current monetization contract. The live
-> product uses one 10-credit introductory grant plus non-expiring consumable
-> packs; no monthly reset, subscription tier, watermark, or free-tier throttle is
-> created by current code. See `docs/generation-credits.md` and
-> `docs/model-pricing-matrix.md` for the current contract.
+# Generation Budget & Free Tier
 
 > **Status:** Draft v1 · Phase 1 (telemetry) pending · Owner: Kevin · Co-author: OpenClaw
 > **Created:** 2026-07-29

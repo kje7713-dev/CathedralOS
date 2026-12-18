@@ -160,8 +160,13 @@ struct DiagnosticsView: View {
                     okText: "\(snap.storeKitProductsLoaded) loaded",
                     failText: "0 loaded — check App Store config"
                 )
-                row(label: "Credit model", value: "Consumable packs")
-                row(label: "Legacy subscription state", value: snap.isPro ? "Historical/active record" : "None")
+                row(label: "Plan", value: snap.activeSubscriptionPlan)
+                statusRow(
+                    label: "Pro subscription",
+                    ok: snap.isPro,
+                    okText: "Active",
+                    failText: "Not active (Free tier)"
+                )
                 if let err = snap.storeKitPurchaseError {
                     errorRow(label: "Last purchase error", message: err)
                 }

@@ -25,16 +25,16 @@ struct GenerationCreditState: Equatable {
 
     // MARK: Core fields
 
-    /// Credits available for generation. The backend is authoritative.
+    /// Credits available for generation in the current period.
     let availableCredits: Double
 
-    /// Number of generation attempts recorded locally for diagnostics.
+    /// Number of generation attempts recorded this calendar month.
     let monthlyGenerationCount: Int
 
-    /// Total output-token budget used locally for diagnostics.
+    /// Total output-token budget used across all generations this month.
     let monthlyOutputBudgetUsed: Int
 
-    /// Legacy compatibility field. Consumable credits do not reset.
+    /// Date on which credits and monthly counters reset.
     let resetDate: Date
 
     /// Human-readable plan name, e.g. "Free", "Starter", "Pro".
@@ -56,14 +56,27 @@ struct GenerationCreditState: Equatable {
     /// Default free-tier state for a new or unauthenticated user.
     /// All values are local estimates; not billing-authoritative.
     static func localDefault(now: Date = Date()) -> GenerationCreditState {
-        // Consumable credits never reset or replenish automatically.
-
+        // Reset on the first day of next month.
+        let calendar = Calendar.current
+        let nextMonthStart: Date = {
+            var comps = calendar.dateComponents([.year, .month], from: now)
+            let currentMonth = comps.month ?? 1
+            let currentYear  = comps.year  ?? 2026
+            if currentMonth == 12 {
+                comps.month = 1
+                comps.year  = currentYear + 1
+            } else {
+                comps.month = currentMonth + 1
+            }
+            comps.day = 1
+            return calendar.date(from: comps) ?? now
+        }()
 
         return GenerationCreditState(
             availableCredits: 10,
             monthlyGenerationCount: 0,
             monthlyOutputBudgetUsed: 0,
-            resetDate: .distantFuture,
+            resetDate: nextMonthStart,
             planName: "Free",
             lastUpdatedAt: now,
             source: .local
