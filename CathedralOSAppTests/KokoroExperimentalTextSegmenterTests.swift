@@ -291,6 +291,20 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         )
     }
 
+    func testBundledLexiconPreservesParametersAsOneWord() {
+        let bundle = Bundle(for: type(of: self))
+        let url = bundle.url(forResource: "us_gold", withExtension: "json")
+            ?? Bundle.main.url(forResource: "us_gold", withExtension: "json")
+        let lexicon = KokoroUSLexicon.load(from: url)
+
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "parameters", nextWord: "matter", lexicon: lexicon
+            ),
+            "pəɹˈæməɾəɹz"
+        )
+    }
+
     func testBundledLexiconContainsKevinPronunciation() {
         let bundle = Bundle(for: type(of: self))
         let url = bundle.url(forResource: "us_gold", withExtension: "json")
