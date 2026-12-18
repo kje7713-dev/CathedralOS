@@ -17,7 +17,10 @@
 // server-registration side effects. Safe to import into unit tests.
 // =============================================================================
 
+import { AIConsentRequiredError } from "./ai-consent.ts";
 import {
+  DEFAULT_PRICING,
+  resolvePricingServiceTier,
   computeActualChargeCredits,
   computeRawChargeCredits,
   computeMarginCents,
@@ -39,6 +42,7 @@ import {
   ProviderError,
   isProviderBillingUnavailable,
   normalizeProviderOptions,
+  resolveProviderRequestCapabilities,
   type LLMMessage,
   type LLMProvider,
   type LLMResponse,
@@ -58,6 +62,7 @@ export interface BillableProviderResult {
   cacheWriteInputTokens: number | null;
   finishReason: string | undefined;
   toolCostUsd: number;
+  serviceTier?: string;
   reasoningTokens?: number | null;
   providerCostUsd?: number | null;
   providerCostTicks?: number | null;
@@ -102,6 +107,8 @@ export interface BillableProviderOptions {
   reasoningEffort?: "low" | "medium" | "high";
   /** Provider service tier requested for this call. */
   serviceTier?: "default" | "fast";
+  omitOutputLimit?: boolean;
+  enforceOutputLimit?: boolean;
   /** PR-372: cache capability for this request. */
   cacheMode?: "none" | "implicit" | "explicit";
   /** PR-372: stable cache key for grouping related requests. */
@@ -297,6 +304,7 @@ function providerAttemptResponseMetadata(
       cacheWriteInputTokens: providerResult.cacheWriteInputTokens,
       finishReason: providerResult.finishReason ?? null,
       toolCostUsd: providerResult.toolCostUsd,
+      ...(providerResult.serviceTier ? { serviceTier: providerResult.serviceTier } : {}),
       ...(providerResult.reasoningTokens != null ? { reasoningTokens: providerResult.reasoningTokens } : {}),
       ...(providerResult.providerCostUsd != null ? { providerCostUsd: providerResult.providerCostUsd } : {}),
       ...(providerResult.providerCostTicks != null ? { providerCostTicks: providerResult.providerCostTicks } : {}),
@@ -310,6 +318,7 @@ function providerAttemptResponseMetadata(
       cacheWriteInputTokens: providerResult.cacheWriteInputTokens,
       finishReason: providerResult.finishReason ?? null,
       toolCostUsd: providerResult.toolCostUsd,
+      ...(providerResult.serviceTier ? { serviceTier: providerResult.serviceTier } : {}),
       ...(providerResult.reasoningTokens != null ? { reasoningTokens: providerResult.reasoningTokens } : {}),
       ...(providerResult.providerCostUsd != null ? { providerCostUsd: providerResult.providerCostUsd } : {}),
       ...(providerResult.providerCostTicks != null ? { providerCostTicks: providerResult.providerCostTicks } : {}),
@@ -438,8 +447,14 @@ export async function runBillableLLM<T>(
   // describes the exact cache configuration sent to the provider.
   const effectiveProviderOptions = await normalizeProviderOptions(req.providerOptions);
   const effectiveRequest = { ...req, providerOptions: effectiveProviderOptions };
-  const preflightUsage = req.preflightUsageOverride ??
-    defaultPreflightUsage(req.maxOutputTokens);
+  const preflightUsage = req.preflightUsageOverride ? { ...req.preflightUsageOverride } : defaultPreflightUsage(req.maxOutputTokens);
+  const sendsLimit = req.model.provider === "xai"
+    ? !effectiveProviderOptions?.omitOutputLimit && req.maxOutputTokens > 0
+    : resolveProviderRequestCapabilities(req.model.provider_model, req.maxOutputTokens, effectiveProviderOptions).sendsCompletionLimit;
+  // Do not change existing generation limits; price the actual dispatch ceiling.
+  if (!sendsLimit && req.model.provider_model === "gpt-6-luna") {
+    preflightUsage.outputTokens = Math.max(preflightUsage.outputTokens, 128_000);
+  }
   const estimatedInputTokens = req.preflightUsageOverride
     ? Math.max(0, preflightUsage.uncachedInputTokens) +
       Math.max(0, preflightUsage.cachedInputTokens) +
@@ -458,7 +473,12 @@ export async function runBillableLLM<T>(
       inputLimit,
     );
   }
-  const pricing = snapshotPricing(req.model);
+  const pricingAt = new Date();
+  const requestedTier = effectiveProviderOptions?.serviceTier ?? "default";
+  if (!req.preflightUsageOverride) preflightUsage.uncachedInputTokens = Math.max(preflightUsage.uncachedInputTokens, estimatedInputTokens);
+  const preflightPricing = snapshotPricing(req.model, DEFAULT_PRICING, {
+    serviceTier: requestedTier, inputTokens: estimatedInputTokens, at: pricingAt,
+  });
   let attemptKey = req.usageContext.providerAttemptKey ??
     `${req.usageContext.idempotencyKey ?? crypto.randomUUID()}:attempt:1`;
   let attemptID: string | null = null;
@@ -467,13 +487,13 @@ export async function runBillableLLM<T>(
   let estimatedCharge: number;
   if (req.purpose === "outline-suggestion") {
     const prior = await loadOutlineStageTotals(deps.adminClient, req);
-    const estimatedRaw = computeRawChargeCredits(preflightUsage, pricing);
+    const estimatedRaw = computeRawChargeCredits(preflightUsage, preflightPricing);
     const targetAfterPacket = prior.rawChargeCredits + estimatedRaw;
     // Only the positive delta beyond prior settled debits must be affordable
     // now; Suggest Sections has no product minimum.
     estimatedCharge = Math.max(0, targetAfterPacket - prior.settledChargeCredits);
   } else {
-    estimatedCharge = computeMaxChargeCredits(preflightUsage, pricing);
+    estimatedCharge = computeMaxChargeCredits(preflightUsage, preflightPricing);
   }
   const entitlement = await deps.creditStore.loadOrDefault(req.userID);
   if (availableCredits(entitlement) < estimatedCharge) {
@@ -520,7 +540,7 @@ export async function runBillableLLM<T>(
     // provider_error_code was always "ProviderError" for any provider
     // failure, hiding the upstream classification from telemetry.
     const isProviderError = err instanceof ProviderError;
-    const stableCode = isProviderError
+    const stableCode = isProviderError || err instanceof AIConsentRequiredError
       ? err.errorCode
       : (err instanceof Error ? err.name : "provider_error");
     await updateProviderAttempt(deps.adminClient, attemptID, {
@@ -555,6 +575,7 @@ export async function runBillableLLM<T>(
         err instanceof Error ? err.message : String(err),
       );
     }
+    if (err instanceof AIConsentRequiredError) throw err;
     if (req.recordProviderFailureUsage !== false) {
       await recordFailedUsageEvent(deps.adminClient, {
         userID: req.userID,
@@ -582,11 +603,16 @@ export async function runBillableLLM<T>(
     cacheWriteInputTokens: llmResponse.cacheWriteInputTokens ?? null,
     finishReason: llmResponse.finishReason,
     toolCostUsd: llmResponse.toolCostUsd ?? 0,
+    serviceTier: llmResponse.serviceTier,
     reasoningTokens: llmResponse.reasoningTokens ?? null,
     providerCostUsd: llmResponse.providerCostUsd ?? null,
     providerCostTicks: llmResponse.providerCostTicks ?? null,
   };
   const totalProviderInput = Math.max(0, providerResult.inputTokens ?? 0);
+  const pricing = snapshotPricing(req.model, DEFAULT_PRICING, {
+    serviceTier: resolvePricingServiceTier(providerResult.serviceTier, requestedTier),
+    inputTokens: totalProviderInput, at: pricingAt,
+  });
   const providerCached = Math.max(0, providerResult.cachedInputTokens ?? 0);
   const providerCacheWrite = Math.max(0, providerResult.cacheWriteInputTokens ?? 0);
   // xAI's Responses usage.output_tokens is documented as completion plus

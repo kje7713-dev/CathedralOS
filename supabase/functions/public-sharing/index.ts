@@ -1,3 +1,4 @@
+import { AI_CONSENT_MESSAGE, requireAIConsent } from "../_shared/ai-consent.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 // jszip is a CommonJS-compatible ESM bundle in Deno runtime.
 import * as JSZip from "https://esm.sh/jszip@3.10.1";
@@ -280,6 +281,7 @@ interface HandlerOverrides {
   sharingEnabled?: boolean;
   epubModerationFetch?: typeof fetch;
   epubModerationKey?: string;
+  consentCheck?: (userID: string) => Promise<void>;
 }
 
 export async function handler(
@@ -351,13 +353,25 @@ export async function handler(
       401,
     );
 
+  // Existing publication/moderation policy remains unchanged. Consent is
+  // required only before routes that may disclose content to external AI.
+  if (req.method === "POST" && authenticatedUserId &&
+      ["/cover-images", "/shared-outputs", "/shared-outputs/epub"].includes(routePath)) {
+    const checkConsent = overrides.consentCheck ??
+      ((userID: string) => requireAIConsent(adminClient, userID));
+    try { await checkConsent(authenticatedUserId); } catch {
+      return jsonResponse({ status: "failed", errorCode: "ai_consent_required", error: AI_CONSENT_MESSAGE }, 403);
+    }
+  }
+
   if (req.method === "GET" && routePath === "/section-eligibility") {
     const userIDOrError = requireUser();
     if (userIDOrError instanceof Response) return userIDOrError;
     const ids = new URL(req.url).searchParams.getAll("section_id").filter(isUUID);
     if (ids.length === 0) return jsonResponse({ items: [] });
     const { data, error } = await adminClient.from("section_embeddings")
-      .select("outline_section_id, raw_text, public_sharing_eligible, public_sharing_checked_content_hash, public_sharing_checked_at")
+      .select("outline_section_id, raw_text, public_sharing_eligible, public_sharing_checked_content_hash, public_sharing_checked_at, outline_sections!inner(outlines!inner(user_id))")
+      .eq("outline_sections.outlines.user_id", userIDOrError)
       .in("outline_section_id", ids);
     if (error) return jsonResponse({ status: "failed", error: "Could not load eligibility" }, 500);
     const items = [];

@@ -2,12 +2,11 @@ import SwiftUI
 import StoreKit
 
 // MARK: - PaywallView
-// Simple purchase UI for the Pro subscription and optional credit packs.
+// Purchase UI for one-time, non-expiring credit packs only.
 //
 // Shows:
-//  - Current plan and credit balance
-//  - Subscribe button (Pro monthly)
-//  - Credit pack purchase buttons (small / medium / large)
+//  - Backend-authoritative credit balance
+//  - Credit pack purchase buttons (20 / 60 / 150 / 400)
 //  - Restore purchases action
 //  - Human-readable error feedback
 //
@@ -36,7 +35,6 @@ struct PaywallView: View {
 
     @Environment(\.dismiss) private var dismiss
 
-    @State private var entitlementState: StoreKitEntitlementState = .freeTier()
     @State private var backendCreditState: BackendCreditState?
     @State private var products: [Product] = []
     @State private var isWorking = false
@@ -47,13 +45,8 @@ struct PaywallView: View {
     var body: some View {
         NavigationStack {
             List {
-                currentPlanSection
-                if !subscriptionProducts.isEmpty {
-                    subscriptionSection
-                }
-                if !creditPackProducts.isEmpty {
-                    creditPacksSection
-                }
+                creditBalanceSection
+                creditPacksSection
                 restoreSection
                 legalSection
             }
@@ -66,10 +59,8 @@ struct PaywallView: View {
                 }
             }
             .task {
-                entitlementState = entitlementService.entitlementState
                 await entitlementService.loadProducts()
                 products = entitlementService.availableProducts
-                entitlementState = entitlementService.entitlementState
                 try? await refreshBackendCreditState()
             }
         }
@@ -77,88 +68,35 @@ struct PaywallView: View {
 
     // MARK: - Sections
 
-    private var currentPlanSection: some View {
-        Section("Current Plan") {
-            HStack {
-                Text("Plan")
-                Spacer()
-                Text(planDisplayName)
-                    .foregroundStyle(
-                        entitlementState.isPro
-                            ? CathedralTheme.Colors.accent
-                            : CathedralTheme.Colors.secondaryText
-                    )
-                    .fontWeight(entitlementState.isPro ? .semibold : .regular)
-            }
+    private var creditBalanceSection: some View {
+        Section("Credit Balance") {
             HStack {
                 Text("Credits available")
                 Spacer()
-                Text(formattedCredits(backendCreditState?.availableCredits ?? entitlementState.totalAvailableCredits))
-                    .foregroundStyle(
-                        (backendCreditState?.availableCredits ?? entitlementState.totalAvailableCredits) > 0
-                            ? CathedralTheme.Colors.primaryText
-                            : CathedralTheme.Colors.destructive
-                    )
-            }
-            HStack {
-                Text("Monthly allowance")
-                Spacer()
-                Text(formattedCredits(backendCreditState?.monthlyCreditAllowance ?? entitlementState.monthlyCreditAllowance))
-                    .foregroundStyle(CathedralTheme.Colors.secondaryText)
-            }
-            if let expiresAt = entitlementState.entitlementExpiresAt {
-                HStack {
-                    Text("Subscription active until")
-                    Spacer()
-                    Text(shortDate(expiresAt))
-                        .foregroundStyle(CathedralTheme.Colors.secondaryText)
+                if let balance = backendCreditState?.availableCredits {
+                    Text(formattedCredits(balance))
+                        .foregroundStyle(balance > 0 ? CathedralTheme.Colors.primaryText : CathedralTheme.Colors.destructive)
+                } else {
+                    Text("Unavailable")
+                        .foregroundStyle(.secondary)
                 }
             }
-        }
-    }
-
-    private var subscriptionSection: some View {
-        Section("Pro Subscription") {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Get more credits each month and unlock Pro features.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                ForEach(subscriptionProducts, id: \.id) { product in
-                    purchaseRow(product: product, isSubscription: true)
-                    subscriptionDisclosure(for: product)
+            Button("Refresh Balance") {
+                Task {
+                    do {
+                        try await refreshBackendCreditState()
+                        actionError = nil
+                    } catch {
+                        actionError = "Could not refresh your credit balance. Try again."
+                    }
                 }
             }
-            .padding(.vertical, 4)
-        }
-    }
-
-    @ViewBuilder
-    private func subscriptionDisclosure(for product: Product) -> some View {
-        if let subscription = product.subscription {
-            Text("Includes Pro features and the displayed monthly credit allowance for each billing period.")
-                .font(.caption2)
+            .disabled(isWorking || isRestoring)
+            Text("New accounts receive 10 introductory credits once. Additional credits are one-time purchases, with no subscription.")
+                .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-
-            Text("Renews every \(subscriptionPeriodDescription(subscription.subscriptionPeriod)) at \(product.displayPrice) until canceled.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if let offer = subscription.introductoryOffer {
-                Text("Introductory offer: \(subscriptionPeriodDescription(offer.period)) at \(offer.displayPrice), then \(product.displayPrice) per \(subscriptionPeriodDescription(subscription.subscriptionPeriod)).")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
-    }
-
-    private func subscriptionPeriodDescription(_ period: Product.SubscriptionPeriod) -> String {
-        let unit = period.value == 1 ? period.unit.singularName : period.unit.pluralName
-        return "\(period.value) \(unit)"
     }
 
     private var creditPacksSection: some View {
@@ -169,8 +107,20 @@ struct PaywallView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
+                if creditPackProducts.isEmpty {
+                    Text("Credit packs are currently unavailable. Please try again.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Refresh Products") {
+                        Task {
+                            await entitlementService.loadProducts()
+                            products = entitlementService.availableProducts
+                        }
+                    }
+                    .disabled(isWorking || isRestoring)
+                }
                 ForEach(creditPackProducts, id: \.id) { product in
-                    purchaseRow(product: product, isSubscription: false)
+                    purchaseRow(product: product)
                 }
             }
             .padding(.vertical, 4)
@@ -204,9 +154,6 @@ struct PaywallView: View {
             }
         } header: {
             Text("Legal")
-        } footer: {
-            Text("Subscription terms and renewal details are provided by Apple and the App Store listing.")
-                .font(.caption2)
         }
     }
 
@@ -225,10 +172,6 @@ struct PaywallView: View {
                 }
                 .disabled(isWorking || isRestoring)
 
-                Link(destination: URL(string: "https://apps.apple.com/account/subscriptions")!) {
-                    Label("Manage Subscription", systemImage: "arrow.up.forward.app")
-                }
-
                 if let successMessage {
                     Text(successMessage)
                         .font(.caption)
@@ -244,7 +187,7 @@ struct PaywallView: View {
         } header: {
             Text("Previous Purchases")
         } footer: {
-            Text("Restores purchases made on this Apple ID across devices.")
+            Text("Recover unfinished purchases. Your credited balance follows your signed-in StoryDonkey account across devices.")
                 .font(.caption2)
         }
     }
@@ -252,12 +195,12 @@ struct PaywallView: View {
     // MARK: - Purchase Row
 
     @ViewBuilder
-    private func purchaseRow(product: Product, isSubscription: Bool) -> some View {
+    private func purchaseRow(product: Product) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text(product.displayName)
+                Text("\(StoreKitProductIDs.creditAmount(for: product.id)) credits")
                     .font(.body)
-                Text(product.description)
+                Text("One-time credit purchase")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
@@ -285,12 +228,8 @@ struct PaywallView: View {
 
     // MARK: - Product Grouping
 
-    private var subscriptionProducts: [Product] {
-        products.filter { StoreKitProductIDs.subscriptionIDs.contains($0.id) }
-    }
-
     private var creditPackProducts: [Product] {
-        products.filter { StoreKitProductIDs.creditPackIDs.contains($0.id) }
+        products.filter { StoreKitProductIDs.creditPackIDs.contains($0.id) && $0.type == .consumable }
     }
 
     // MARK: - Actions
@@ -353,13 +292,6 @@ struct PaywallView: View {
         let state = try await creditStateService.fetchCreditState()
         backendCreditState = state
         usageLimitService.applyBackendCreditState(state)
-        entitlementState = entitlementService.entitlementState
-    }
-
-    private var planDisplayName: String {
-        guard !entitlementState.isPro else { return entitlementState.plan.displayName }
-        let purchased = backendCreditState?.purchasedCreditBalance ?? entitlementState.purchasedCreditBalance
-        return purchased > 0 ? "Free plan · Purchased credits" : "Free plan"
     }
 
     private func formattedCredits(_ value: Double) -> String {
@@ -368,12 +300,7 @@ struct PaywallView: View {
             : String(format: "%.2f", value)
     }
 
-    private func shortDate(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .none
-        return formatter.string(from: date)
-    }
+
 }
 
 private enum AppLegalLinks {
@@ -390,19 +317,4 @@ private enum AppLegalLinks {
         }
         return url
     }
-}
-
-
-private extension Product.SubscriptionPeriod.Unit {
-    var singularName: String {
-        switch self {
-        case .day: return "day"
-        case .week: return "week"
-        case .month: return "month"
-        case .year: return "year"
-        @unknown default: return "billing period"
-        }
-    }
-
-    var pluralName: String { singularName + "s" }
 }

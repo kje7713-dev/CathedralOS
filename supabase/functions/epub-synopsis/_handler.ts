@@ -8,6 +8,7 @@ import {
   inputTokenLimitDetails,
   isBillableGenerationModel,
   snapshotPricing,
+  DEFAULT_PRICING,
 } from "../generate-story/_generation_models.ts";
 import {
   availableCredits,
@@ -665,7 +666,7 @@ export async function handleSynopsis(
       cacheWriteInputTokens: 0,
       outputTokens: MAX_OUTPUT_TOKENS,
       toolCostUsd: 0,
-    }, snapshotPricing(preflightModel)) + memoryCredits;
+    }, snapshotPricing(preflightModel, DEFAULT_PRICING, { inputTokens: preflightInputTokens })) + memoryCredits;
     const preflightEntitlement = await deps.creditStore.loadOrDefault(userID);
     if (!checkCredits(preflightEntitlement, preflightCredits).allowed) {
       await releaseSynopsisClaim(
@@ -773,7 +774,7 @@ export async function handleSynopsis(
     cacheWriteInputTokens: 0,
     outputTokens: MAX_OUTPUT_TOKENS,
     toolCostUsd: 0,
-  }, snapshotPricing(model));
+  }, snapshotPricing(model, DEFAULT_PRICING, { inputTokens: estimatedInputTokens }));
   if (standaloneMemoryNeedsBillingEstimate) {
     const memoryCredits = await estimateStandaloneMemoryCredits(
       sourceIdentityText,

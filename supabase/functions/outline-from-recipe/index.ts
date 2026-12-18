@@ -1,3 +1,4 @@
+import { AI_CONSENT_MESSAGE, requireAIConsent, consentScopedProvider } from "../_shared/ai-consent.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { BillableLLMError, runBillableLLM } from "../_shared/billable-llm.ts";
 import { SupabaseCreditStore } from "../generate-story/_credits.ts";
@@ -9,6 +10,7 @@ import {
   computeMaxChargeCredits,
   getEnabledPricedModelByProviderModel,
   snapshotPricing,
+  DEFAULT_PRICING,
   SupabaseGenerationModelStore,
   type GenerationModel,
 } from "../generate-story/_generation_models.ts";
@@ -1244,9 +1246,7 @@ export function integratedStageExecutionConfig(model: GenerationModel): Integrat
   return {
     model,
     serviceTier,
-    billingModel: serviceTier === "fast"
-      ? { ...model, billing_multiplier: model.billing_multiplier * 2 }
-      : model,
+    billingModel: model,
     outputLimit: model.provider_model === INTEGRATED_EXTRACTION_PROVIDER_MODEL
       ? INTEGRATED_EXTRACTION_OUTPUT_BUDGET
       : outlineOutputTokenBudget(model),
@@ -1277,9 +1277,14 @@ export function estimateOutlinePlanningCost(
     uncachedInputTokens: input,
     cachedInputTokens: 0,
     cacheWriteInputTokens: 0,
-    outputTokens: output,
+    outputTokens: output > 0 && !delegated && integratedStageExecutionConfig(stageModel).serviceTier === "fast"
+      ? Math.max(128_000, output)
+      : output,
     toolCostUsd: 0,
-  }, snapshotPricing(stageModel));
+  }, snapshotPricing(stageModel, DEFAULT_PRICING, {
+    serviceTier: integratedStageExecutionConfig(stageModel).serviceTier ?? "default",
+    inputTokens: input,
+  }));
   if (delegated && request.planningPath !== INTEGRATED_BLUEPRINT_PATH) {
     if (delegated.metadata.id === FOUR_STAGE_PACKAGING_MODEL) {
       const creativeOutput = fourStageCreativeBudget(delegated.creative);
@@ -8770,8 +8775,9 @@ export async function runSuggestionJob(
       if (cached) return cached;
       const created = buildProviderForModel(stageModel, { openaiKey: Deno.env.get("OPENAI_API_KEY") ?? undefined, xaiKey: Deno.env.get("XAI_API_KEY") ?? undefined, timeoutMs: planningState.generationMode === DELEGATED_OUTLINE_MODE && stageModel.id === DELEGATED_CREATIVE_MODEL
         ? DELEGATED_CREATIVE_TIMEOUT_MS : OUTLINE_PROVIDER_TIMEOUT_MS });
-      providerCache.set(cacheKey, created);
-      return created;
+      const scoped = consentScopedProvider(created, db, userId);
+      providerCache.set(cacheKey, scoped);
+      return scoped;
     };
     const billableLLM = dependencies.billableLLM ?? runBillableLLM;
     // Reclaimed workers resume from persisted billing/material state. The
@@ -11380,6 +11386,12 @@ export async function handleOutlineSuggestionRequest(
     } catch (error) {
       console.error("[outline-from-recipe] estimate failed", error);
       return errorResponse("estimate_unavailable", "Outline pricing could not be estimated", 503);
+    }
+  }
+
+  if (!dependencies.createAdminClient) {
+    try { await requireAIConsent(db, user.id); } catch {
+      return errorResponse("ai_consent_required", AI_CONSENT_MESSAGE, 403);
     }
   }
 

@@ -49,7 +49,7 @@ jobs:
 
       - name: Deploy Edge Function - app-store-server-notification
         if: ${{ hashFiles('supabase/functions/app-store-server-notification/index.ts') != '' }}
-        run: supabase functions deploy app-store-server-notification --project-ref "$SUPABASE_PROJECT_REF"
+        run: supabase functions deploy app-store-server-notification --project-ref "$SUPABASE_PROJECT_REF" --no-verify-jwt
 
       - name: Deploy Edge Function - get-credit-state
         if: ${{ hashFiles('supabase/functions/get-credit-state/index.ts') != '' }}

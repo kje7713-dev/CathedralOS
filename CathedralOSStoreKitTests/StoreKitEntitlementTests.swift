@@ -52,9 +52,11 @@ final class ProductIDTests: XCTestCase {
         XCTAssertTrue(StoreKitProductIDs.creditPackIDs.contains(StoreKitProductIDs.creditsLarge))
     }
 
-    func testAllIDsContainsBothSubscriptionsAndPacks() {
+    func testAllIDsOnlyContainsConsumablePacks() {
         let all = StoreKitProductIDs.allIDs
-        XCTAssertTrue(all.contains(StoreKitProductIDs.proMonthly))
+        XCTAssertFalse(all.contains(StoreKitProductIDs.proMonthly))
+        XCTAssertEqual(all, StoreKitProductIDs.creditPackIDs)
+        XCTAssertEqual(all.count, 4)
         XCTAssertTrue(all.contains(StoreKitProductIDs.creditsSmall))
         XCTAssertTrue(all.contains(StoreKitProductIDs.creditsMedium))
         XCTAssertTrue(all.contains(StoreKitProductIDs.creditsLarge))

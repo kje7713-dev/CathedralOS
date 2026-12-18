@@ -25,19 +25,19 @@ struct GenerationCreditState: Equatable {
 
     // MARK: Core fields
 
-    /// Credits available for generation in the current period.
+    /// Credits available for generation, without a periodic reset.
     let availableCredits: Double
 
-    /// Number of generation attempts recorded this calendar month.
+    /// Number of generation attempts recorded in the legacy local usage counter.
     let monthlyGenerationCount: Int
 
-    /// Total output-token budget used across all generations this month.
+    /// Total output-token budget recorded in the legacy local usage counter.
     let monthlyOutputBudgetUsed: Int
 
-    /// Date on which credits and monthly counters reset.
+    /// Legacy period metadata retained for compatibility. Never resets credits.
     let resetDate: Date
 
-    /// Human-readable plan name, e.g. "Free", "Starter", "Pro".
+    /// Legacy plan label retained for compatibility.
     let planName: String
 
     /// When this state was last updated.
@@ -56,27 +56,11 @@ struct GenerationCreditState: Equatable {
     /// Default free-tier state for a new or unauthenticated user.
     /// All values are local estimates; not billing-authoritative.
     static func localDefault(now: Date = Date()) -> GenerationCreditState {
-        // Reset on the first day of next month.
-        let calendar = Calendar.current
-        let nextMonthStart: Date = {
-            var comps = calendar.dateComponents([.year, .month], from: now)
-            let currentMonth = comps.month ?? 1
-            let currentYear  = comps.year  ?? 2026
-            if currentMonth == 12 {
-                comps.month = 1
-                comps.year  = currentYear + 1
-            } else {
-                comps.month = currentMonth + 1
-            }
-            comps.day = 1
-            return calendar.date(from: comps) ?? now
-        }()
-
         return GenerationCreditState(
             availableCredits: 10,
             monthlyGenerationCount: 0,
             monthlyOutputBudgetUsed: 0,
-            resetDate: nextMonthStart,
+            resetDate: .distantFuture,
             planName: "Free",
             lastUpdatedAt: now,
             source: .local

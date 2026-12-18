@@ -33,6 +33,7 @@
 // Response: 200 { outline_section_id, extracted_summary, embedding_dim }
 // =============================================================================
 
+import { AI_CONSENT_MESSAGE, requireAIConsent } from "../_shared/ai-consent.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const CORS_HEADERS = {
@@ -207,6 +208,9 @@ Deno.serve(async (req: Request) => {
   );
 
   const adminClient = createClient(supabaseUrl, supabaseServiceKey);
+  try { await requireAIConsent(adminClient, user.id); } catch {
+    return errorResponse("ai_consent_required", AI_CONSENT_MESSAGE, 403);
+  }
 
   try {
     // `scene_memory` is an internal producer handoff only. Never trust a

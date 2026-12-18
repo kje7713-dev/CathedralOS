@@ -9,14 +9,14 @@
 
 ## Overview
 
-CathedralOS uses StoreKit 2 to manage in-app purchases and subscription state. This document describes:
+StoryDonkey uses StoreKit 2 only for new consumable credit purchases. Existing subscription metadata is legacy history. New accounts receive 10 non-renewing introductory credits. This document describes:
 
 1. Which products are offered
 2. How client-side entitlement state is derived
 3. The authority model (iOS client vs. backend)
 4. Backend server-side validation flow
 5. Required Apple and Supabase configuration
-6. App Store Server Notifications (planned)
+6. App Store Server Notifications
 7. How to test purchases locally
 
 ---
@@ -27,22 +27,20 @@ Product IDs are defined centrally in `StoreKitProductIDs.swift` (iOS) and `_prod
 
 | Product ID | Type | Description | Credits Granted |
 |---|---|---|---|
-| `cathedralos.pro.monthly` | Auto-renewing subscription | Monthly Pro plan | 100 monthly credits |
 | `cathedralos.credits.small` | Consumable | Small credit pack | 20 purchased credits |
 | `cathedralos.credits.medium` | Consumable | Medium credit pack | 60 purchased credits |
 | `cathedralos.credits.large` | Consumable | Large credit pack | 150 purchased credits |
 | `cathedralos.credits.xlarge` | Consumable | Extra-large credit pack | 400 purchased credits |
 
-> Replace these placeholder IDs with your real App Store Connect product IDs before submission.
+> These are the configured release identifiers, not a claim that the products exist or are approved in App Store Connect. Verify each exact identifier, consumable type, localized price, availability, and review status before submission. Do not rename identifiers solely to change prices.
 
 ---
 
-## Plans and Credit Allowances
+## Account credit allowances
 
-| Plan | Monthly Credits | Source |
+| Account | One-time credits | Source |
 |---|---|---|
 | Free | 10 | Default (no purchase) |
-| Pro | 100 | Active `cathedralos.pro.monthly` subscription |
 
 One-time credit packs add to the purchased credit balance regardless of plan. Purchased credits do not expire until consumed.
 
@@ -67,7 +65,7 @@ Credit costs per generation length:
 | `supabase/functions/sync-storekit-entitlement/_product_map.ts` | **New** — centralized product → entitlement mapping |
 | `supabase/functions/sync-storekit-entitlement/_apple_api.ts` | **New** — Apple API JWT signing + transaction verification |
 | `supabase/functions/sync-storekit-entitlement/sync_storekit_test.ts` | **New** — TypeScript unit tests |
-| `supabase/functions/app-store-server-notification/index.ts` | **New** — stub endpoint for Apple webhook notifications |
+| `supabase/functions/app-store-server-notification/index.ts` | **Updated** — verified Apple webhook notifications and refund reconciliation |
 | `supabase/migrations/20260430100000_add_app_store_tables.sql` | **New** — `app_store_transactions` table + new `user_entitlements` columns |
 | `CathedralOSApp/Services/StoreKitValidationService.swift` | **New** — `StoreKitValidationServiceProtocol` + production service + stub |
 | `CathedralOSApp/Services/StoreKitEntitlementService.swift` | **Updated** — calls backend validation after purchase/restore |
@@ -175,12 +173,13 @@ Set these via `supabase secrets set <KEY>=<VALUE>` before production launch:
 | `APP_STORE_PRIVATE_KEY` | Full contents of the `.p8` file | Download once from App Store Connect (cannot be re-downloaded) |
 | `APP_STORE_BUNDLE_ID` | App bundle identifier | e.g. `com.example.cathedralos` |
 | `APP_STORE_ENVIRONMENT` | `"Sandbox"` or `"Production"` | Use `"Sandbox"` for TestFlight; `"Production"` for release |
+| `APP_STORE_APPLE_ID` | Numeric App Store app ID | Required when `APP_STORE_ENVIRONMENT` is `"Production"` |
 
 > **Security**: These secrets are NEVER placed in the iOS app. They live server-side only in Supabase Edge Function environment.
 
 ### Behavior when secrets are absent
 
-If the `APP_STORE_*` secrets are not set, the `validate_transaction` path returns HTTP 503. This prevents silent failures — the iOS client will show a recoverable error and the user can retry once secrets are configured.
+If the Apple API secrets are not set, the `validate_transaction` path returns HTTP 503. This prevents silent failures — the iOS client will show a recoverable error and the user can retry once secrets are configured. The only exception is a local Supabase instance (`localhost` or `127.0.0.1`) with `APP_STORE_ALLOW_UNVERIFIED_TRANSACTIONS=true`; hosted environments never accept client-decoded transaction claims.
 
 ---
 
@@ -201,30 +200,32 @@ This means:
 
 ## App Store Server Notifications
 
-The `app-store-server-notification` Edge Function endpoint exists as a stub.
+The `app-store-server-notification` Edge Function verifies Apple’s signed
+notification envelope and signed transaction information using Apple’s root
+certificate chain, then calls an idempotent database reconciliation function.
 
 **Current state:**
-- Accepts POST from Apple.
-- Decodes the notification envelope (without signature verification).
-- Logs the notification type and transaction ID.
-- Returns HTTP 501 until full handling is implemented (Apple retries non-200 for 72h).
+- Rejects malformed or unverifiable payloads.
+- Validates bundle ID, environment, certificate chain, and nested transaction signature.
+- Records each Apple notification UUID once.
+- Applies consumable refunds/reversals without allowing the purchased balance below zero.
+- Returns a retryable response when a notification arrives before the purchase sync.
 
-**To fully implement:**
+**Operator setup:**
 
 1. Configure the webhook URL in App Store Connect:
    - App Store Connect → Your App → App Information → App Store Server Notifications
    - URL: `https://<project-ref>.supabase.co/functions/v1/app-store-server-notification`
    - Select Version 2.
 
-2. Implement JWS signature verification using Apple's certificate chain (`x5c` claim).
+2. Set `APP_STORE_APPLE_ID` for production verification.
 
-3. Route notification types:
-   - `SUBSCRIBED` / `DID_RENEW` → apply subscription entitlement
-   - `EXPIRED` / `DID_FAIL_TO_RENEW` → revoke subscription, downgrade to free tier
+3. Notification types are routed as follows:
+   - Historical subscription events are acknowledged but cannot grant or replenish credits.
    - `REFUND` / `REVOKE` → remove granted credits, revoke entitlement
    - `DID_CHANGE_RENEWAL_STATUS` → log only (no immediate action needed)
 
-4. Return HTTP 200 to acknowledge receipt.
+4. Verify refund and reversal delivery in both Sandbox and Production before submission.
 
 ---
 
@@ -233,10 +234,11 @@ The `app-store-server-notification` Edge Function endpoint exists as a stub.
 To test purchases without real money:
 
 1. **StoreKit configuration file**: Add a `.storekit` configuration file to the project and select it in the scheme's "Run > Options > StoreKit Configuration" setting.
-2. **Xcode Simulator**: StoreKit transactions in the Simulator use the local configuration file; no Apple ID or payment required.
-3. **TestFlight**: Use Sandbox Apple IDs for TestFlight purchase testing. No real charge is made.
-4. **Transaction manager**: Use Xcode's "Debug > StoreKit > Manage Transactions" to inspect and control transaction state during development.
-5. **Backend**: Set `APP_STORE_ENVIRONMENT=Sandbox` when using Sandbox transactions.
+2. For a local Supabase fixture only, set `APP_STORE_ALLOW_UNVERIFIED_TRANSACTIONS=true`; never set this on a hosted project.
+3. **Xcode Simulator**: StoreKit transactions in the Simulator use the local configuration file; no Apple ID or payment required.
+4. **TestFlight**: Use Sandbox Apple IDs for TestFlight purchase testing. No real charge is made.
+5. **Transaction manager**: Use Xcode's "Debug > StoreKit > Manage Transactions" to inspect and control transaction state during development.
+6. **Backend**: Set `APP_STORE_ENVIRONMENT=Sandbox` when using Sandbox transactions.
 
 ### Suggested StoreKit configuration file location
 

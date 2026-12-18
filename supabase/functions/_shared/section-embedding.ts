@@ -1,3 +1,4 @@
+import { requireAIConsent } from "./ai-consent.ts";
 // =============================================================================
 // embed-section Edge Function (Phase 4 redesign per locked RAG rules)
 //
@@ -268,6 +269,14 @@ export async function processSectionMemory(
   openaiKey: string,
   billing?: DirectBillingContext,
 ): Promise<SectionEmbeddingResult> {
+  // Every production call supplies the authenticated user's billing context.
+  // Check current permission before each actual external request. Test-only
+  // callers can pass their in-memory provider/billing fixtures.
+  const authorizeTransfer = async () => {
+    if (billing?.creditStore instanceof SupabaseCreditStore) {
+      await requireAIConsent(adminClient, billing.userID);
+    }
+  };
   // Step 3: extract the scene memory via LLM.
   //
   // Per the locked rules (PR #310 RFC), the LLM returns SEMANTIC content only:
@@ -368,6 +377,7 @@ export async function processSectionMemory(
     try {
       const ac = new AbortController();
       const t = setTimeout(() => ac.abort(), 120_000);
+    await authorizeTransfer();
       const r = await fetch("https://api.openai.com/v1/chat/completions", {
         method: "POST",
         headers: {
@@ -522,6 +532,7 @@ export async function processSectionMemory(
     try {
       const ac = new AbortController();
       const t = setTimeout(() => ac.abort(), 60_000);
+    await authorizeTransfer();
       const r = await fetch("https://api.openai.com/v1/embeddings", {
         method: "POST",
         headers: {
@@ -651,6 +662,7 @@ export async function processSectionMemory(
     : "";
   let eligibility: PublicSharingEligibility | null = null;
   if (eligibilityInput) {
+    await authorizeTransfer();
     eligibility = await persistPublicSharingEligibility(
       adminClient,
       body.outline_section_id!,
