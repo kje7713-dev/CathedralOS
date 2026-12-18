@@ -1785,3 +1785,22 @@ Deno.test("outline checkpoint validation failure does not settle", async () => {
   assertEquals(settlements, 0);
   assertEquals(attempt.status, "feature_persistence_failed");
 });
+
+Deno.test("Fast admission and settlement use the same model rates and actual reported tier", async () => {
+  const model = { ...EXACT_BILLING_MODEL, id: "gpt-6-luna", provider_model: "gpt-6-luna" };
+  const req = makeRequest({ model, providerOptions: { serviceTier: "fast", enforceOutputLimit: true } });
+  const execute = async (serviceTier: string) => {
+    const admin = makeMockAdmin();
+    const result = await runBillableLLM(req, {
+      adminClient: admin,
+      provider: makeProvider(makeLLMResponse({ inputTokens: 123, outputTokens: 17, serviceTier })),
+      creditStore: makeCreditStore({ availableCredits: 1000 }),
+    });
+    return { result, settlement: admin.rpcCalls[0].params };
+  };
+  const fast = await execute("fast");
+  const standard = await execute("default");
+  assertEquals(fast.result.actualCharge, 0.628);
+  assertEquals(standard.result.actualCharge, 0.314);
+  assertEquals(fast.settlement.p_provider_cogs_cents, 2 * Number(standard.settlement.p_provider_cogs_cents));
+});

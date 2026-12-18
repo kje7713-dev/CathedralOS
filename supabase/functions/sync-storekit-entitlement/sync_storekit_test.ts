@@ -27,28 +27,17 @@ import {
   isConsumableProduct,
   isSubscriptionProduct,
   SUBSCRIPTION_PRODUCT_IDS,
-  type SubscriptionGrant,
 } from "./_product_map.ts";
 import { decodeJWSPayload } from "./_apple_api.ts";
+import { isLocalUnverifiedFixtureAllowed } from "./_validation_policy.ts";
 
 // =============================================================================
 // Product map tests
 // =============================================================================
 
-Deno.test("PRODUCT_MAP: pro.monthly is a subscription", () => {
-  const grant = getProductGrant("cathedralos.pro.monthly");
-  assertExists(grant);
-  assertEquals(grant.type, "subscription");
+Deno.test("PRODUCT_MAP: retired subscription cannot grant credits", () => {
+  assertEquals(getProductGrant("cathedralos.pro.monthly"), null);
 });
-
-Deno.test("PRODUCT_MAP: pro.monthly subscription grant has correct fields", () => {
-  const grant = getProductGrant("cathedralos.pro.monthly") as SubscriptionGrant;
-  assertExists(grant);
-  assertEquals(grant.planName, "pro");
-  assertEquals(grant.isPro, true);
-  assertEquals(grant.monthlyCreditAllowance, 100);
-});
-
 Deno.test("PRODUCT_MAP: credits.small is a consumable with 20 credits", () => {
   const grant = getProductGrant("cathedralos.credits.small") as ConsumableGrant;
   assertExists(grant);
@@ -73,7 +62,9 @@ Deno.test("PRODUCT_MAP: credits.large is a consumable with 150 credits", () => {
 });
 
 Deno.test("PRODUCT_MAP: credits.xlarge is a consumable with 400 credits", () => {
-  const grant = getProductGrant("cathedralos.credits.xlarge") as ConsumableGrant;
+  const grant = getProductGrant(
+    "cathedralos.credits.xlarge",
+  ) as ConsumableGrant;
   assertExists(grant);
   assertEquals(grant.type, "consumable");
   assertEquals(grant.creditAmount, 400);
@@ -84,8 +75,8 @@ Deno.test("PRODUCT_MAP: unknown product returns null", () => {
   assertEquals(grant, null);
 });
 
-Deno.test("PRODUCT_MAP: isSubscriptionProduct returns true for pro.monthly", () => {
-  assertEquals(isSubscriptionProduct("cathedralos.pro.monthly"), true);
+Deno.test("PRODUCT_MAP: isSubscriptionProduct returns false for retired pro.monthly", () => {
+  assertEquals(isSubscriptionProduct("cathedralos.pro.monthly"), false);
 });
 
 Deno.test("PRODUCT_MAP: isSubscriptionProduct returns false for credit pack", () => {
@@ -100,18 +91,17 @@ Deno.test("PRODUCT_MAP: isConsumableProduct returns false for subscription", () 
   assertEquals(isConsumableProduct("cathedralos.pro.monthly"), false);
 });
 
-Deno.test("PRODUCT_MAP: ALL_PRODUCT_IDS contains all five products", () => {
-  assertEquals(ALL_PRODUCT_IDS.length, 5);
-  assertEquals(ALL_PRODUCT_IDS.includes("cathedralos.pro.monthly"), true);
+Deno.test("PRODUCT_MAP: ALL_PRODUCT_IDS contains four consumables", () => {
+  assertEquals(ALL_PRODUCT_IDS.length, 4);
+  assertEquals(ALL_PRODUCT_IDS.includes("cathedralos.pro.monthly"), false);
   assertEquals(ALL_PRODUCT_IDS.includes("cathedralos.credits.small"), true);
   assertEquals(ALL_PRODUCT_IDS.includes("cathedralos.credits.medium"), true);
   assertEquals(ALL_PRODUCT_IDS.includes("cathedralos.credits.large"), true);
   assertEquals(ALL_PRODUCT_IDS.includes("cathedralos.credits.xlarge"), true);
 });
 
-Deno.test("PRODUCT_MAP: SUBSCRIPTION_PRODUCT_IDS contains only pro.monthly", () => {
-  assertEquals(SUBSCRIPTION_PRODUCT_IDS.length, 1);
-  assertEquals(SUBSCRIPTION_PRODUCT_IDS[0], "cathedralos.pro.monthly");
+Deno.test("PRODUCT_MAP: SUBSCRIPTION_PRODUCT_IDS is empty", () => {
+  assertEquals(SUBSCRIPTION_PRODUCT_IDS.length, 0);
 });
 
 Deno.test("PRODUCT_MAP: CONSUMABLE_PRODUCT_IDS contains four credit packs", () => {
@@ -269,4 +259,23 @@ Deno.test("SECURITY: non-revoked transaction passes check", () => {
   const payload = { revocationDate: undefined };
   const isRevoked = !!payload.revocationDate;
   assertEquals(isRevoked, false);
+});
+
+Deno.test("SECURITY: unverified fixtures require explicit localhost opt-in", () => {
+  assertEquals(
+    isLocalUnverifiedFixtureAllowed("http://127.0.0.1:54321", "true"),
+    true,
+  );
+  assertEquals(
+    isLocalUnverifiedFixtureAllowed("http://localhost:54321", "true"),
+    true,
+  );
+  assertEquals(
+    isLocalUnverifiedFixtureAllowed("https://example.supabase.co", "true"),
+    false,
+  );
+  assertEquals(
+    isLocalUnverifiedFixtureAllowed("http://127.0.0.1:54321", undefined),
+    false,
+  );
 });

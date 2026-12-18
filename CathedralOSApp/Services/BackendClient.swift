@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 // MARK: - BackendClientError
 
@@ -127,5 +128,167 @@ extension BackendClientError {
     static func displayMessage(from error: Error) -> String {
         (error as? BackendClientError)?.errorDescription
             ?? error.localizedDescription
+    }
+}
+
+// MARK: - Explicit AI data transfer consent
+//
+// The server stores the decision per signed-in account. No local default,
+// successful purchase, or earlier policy version grants permission.
+struct AITransferConsent: Decodable {
+    static let currentVersion = "2026-12-17-v1"
+    let allowed: Bool?
+    let policyVersion: String?
+
+    enum CodingKeys: String, CodingKey {
+        case allowed
+        case policyVersion = "policy_version"
+    }
+
+    var currentDecision: Bool? {
+        policyVersion == Self.currentVersion ? allowed : nil
+    }
+}
+
+enum AITransferConsentService {
+    static func read() async throws -> AITransferConsent {
+        try await request("get_ai_transfer_consent", body: Data("{}".utf8))
+    }
+
+    static func decide(_ allowed: Bool) async throws -> AITransferConsent {
+        let body = try JSONSerialization.data(withJSONObject: [
+            "p_allowed": allowed,
+            "p_policy_version": AITransferConsent.currentVersion
+        ])
+        return try await request("set_ai_transfer_consent", body: body)
+    }
+
+    private static func request(_ function: String, body: Data) async throws -> AITransferConsent {
+        let client = try SupabaseBackendClient()
+        let token = try await AuthSessionResolver.shared.validAccessToken()
+        let url = client.configuration.projectURL
+            .appendingPathComponent("rest/v1/rpc")
+            .appendingPathComponent(function)
+        var request = client.authorizedRequest(for: url, userAccessToken: token)
+        request.httpMethod = "POST"
+        request.httpBody = body
+        let (data, response) = try await AuthSessionResolver.shared.retryOnceAfterExpiredJWT(
+            request: request, session: .shared
+        )
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw BackendClientError.serverError(statusCode: (response as? HTTPURLResponse)?.statusCode ?? 0,
+                                                 message: "Could not update AI data sharing. Please try again.")
+        }
+        return try JSONDecoder().decode(AITransferConsent.self, from: data)
+    }
+}
+
+/// Shared disclosure shown before authorization; never implies that dismissal is consent.
+struct AIConsentDisclosureView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var isSaving = false
+    @State private var errorMessage: String?
+    var onDecision: (Bool) -> Void
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("AI data sharing").font(.title.bold())
+                    Text("StoryDonkey uses external AI services from OpenAI and xAI for AI-assisted writing.")
+                    Text("What is sent").font(.headline)
+                    Text("Your requests, story settings and outlines, relevant manuscript or generated text, and cover images or cover descriptions when you use those features.")
+                    Text("Why it is sent").font(.headline)
+                    Text("To generate and revise stories and outlines, check coherence, build searchable story memory (including automatic background processing), create AI covers and synopses, and check content before public sharing.")
+                    Text("It is your choice").font(.headline)
+                    Text("Allowing enables these external AI transfers. If you decline, you can still write and edit privately, and use non-AI export. You can change your choice in Account at any time. Revocation stops new transfers but cannot undo transfers already made.")
+                    if let errorMessage {
+                        Text(errorMessage).foregroundStyle(.red)
+                    }
+                    Button("Allow AI data sharing") { save(true) }
+                        .buttonStyle(.borderedProminent)
+                        .frame(maxWidth: .infinity)
+                    Button("Don't allow") { save(false) }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity)
+                }
+                .padding(24)
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }.disabled(isSaving)
+                }
+            }
+        }
+        .interactiveDismissDisabled(isSaving)
+        .disabled(isSaving)
+    }
+
+    private func save(_ allowed: Bool) {
+        isSaving = true
+        errorMessage = nil
+        Task {
+            defer { isSaving = false }
+            do {
+                let status = try await AITransferConsentService.decide(allowed)
+                guard status.currentDecision == allowed else {
+                    errorMessage = "Your choice could not be confirmed. Please try again."
+                    return
+                }
+                onDecision(allowed)
+                dismiss()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+struct AIConsentAccountSection: View {
+    @State private var decision: Bool?
+    @State private var loaded = false
+    @State private var showDisclosure = false
+    @State private var errorMessage: String?
+    @State private var isSaving = false
+
+    var body: some View {
+        Section("AI data sharing") {
+            Text(!loaded ? "Checking permission…" : (decision == true ? "Allowed" : "Not permitted"))
+                .foregroundStyle(.secondary)
+            Button(decision == true ? "Review AI data sharing" : "Review & allow AI data sharing") {
+                showDisclosure = true
+            }
+            if decision == true {
+                Button("Withdraw AI data sharing permission", role: .destructive) {
+                    isSaving = true
+                    errorMessage = nil
+                    Task {
+                        defer { isSaving = false }
+                        do {
+                            decision = try await AITransferConsentService.decide(false).currentDecision
+                        } catch {
+                            errorMessage = error.localizedDescription
+                        }
+                    }
+                }
+            }
+            if let errorMessage {
+                Text(errorMessage).font(.footnote).foregroundStyle(.red)
+            }
+        }
+        .disabled(isSaving)
+        .task {
+            do {
+                decision = try await AITransferConsentService.read().currentDecision
+                loaded = true
+                if decision == nil { showDisclosure = true }
+            } catch {
+                loaded = true
+                errorMessage = error.localizedDescription
+            }
+        }
+        .sheet(isPresented: $showDisclosure) {
+            AIConsentDisclosureView { decision = $0; loaded = true }
+        }
     }
 }

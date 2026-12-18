@@ -72,6 +72,8 @@ jobs:
       - uses: denoland/setup-deno@v1
         with:
           deno-version: v1.x
+      - name: Atomic credit mutation client regressions
+        run: deno test --no-check -A supabase/functions/generate-story/_credits_test.ts supabase/functions/export-epub/_cover_billing_test.ts
       - name: Type check production sources
         run: >-
           deno check
@@ -114,6 +116,12 @@ jobs:
           deno test --no-check -A
           supabase/functions/generate-story/index_test.ts
           --filter="PR-360-Z regression A"
+
+      - name: Test prose target, completion runway, and billing alignment
+        run: >-
+          deno test --no-check -A
+          supabase/functions/generate-story/index_test.ts
+          --filter="prose runway:"
 
       - name: Test identity continuity generation wiring
         run: >-
@@ -291,6 +299,10 @@ jobs:
           mv "$lineage_migration.tmp" "$lineage_migration"
           supabase start
           supabase db reset --local --yes
+      - name: Run atomic credit mutation and intro grant pgTAP tests
+        run: |
+          supabase db test --local supabase/tests/database/one_time_intro_credits.test.sql
+          supabase db test --local supabase/tests/database/atomic_credit_mutations.test.sql
       - name: Run pricing observation pgTAP test
         run: >-
           supabase db test --local

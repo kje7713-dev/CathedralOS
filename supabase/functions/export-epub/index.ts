@@ -16,6 +16,7 @@
 //   On invalid EPUB that can't be repaired: failed_validation
 // =============================================================================
 
+import { AI_CONSENT_MESSAGE, AIConsentRequiredError, requireAIConsent } from "../_shared/ai-consent.ts";
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import {
@@ -90,6 +91,7 @@ serve(async (req: Request) => {
 
     return json({ error: "not_found" }, 404);
   } catch (err) {
+    if (err instanceof AIConsentRequiredError) return json({ error: "ai_consent_required", message: AI_CONSENT_MESSAGE }, 403);
     console.error("Unhandled error:", err);
     return json({ error: "internal_error", message: String(err) }, 500);
   }
@@ -190,6 +192,7 @@ async function handleExport(req: Request, userId: string): Promise<Response> {
     });
   }
 
+  if (body.cover_image_ai_generate) await requireAIConsent(supabaseAdmin, userId);
   const jobId = await createJob(supabaseAdmin, {
     project_id: snapshotProjectId,
     user_id: userId,
@@ -253,6 +256,7 @@ async function processJob(
             return;
           }
         }
+        if (req.cover_image_ai_generate) await requireAIConsent(supabaseAdmin, userId);
         cachedCover = await generateOrFetchCover(supabaseAdmin, req, outline);
         aiCoverBilling = cachedCover?.billing ?? null;
         coverReady = true;

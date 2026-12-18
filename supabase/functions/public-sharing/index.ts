@@ -1,3 +1,4 @@
+import { AI_CONSENT_MESSAGE, requireAIConsent } from "../_shared/ai-consent.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 // jszip is a CommonJS-compatible ESM bundle in Deno runtime.
 import * as JSZip from "https://esm.sh/jszip@3.10.1";
@@ -6,12 +7,12 @@ import {
   checkPublicSharingImageEligibility,
   PUBLIC_SHARING_RESTRICTION_REASON,
   requireCurrentGenerationOutputEligibility,
-  requireCurrentProjectEligibility,
   requireCurrentSectionEligibility,
   canonicalPublicSharingProse,
   sha256Hex,
 } from "../_shared/public-sharing-eligibility.ts";
 import { notifySharedOutputReport } from "../_shared/_report_alert.ts";
+import { readChapterParagraphs, reviewProjectEpubEligibility } from "./project-epub-eligibility.ts";
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -278,6 +279,9 @@ interface HandlerOverrides {
   supabaseURL?: string;
   publicShareBaseURL?: string | null;
   sharingEnabled?: boolean;
+  epubModerationFetch?: typeof fetch;
+  epubModerationKey?: string;
+  consentCheck?: (userID: string) => Promise<void>;
 }
 
 export async function handler(
@@ -349,13 +353,25 @@ export async function handler(
       401,
     );
 
+  // Existing publication/moderation policy remains unchanged. Consent is
+  // required only before routes that may disclose content to external AI.
+  if (req.method === "POST" && authenticatedUserId &&
+      ["/cover-images", "/shared-outputs", "/shared-outputs/epub"].includes(routePath)) {
+    const checkConsent = overrides.consentCheck ??
+      ((userID: string) => requireAIConsent(adminClient, userID));
+    try { await checkConsent(authenticatedUserId); } catch {
+      return jsonResponse({ status: "failed", errorCode: "ai_consent_required", error: AI_CONSENT_MESSAGE }, 403);
+    }
+  }
+
   if (req.method === "GET" && routePath === "/section-eligibility") {
     const userIDOrError = requireUser();
     if (userIDOrError instanceof Response) return userIDOrError;
     const ids = new URL(req.url).searchParams.getAll("section_id").filter(isUUID);
     if (ids.length === 0) return jsonResponse({ items: [] });
     const { data, error } = await adminClient.from("section_embeddings")
-      .select("outline_section_id, raw_text, public_sharing_eligible, public_sharing_checked_content_hash, public_sharing_checked_at")
+      .select("outline_section_id, raw_text, public_sharing_eligible, public_sharing_checked_content_hash, public_sharing_checked_at, outline_sections!inner(outlines!inner(user_id))")
+      .eq("outline_sections.outlines.user_id", userIDOrError)
       .in("outline_section_id", ids);
     if (error) return jsonResponse({ status: "failed", error: "Could not load eligibility" }, 500);
     const items = [];
@@ -695,6 +711,28 @@ export async function handler(
         410,
       );
     }
+    if (
+      typeof exportRow.epub_storage_path !== "string" ||
+      !exportRow.epub_storage_path.trim()
+    ) {
+      return jsonResponse({
+        status: "failed",
+        error: "Export has no EPUB artifact",
+      }, 422);
+    }
+    const { data: epubBytes, error: epubReadError } = await adminClient.storage
+      .from("exports").download(exportRow.epub_storage_path);
+    if (epubReadError || !epubBytes) {
+      console.error(
+        "[public-sharing] canonical EPUB read failed:",
+        epubReadError,
+      );
+      return jsonResponse({
+        status: "failed",
+        error: "Could not read EPUB artifact",
+      }, 500);
+    }
+    const epubBuffer = await epubBytes.arrayBuffer();
     const sourceKind = String(exportRow.source_kind ?? "project");
     const sourceGenerationOutputID = normalizeOptionalString(
       exportRow.source_generation_output_id,
@@ -732,10 +770,28 @@ export async function handler(
         }
       }
     } else {
-      epubEligibility = await requireCurrentProjectEligibility(
-        adminClient,
-        String(exportRow.project_id),
-      );
+      try {
+        const zip = await JSZip.loadAsync(epubBuffer);
+        const chapterPaths = Object.keys(zip.files).filter((path) =>
+          /^OEBPS\/text\/section-\d+\.xhtml$/.test(path)
+        );
+        const chapters = await Promise.all(chapterPaths.map(async (path) =>
+          readChapterParagraphs(path, await zip.file(path)!.async("string"))
+        ));
+        epubEligibility = await reviewProjectEpubEligibility(
+          adminClient,
+          String(exportRow.project_id),
+          chapters,
+          overrides.epubModerationKey ?? Deno.env.get("OPENAI_API_KEY"),
+          overrides.epubModerationFetch ?? fetch,
+        );
+      } catch (error) {
+        console.error("[public-sharing] EPUB eligibility recovery failed:", error);
+        return jsonResponse({
+          status: "failed", errorCode: "public_sharing_eligibility_missing",
+          error: "Public-sharing eligibility is temporarily unavailable.",
+        }, 503);
+      }
     }
     if (!epubEligibility.ok) {
       return jsonResponse({
@@ -743,18 +799,9 @@ export async function handler(
         errorCode: epubEligibility.reason,
         error: epubEligibility.reason === PUBLIC_SHARING_RESTRICTION_REASON
           ? "This EPUB cannot be published publicly because a section contains sexual content involving a minor."
-          : "Public-sharing eligibility is not yet available for every section.",
+          : "Public-sharing eligibility is temporarily unavailable for one or more sections.",
         sectionIDs: epubEligibility.sectionIDs,
-      }, 422);
-    }
-    if (
-      typeof exportRow.epub_storage_path !== "string" ||
-      !exportRow.epub_storage_path.trim()
-    ) {
-      return jsonResponse({
-        status: "failed",
-        error: "Export has no EPUB artifact",
-      }, 422);
+      }, epubEligibility.reason === PUBLIC_SHARING_RESTRICTION_REASON ? 422 : 503);
     }
     const { data: snapshot } = await adminClient.from("project_snapshots")
       .select("snapshot_json").eq("id", exportRow.project_id).maybeSingle();
@@ -763,18 +810,6 @@ export async function handler(
       exportRow.book_description,
       snapshot?.snapshot_json,
     );
-    const { data: epubBytes, error: epubReadError } = await adminClient.storage
-      .from("exports").download(exportRow.epub_storage_path);
-    if (epubReadError || !epubBytes) {
-      console.error(
-        "[public-sharing] canonical EPUB read failed:",
-        epubReadError,
-      );
-      return jsonResponse({
-        status: "failed",
-        error: "Could not read EPUB artifact",
-      }, 500);
-    }
 
     const { data: existing, error: existingError } = await adminClient
       .from("shared_outputs").select("id").eq(
@@ -810,9 +845,30 @@ export async function handler(
       ? adminClient.from("shared_outputs").update(write).eq("id", existing.id)
         .eq("owner_user_id", userID)
       : adminClient.from("shared_outputs").insert(write);
-    const { data: saved, error: saveError } = await query.select(
+    let { data: saved, error: saveError } = await query.select(
       "id, visibility, published_at",
     ).single();
+    let reusedConcurrentPublication = false;
+    if (!existing && saveError?.code === "23505") {
+      // The unique export_metadata_id index may have been won by another
+      // publish request after both requests found no existing row. Read only
+      // the successful publication for this exact owned EPUB; do not suppress
+      // unrelated database failures or resurrect an unpublished row.
+      const { data: winner, error: winnerError } = await adminClient
+        .from("shared_outputs")
+        .select("id, visibility, published_at")
+        .eq("export_metadata_id", exportMetadataID)
+        .eq("owner_user_id", userID)
+        .eq("content_type", "epub")
+        .eq("visibility", "shared")
+        .is("unpublished_at", null)
+        .maybeSingle();
+      if (!winnerError && winner?.id && winner.published_at) {
+        saved = winner;
+        saveError = null;
+        reusedConcurrentPublication = true;
+      }
+    }
     if (saveError || !saved) {
       console.error("[public-sharing] EPUB publish error:", saveError);
       return jsonResponse(
@@ -821,9 +877,11 @@ export async function handler(
       );
     }
 
+    // The winning request owns cover publication; a concurrent duplicate
+    // returns its same publication rather than repeating the cover work.
     // The EPUB remains private. Only its canonical JPEG cover is copied publicly.
-    {
-      const cover = await extractCanonicalCover(await epubBytes.arrayBuffer());
+    if (!reusedConcurrentPublication) {
+      const cover = await extractCanonicalCover(epubBuffer);
       if (cover) {
         const coverModeration = await moderateCoverBytes(cover, "image/jpeg");
         if (coverModeration !== "eligible") {

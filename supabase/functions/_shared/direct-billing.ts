@@ -7,6 +7,7 @@ import {
   getEnabledPricedModelByProviderModel,
   inputTokenLimitDetails,
   snapshotPricing,
+  DEFAULT_PRICING,
 } from "../generate-story/_generation_models.ts";
 import {
   availableCredits,
@@ -66,7 +67,7 @@ export async function preflightDirectUsage(
     modelKind,
   );
   if (!model) throw new Error(`billing model unavailable: ${modelName}`);
-  const pricing = snapshotPricing(model);
+  const pricing = snapshotPricing(model, DEFAULT_PRICING, { inputTokens });
   const estimate: GenerationUsage = {
     uncachedInputTokens: Math.max(0, inputTokens),
     cachedInputTokens: 0,
@@ -151,7 +152,7 @@ export async function settleDirectUsage(
     modelKind,
   );
   if (!model) throw new Error(`billing model unavailable: ${modelName}`);
-  const pricing = snapshotPricing(model);
+  const pricing = snapshotPricing(model, DEFAULT_PRICING, { inputTokens });
   const usage: GenerationUsage = {
     uncachedInputTokens: Math.max(0, inputTokens),
     cachedInputTokens: 0,

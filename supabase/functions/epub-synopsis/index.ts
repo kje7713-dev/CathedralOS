@@ -1,3 +1,4 @@
+import { AI_CONSENT_MESSAGE, AIConsentRequiredError, requireAIConsent, consentScopedProvider } from "../_shared/ai-consent.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { OpenAIProvider } from "../generate-story/_provider.ts";
 import { SupabaseCreditStore } from "../generate-story/_credits.ts";
@@ -57,9 +58,11 @@ Deno.serve(async (request) => {
   }
   try {
     const body = validateSynopsisRequest(await request.json());
-    const response = await handleSynopsis(data.user.id, body, deps);
+    if (body.action !== "estimate") await requireAIConsent(adminClient, data.user.id);
+    const response = await handleSynopsis(data.user.id, body, { ...deps, provider: consentScopedProvider(provider, adminClient, data.user.id) });
     return new Response(response.body, { status: response.status, headers });
   } catch (error) {
+    if (error instanceof AIConsentRequiredError) return new Response(JSON.stringify({ errorCode: "ai_consent_required", message: AI_CONSENT_MESSAGE }), { status: 403, headers });
     return new Response(
       JSON.stringify({
         errorCode: "invalid_request",

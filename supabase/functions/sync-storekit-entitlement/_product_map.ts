@@ -46,14 +46,6 @@ export type ProductGrant = SubscriptionGrant | ConsumableGrant;
 // ---------------------------------------------------------------------------
 
 export const PRODUCT_MAP: Record<string, ProductGrant> = {
-  // Subscriptions
-  "cathedralos.pro.monthly": {
-    type: "subscription",
-    planName: "pro",
-    isPro: true,
-    monthlyCreditAllowance: 100,
-  },
-
   // Consumable credit packs (amounts mirror StoreKitProductIDs.creditAmount)
   "cathedralos.credits.small": {
     type: "consumable",

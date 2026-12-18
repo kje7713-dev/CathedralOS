@@ -59,7 +59,7 @@ Deno.test("XAIProvider serializes Responses requests without deprecated search c
   assertEquals(body.max_output_tokens, 800);
   assertEquals(body.reasoning, { effort: "low" });
   assertEquals(body.text.format.type, "json_schema");
-  assertEquals(body.service_tier, undefined);
+  assertEquals(body.service_tier, "priority");
   assertEquals(body.prompt_cache_options, undefined);
   assertEquals(result.reasoningTokens, 3);
   assertEquals(result.cachedInputTokens, 2);

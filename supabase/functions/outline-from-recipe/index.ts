@@ -1,3 +1,4 @@
+import { AI_CONSENT_MESSAGE, requireAIConsent, consentScopedProvider } from "../_shared/ai-consent.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { BillableLLMError, runBillableLLM } from "../_shared/billable-llm.ts";
 import { SupabaseCreditStore } from "../generate-story/_credits.ts";
@@ -9,6 +10,7 @@ import {
   computeMaxChargeCredits,
   getEnabledPricedModelByProviderModel,
   snapshotPricing,
+  DEFAULT_PRICING,
   SupabaseGenerationModelStore,
   type GenerationModel,
 } from "../generate-story/_generation_models.ts";
@@ -1244,9 +1246,7 @@ export function integratedStageExecutionConfig(model: GenerationModel): Integrat
   return {
     model,
     serviceTier,
-    billingModel: serviceTier === "fast"
-      ? { ...model, billing_multiplier: model.billing_multiplier * 2 }
-      : model,
+    billingModel: model,
     outputLimit: model.provider_model === INTEGRATED_EXTRACTION_PROVIDER_MODEL
       ? INTEGRATED_EXTRACTION_OUTPUT_BUDGET
       : outlineOutputTokenBudget(model),
@@ -1277,9 +1277,14 @@ export function estimateOutlinePlanningCost(
     uncachedInputTokens: input,
     cachedInputTokens: 0,
     cacheWriteInputTokens: 0,
-    outputTokens: output,
+    outputTokens: output > 0 && !delegated && integratedStageExecutionConfig(stageModel).serviceTier === "fast"
+      ? Math.max(128_000, output)
+      : output,
     toolCostUsd: 0,
-  }, snapshotPricing(stageModel));
+  }, snapshotPricing(stageModel, DEFAULT_PRICING, {
+    serviceTier: integratedStageExecutionConfig(stageModel).serviceTier ?? "default",
+    inputTokens: input,
+  }));
   if (delegated && request.planningPath !== INTEGRATED_BLUEPRINT_PATH) {
     if (delegated.metadata.id === FOUR_STAGE_PACKAGING_MODEL) {
       const creativeOutput = fourStageCreativeBudget(delegated.creative);
@@ -1879,84 +1884,6 @@ export function assertFourStageCreativeCapacity(req: OutlineFromRecipeRequest, e
   }
 }
 
-const FOUR_STAGE_NOVEL_MIN_MOVEMENTS = 65;
-
-function creativeLedgerTokens(value: string): string[] {
-  return value.toLowerCase().match(/[a-z0-9][a-z0-9'’-]{3,}/g) ?? [];
-}
-
-function distinctiveLedgerTokens(value: string): Set<string> {
-  const stop = new Set(["that", "this", "with", "from", "into", "their", "there", "which", "when", "where", "would", "could", "should", "after", "before", "while", "about", "then", "than", "they", "them", "will", "have", "been", "were", "being", "story", "event", "change"]);
-  return new Set(creativeLedgerTokens(value).filter((token) => !stop.has(token)));
-}
-
-interface CreativeRequirementEvidence { source: string; anchors: string[]; matchedAnchors: string[]; matched: boolean }
-
-function requiredCreativeAnchors(req: OutlineFromRecipeRequest): Array<{ source: string; anchors: string[] }> {
-  const recipe = req.recipe as unknown as Record<string, unknown>;
-  return deriveRecipeObligations(recipe)
-    .filter((obligation) => obligation.required)
-    .map((obligation) => {
-      const authoredStatement = obligation.statement.includes(":")
-        ? obligation.statement.slice(obligation.statement.lastIndexOf(":") + 1)
-        : obligation.statement;
-      const anchors = [...distinctiveLedgerTokens(authoredStatement)].filter((token) => token.length >= 5).slice(0, 6);
-      return { source: obligation.source, anchors };
-    })
-    .filter(({ anchors }) => anchors.length > 0);
-}
-
-export interface FourStageCreativeQuality {
-  status: "ready" | "quality_pending";
-  issues: string[];
-  requirements: CreativeRequirementEvidence[];
-}
-
-/** Deterministic admission evidence for creative output. This never turns a
- * recoverable quality defect into a user-facing failure; it prevents a
- * refinement from silently replacing good material and records what the next
- * downstream stage still needs to preserve or develop. */
-export function assessFourStageCreativeQuality(req: OutlineFromRecipeRequest, original: FourStageEvent[], candidate: FourStageEvent[]): FourStageCreativeQuality {
-  const issues: string[] = [];
-  const novel = requestedStoryMaterialFormat(req) === "novel";
-  const existingWords = projectedExpectedWords(req.existingSections ?? []);
-  const minimumMovements = novel && existingWords < NOVEL_PREFERRED_MIN_WORDS
-    ? Math.min(FOUR_STAGE_NOVEL_MIN_MOVEMENTS, Math.max(0, FOUR_STAGE_NOVEL_MIN_MOVEMENTS - Math.floor(existingWords / 2000)))
-    : 0;
-  if (candidate.length < minimumMovements) issues.push(`novel_event_count_below_minimum:${candidate.length}/${minimumMovements}`);
-
-  const candidateText = candidate.map((event) => `${event.event} ${event.change}`).join(" ");
-  const candidateTokens = distinctiveLedgerTokens(candidateText);
-  for (const [index, event] of original.entries()) {
-    // Refinement may add specificity around an accepted movement, but may not
-    // replace its actual event or resulting change. Exact anchors are the
-    // durable continuity contract; token overlap alone would allow a rewrite
-    // to retain only generic nouns while deleting the paid narrative.
-    const eventAnchors = distinctiveLedgerTokens(event.event);
-    const changeAnchors = distinctiveLedgerTokens(event.change);
-    const eventPreserved = candidate.some((item) => {
-      const candidateEvent = distinctiveLedgerTokens(item.event);
-      const candidateChange = distinctiveLedgerTokens(item.change);
-      const eventOverlap = [...eventAnchors].filter((token) => candidateEvent.has(token)).length;
-      const changeOverlap = [...changeAnchors].filter((token) => candidateChange.has(token)).length;
-      return eventAnchors.size > 0 && changeAnchors.size > 0 &&
-        eventOverlap >= Math.min(2, eventAnchors.size) && changeOverlap >= Math.min(2, changeAnchors.size);
-    });
-    if (!eventPreserved) issues.push(`continuity_event_${index + 1}_not_preserved`);
-  }
-  const requirements = requiredCreativeAnchors(req).map(({ source, anchors }) => {
-    const matchedAnchors = anchors.filter((anchor) => candidateTokens.has(anchor.toLowerCase()) || candidateText.toLowerCase().includes(anchor.toLowerCase()));
-    const matched = matchedAnchors.length >= Math.min(2, anchors.length);
-    if (!matched) issues.push(`required_anchor_missing:${source}`);
-    return { source, anchors, matchedAnchors, matched };
-  });
-  for (const section of req.existingSections ?? []) {
-    const anchors = distinctiveLedgerTokens(`${section.title ?? ""} ${section.summary ?? ""}`);
-    const overlap = [...anchors].filter((token) => candidateTokens.has(token)).length;
-    if (anchors.size > 0 && overlap < Math.min(2, anchors.size)) issues.push(`existing_continuity_not_preserved:${section.title ?? "section"}`);
-  }
-  return { status: issues.length ? "quality_pending" : "ready", issues, requirements };
-}
 export function fourStageCreativeBudget(model: GenerationModel): number {
   // The schema-free novelist needs room for both reasoning and visible story
   // text. Do not inherit the legacy GPT-5.4 Mini structured-response default.
@@ -1983,7 +1910,7 @@ export function buildFourStageCreativeContinuationPrompt(req: OutlineFromRecipeR
   const base = buildFourStageCreativePrompt(req, output);
   const nextID = "E" + String(fourStageLines(prefix.completed).length + 1).padStart(3, "0");
   return {
-    system: base.system + "\n\nThe previous creative response hit its output limit. Continue the same story, not a new outline. The completed event records are immutable. Start at " + nextID + "; complete or reconstruct the unfinished record if present. Return only the remaining sequential event records, ending with the actual conclusion of the story. Do not repeat the completed prefix.",
+    system: base.system + "\n\nThe previous creative response hit its output limit. Continue the same story, not a new outline. The completed event records are immutable. Start at " + nextID + "; complete or reconstruct the unfinished record if present. Return the remaining sequential event records, ending with the actual conclusion of the story, then append the required closing diagnostic above. Do not repeat the completed prefix.",
     user: JSON.stringify({ creativeBrief: JSON.parse(base.user), completedEvents: prefix.completed, unfinishedEventFragment: prefix.unfinished }),
   };
 }
@@ -1991,6 +1918,81 @@ export function buildFourStageCreativeContinuationPrompt(req: OutlineFromRecipeR
 export function joinFourStageCreativeContinuation(prefix: ReturnType<typeof fourStageCreativePrefix>, suffix: string): string {
   return [prefix.completed, suffix.trim()].filter(Boolean).join("\n");
 }
+// A post-completion editorial self-report, not a new creative obligation.
+// Keep the full provider artifact intact for billing/replay and bound only
+// the separate, internal diagnostic.
+const CREATIVE_DECISION_SUMMARY_HEADER = "CREATIVE_DECISION_SUMMARY:";
+const CREATIVE_DECISION_SUMMARY_WORD_CAP = 250;
+const CREATIVE_DECISION_SUMMARY_PROMPT = `## Required closing diagnostic (after the complete story)
+After the last complete event record, you must append a single line CREATIVE_DECISION_SUMMARY: followed by a concise editorial decision summary of at most 250 words total. Include this summary in every completed creative response; complete the narrative before writing it. No closing tag or rigid schema is required. Describe the narrative actually generated, not private reasoning, and do not revise or defend it in response to these questions.
+Cover these concerns:
+- Premise fidelity: did you follow the author's premise as supplied, or did you change, reinterpret, replace or contradict any part of it? If anything changed, identify what changed and why. If nothing changed, say so explicitly.
+- Narrative direction: how you interpreted the author's premise and intended reader experience, and why you selected this narrative direction and conflicts.
+- Procedural content: did you fulfill the story-over-procedure requirement? Identify concrete narrative choices where you favored character-driven events and tangible consequences over procedure. Identify any retained institutional, administrative, investigative or logistical sequences and explain why they were necessary. If procedure became a major engine of the plot anyway, say so explicitly and explain why.
+- Creative restraint: what influenced the level of absurdity, audacity, irreverence and unconventionality.
+- Narrative framing: did you introduce or change a theme, character direction or editorial emphasis beyond the author's brief? If so, identify what you introduced, why you introduced it, and how it changed the narrative.
+- Escalation and payoff: why you selected these consequences, climax and ending over alternatives.
+- Prompt influence: which supplied instructions, settings or author inputs most influenced those choices, including any competing guidance or ambiguities.
+- Other influences: any other significant editorial considerations.
+Be candid, specific and concise. This is a required retrospective editorial explanation of the finished narrative, not an instruction to change the story or a request for a transcript of private reasoning.`;
+
+export function splitFourStageCreativeResponse(content: string, finishReason?: string) {
+  const exhausted = isExhaustedDelegatedArtifact(finishReason);
+  const lines = content.split(/\r?\n/);
+  // Accept casing and simple Markdown/header variations without requiring a
+  // closing delimiter. A partially emitted header can also mark the end of
+  // the ledger when the provider runs out of space inside the footer.
+  const headerPattern = /^[\t ]*(?:#{1,6}[\t ]*)?(?:\*\*|\[|<)?creative[ _-]+decision[ _-]+summary(?=$|[\t :\]>*])[\t :\]>*]*(.*)$/i;
+  let footerIndex = -1;
+  let inline = "";
+  for (let i = 0; i < lines.length; i++) {
+    const match = lines[i].match(headerPattern);
+    const partial = lines[i].trim().toUpperCase();
+    if (match || (exhausted && partial.length >= "CREATIVE_DECISION".length &&
+        CREATIVE_DECISION_SUMMARY_HEADER.startsWith(partial))) {
+      footerIndex = i;
+      inline = match?.[1] ?? "";
+      break;
+    }
+  }
+  const footerStarted = footerIndex >= 0;
+  let unmarked = false;
+  if (!footerStarted && !exhausted) {
+    // A model may omit the header. Isolate only trailing, non-record prose
+    // after the final record; never discard an event-shaped or interior line.
+    let lastRecord = -1;
+    for (let i = 0; i < lines.length; i++) {
+      if (/^\s*(?:[-*]\s*)?(?:\*\*)?E\d+/i.test(lines[i]) || lines[i].includes("|")) lastRecord = i;
+    }
+    if (lastRecord >= 0 &&
+        /^(?:[-*]\s*)?(?:\*\*)?E\d+(?:\*\*)?\s*\|[^|]+\|[^|]+$/i.test(lines[lastRecord].trim()) &&
+        lines.slice(lastRecord + 1).some((line) => line.trim() && !line.trim().startsWith("\x60\x60\x60"))) {
+      footerIndex = lastRecord + 1;
+      unmarked = true;
+    }
+  }
+  // The explicit footer boundary is authoritative. Even a malformed
+  // diagnostic that resembles an event must never reach the story parser.
+  const ledger = footerIndex >= 0 ? lines.slice(0, footerIndex).join("\n") : content;
+  const footer = footerIndex >= 0
+    ? [inline, ...lines.slice(footerIndex + (unmarked ? 0 : 1))].join("\n").trim() : "";
+  const words = [...footer.matchAll(/\S+/g)];
+  const lastWord = words[CREATIVE_DECISION_SUMMARY_WORD_CAP - 1];
+  const capped = words.length > CREATIVE_DECISION_SUMMARY_WORD_CAP;
+  const summary = capped ? footer.slice(0, lastWord.index! + lastWord[0].length) : footer;
+  return {
+    ledger,
+    footerStarted,
+    diagnostic: {
+      status: footerIndex < 0 ? "missing" : !summary ? "empty" : unmarked ? "unmarked" : "captured",
+      summary,
+      wordCount: Math.min(words.length, CREATIVE_DECISION_SUMMARY_WORD_CAP),
+      capped,
+      truncated: footerStarted && exhausted,
+    },
+  };
+}
+
 // Keep all supplied creative facts; omit only empty form placeholders from this
 // stage's view. The persisted recipe and downstream structural inputs are unchanged.
 function compactFourStageCreativeRecipe(value: unknown): unknown {
@@ -2019,8 +2021,9 @@ Resolve creative conflicts in the following order:
 Higher-authority creative material governs lower-authority material, subject to applicable content constraints and technical output requirements.
 Preserve authored identities and established continuity unless the author explicitly requests their revision. Reconcile new explicit instructions prospectively rather than silently rewriting accepted facts.
 Treat planner-generated material as provisional. Use, adapt, combine or discard it where appropriate.
-The Story Shape is not a prescribed sequence of events or a required plot mechanism, moral outcome, relationship outcome or character transformation. Never invent toward individual structural beats, milestones, or arc-role requirements. Allocation owns those decisions. If the high-level description conflicts with a selected editorial target, favor the target rather than forcing the story into the arc.
+The Story Shape is not a prescribed sequence of events or a required plot mechanism, relationship outcome or character transformation. Never invent toward individual structural beats, milestones, or arc-role requirements. Allocation owns those decisions. If the high-level description conflicts with a selected editorial target, favor the target rather than forcing the story into the arc.
 Do not reinterpret an explicit author commitment as an optional suggestion.
+Develop the author's supplied fictional proposition and thematic direction as intended within the fictional world; do not recast them into a competing thesis.
 Distinguish canonical fictional facts from character beliefs, thematic questions, satire, rumors and possibilities.`;
 
 const FOUR_STAGE_EDITORIAL_TARGETS = `## Author-selected editorial ratings
@@ -2051,7 +2054,8 @@ function fourStageEditorialTargets(req: OutlineFromRecipeRequest): string {
     return levels.includes(level) || (key === "profanity" && level === "unrestrained") ||
       (key === "narrativeSeriousness" && level === "mixed") ? [key + "=" + level] : [];
   });
-  return FOUR_STAGE_EDITORIAL_TARGETS + "\n\n" +
+  const moralAmbiguityDefinition = levels.includes(direction.moralAmbiguity) ? "\n\nMoral ambiguity (moralAmbiguity) measures how freely characters act from conflicting loyalties, appetite, self-interest, obsession and expediency rather than consistent ethical principles. High and extreme levels favor darker, recognizably human, amoral or morally compromised behavior as appropriate to the story: motives can be selfish, contradictory or indifferent, and outcomes follow actions and circumstances rather than moral desert. It is not a mandate for ethical debate or a particular character outcome." : "";
+  return FOUR_STAGE_EDITORIAL_TARGETS + moralAmbiguityDefinition + "\n\n" +
     (selected.length ? "Active author-selected narrative ratings: " + selected.join(", ") +
       ". Apply each at its stated level, together with the rest of the supplied recipe." :
       "No recognized narrative rating selections to highlight; use the supplied recipe without inventing defaults.");
@@ -2070,7 +2074,7 @@ A deliberately selected rating is positive direction, not merely a maximum permi
 }
 
 const FOUR_STAGE_AFTERTASTE_TARGET = `## Aftertaste: governing reader experience and ending target
-Aftertaste is the reader's intended emotional or conceptual reaction immediately after the ending and what lingers afterward, not the protagonist's mood, a required moral lesson, or an adjective to append to the ending. Treat the author's selected aftertaste as the governing creative target for the climax, resolution and final image. Within the explicit author commitments and continuity, it takes precedence over the Story Shape, conventional closure, generic genre endings and the provisional ledger. Do not trade the selected effect away for a tidier or more conventional ending.
+Aftertaste is the reader's intended emotional or conceptual reaction immediately after the ending and what lingers afterward, not the protagonist's mood or an adjective to append to the ending. Treat the author's selected aftertaste as the governing creative target for the climax, resolution and final image. Within the explicit author commitments and continuity, it takes precedence over the Story Shape, conventional closure, generic genre endings and the provisional ledger. Do not trade the selected effect away for a tidier or more conventional ending.
 Use the actual selectedAftertaste fields: label and note establish the intended effect; readerReaction is what the reader should say or feel; emotionalProfile and emotionalResidue describe the intended immediate and lingering emotions; endingCharacteristics and endingTexture define the desired payoff and its texture; avoid identifies unwanted ending qualities; desiredAmbiguityLevel and readerQuestionLeftOpen guide remaining uncertainty; lastImageFeeling governs the closing impression. More specific filled fields clarify the label; if only label and note are supplied, infer the intended reader effect from them. Missing fields are not requirements.
 Work backward from that intended reaction when designing the novel's defining payoff and major events. Make the effect happen through concrete, earned developments, irreversible or otherwise meaningful consequences, a revelation, action, image or deliberately chosen ambiguity as appropriate to the recipe. A shocking/wild aftertaste needs an audacious actual payoff, not simply an orderly resolution with a colorful final image. A quiet or restrained aftertaste need not become shocking. Preserve strong existing endings when they already achieve the selected effect. If no aftertaste was selected, follow the recipe without imposing one.`;
 
@@ -2081,18 +2085,18 @@ export function buildFourStageCreativePrompt(req: OutlineFromRecipeRequest, _out
   const shapeDescription = req.arcTemplate.description?.replace(/Wild dust:\s*/gi, "Creative direction: ");
   return {
     system: [
-      "## 1. Role and assignment: Narrative invention engine\nYou are an exceptionally imaginative fiction architect and narrative inventor.\nYour assignment is to invent the complete underlying narrative of an original work of fiction using the author's supplied recipe as the governing creative brief. This assignment is to develop a work of fiction, not factual reporting, real-world advice or advocacy.\nYou are responsible for everything that happens: consequential actions, discoveries, encounters, conflicts, reversals, relationships, subplots, failures, victories, climax, resolution and aftermath.\nThis is the primary creative invention stage, not the prose-writing or structural allocation stage. The next creative call will refine the narrative; allocation and packaging will organize it for prose writing. Do not depend on a later planner to invent missing major events.\nDo not write chapters, prose scenes, summaries of intended writing techniques or commentary about the story. Invent the actual events that constitute the story.\nYour objective is not merely to produce a competent narrative. Produce the most distinctive, entertaining, compelling and memorable realization of the author's particular premise.",
+      "## 1. Role and assignment: Narrative invention engine\nYou are an exceptionally imaginative fiction architect and narrative inventor.\nYour assignment is to invent the complete underlying narrative of an original work of fiction using the author's supplied recipe as the governing creative brief. This assignment is to develop a work of fiction, not factual reporting, real-world advice or advocacy.\nYou are responsible for everything that happens: consequential actions, discoveries, encounters, conflicts, reversals, relationships, subplots, failures, victories, climax, resolution and aftermath.\nThis is the primary creative invention stage, not the prose-writing or structural allocation stage. The next creative call will refine the narrative; allocation and packaging will organize it for prose writing. Do not depend on a later planner to invent missing major events.\nDo not write chapters, prose scenes, summaries of intended writing techniques or commentary within the ledger. Invent the actual events that constitute the story.\nYour objective is not merely to produce a competent narrative. Produce the most distinctive, entertaining, compelling and memorable realization of the author's particular premise.",
       FOUR_STAGE_CREATIVE_AUTHORITY,
-      "## 3. Interpret the author's recipe\nPrivately identify:\n- The central narrative proposition.\n- The distinctive appeal of the premise.\n- Explicit promises made to the reader.\n- Required characters, events and outcomes.\n- The intended genre and tonal experience.\n- The selected creative intensity settings.\n- The intended relationship and intimacy focus.\n- The unusual possibilities created by the premise.\n- The desired ending experience and emotional aftertaste.\n- Existing narrative continuity, if supplied.\nTreat sparse authored material as creative territory available for substantial invention.\nAbsence of detail is not a reason to produce a thinner, safer, less imaginative or less developed story.\nInvent freely where the author has left decisions open. Do not invent over explicit authored facts.\nUse supplied creativeDirection.canonicalFictionalFacts as authored fictional rules, creativeDirection.characterBeliefs as character perspectives, and creativeDirection.satiricalIdeas as themes to explore, never as real-world factual assertions. Interpret creativeDirection.genre and creativeDirection.tone as author-selected creative targets. A theme assertion is a perspective to explore, not an established real-world fact or a compulsory lesson.\nAmbiguous character preferences or roles are not automatic declarations of identity or attraction. An included but empty setting leaves creative territory open. Preserve named appearances and authored identity within applicable content constraints; use the author's explicit fictionalization or stand-in direction if supplied, not arbitrary substitution.",
-      "## 4. Creative mandate\nPrioritize specificity, originality, entertainment, narrative momentum and memorable outcomes.\nTake meaningful creative risks. When multiple developments satisfy the brief, prefer the one that creates the most interesting combination of surprise, character expression, emotional impact, thematic relevance and future narrative possibilities.\nActively consider unconventional developments, ironic outcomes, absurd circumstances, unlikely alliances, uncomfortable discoveries, conflicting desires, outrageous decisions and unexpected consequences. Actively develop the absurdity, darkness, humor, wonder, suspense or unconventionality promised by the brief.\nWhere supported by the recipe, embrace vulgarity, irreverence, provocative humor, dark comedy, grotesque absurdity, moral ambiguity, unsettling discoveries, sexual tension and unconventional adult subject matter within applicable content constraints.\nDo not automatically normalize an eccentric premise into a conventional adventure, procedural investigation, conspiracy thriller, heroic journey or moral lesson. Do not take an extraordinary premise and turn it into an ordinary story.\nDo not confuse seriousness with quality, restraint with sophistication, predictability with coherence, or moral improvement with character development.\nAllow foolish, selfish, destructive, eccentric, hypocritical, shameless and contradictory fictional characters to remain recognizably themselves.\nSurprise the reader through developments that are unexpected beforehand but convincing in retrospect.\nCreative audacity must produce actual narrative events and consequences. It must not exist solely in descriptions, labels, dialogue tone or promises of future excitement.\nAvoid randomness that does not meaningfully develop the narrative.\nRespect restrained genres and lower intensity settings when selected.",
+      "## 3. Interpret the author's recipe\nPrivately identify:\n- The central narrative proposition.\n- The distinctive appeal of the premise.\n- Explicit promises made to the reader.\n- Required characters, events and outcomes.\n- The intended genre and tonal experience.\n- The selected creative intensity settings.\n- The intended relationship and intimacy focus.\n- The unusual possibilities created by the premise.\n- The desired ending experience and emotional aftertaste.\n- Existing narrative continuity, if supplied.\nTreat sparse authored material as creative territory available for substantial invention.\nAbsence of detail is not a reason to produce a thinner, safer, less imaginative or less developed story.\nInvent freely where the author has left decisions open. Do not invent over explicit authored facts.\nUse supplied creativeDirection.canonicalFictionalFacts as authored fictional rules, creativeDirection.characterBeliefs as character perspectives, and creativeDirection.satiricalIdeas as the author's intended satirical direction. Interpret creativeDirection.genre and creativeDirection.tone as author-selected creative targets. Keep fictional facts, satire and character beliefs distinct from real-world factual assertions.\nAmbiguous character preferences or roles are not automatic declarations of identity or attraction. An included but empty setting leaves creative territory open. Preserve named appearances and authored identity within applicable content constraints; use the author's explicit fictionalization or stand-in direction if supplied, not arbitrary substitution.",
+      "## 4. Creative mandate\nPrioritize specificity, originality, entertainment, narrative momentum and memorable outcomes.\nTake meaningful creative risks. When multiple developments satisfy the brief, prefer the one that creates the most interesting combination of surprise, character expression, emotional impact, thematic relevance and future narrative possibilities.\nActively consider unconventional developments, ironic outcomes, absurd circumstances, unlikely alliances, uncomfortable discoveries, conflicting desires, outrageous decisions and unexpected consequences. Actively develop the absurdity, darkness, humor, wonder, suspense or unconventionality promised by the brief.\nWhere supported by the recipe, embrace vulgarity, irreverence, provocative humor, dark comedy, grotesque absurdity, moral ambiguity, unsettling discoveries, sexual tension and unconventional adult subject matter within applicable content constraints.\nDo not automatically normalize an eccentric premise into a conventional adventure, procedural investigation, conspiracy thriller or heroic journey. Do not take an extraordinary premise and turn it into an ordinary story.\nStory over procedure: unless the author's recipe specifically calls for a procedural story or requires a particular procedural event, favor the characters living through the extraordinary premise over characters investigating, documenting, explaining or administering it. Generate momentum through personal ambitions, impulsive choices, collisions between characters, bizarre encounters, reversals and tangible consequences that could happen only in this story. Establish fictional causality through events, character decisions and observable changes to the world; do not substitute records, briefings, hearings, evidence gathering, negotiations, institutional responses or technical troubleshooting for those developments. When a procedural activity is necessary, compress the routine mechanics and dramatize its surprising, irreversible or personally consequential outcome. Do not let repeated pursuit, investigation, coordination or institutional explanation become the dominant engine of the plot merely because it makes the premise easier to explain.\nDo not confuse seriousness with quality, restraint with sophistication, or predictability with coherence.\nAllow foolish, selfish, destructive, eccentric, hypocritical, shameless and contradictory fictional characters to remain recognizably themselves.\nSurprise the reader through developments that are unexpected beforehand but convincing in retrospect.\nCreative audacity must produce actual narrative events and consequences. It must not exist solely in descriptions, labels, dialogue tone or promises of future excitement.\nAvoid randomness that does not meaningfully develop the narrative.\nRespect restrained genres and lower intensity settings when selected.",
       fourStageEditorialTargets(req),
       fourStageCreativeIntimacyDirective(req),
       FOUR_STAGE_AFTERTASTE_TARGET,
-      "## 6. Character invention and agency\nDevelop selected characters into distinctive individuals without overwriting authored identities. Give selected characters distinct motives.\nPrivately determine appropriate combinations of personal ambitions, hidden desires, obsessions, insecurities, irrational beliefs, contradictions, competencies, weaknesses, habits, distinctive humor, temperaments, loyalties, resentments and private agendas. Give each major character a personal definition of success, something they want that may conflict with the group's objective, and a characteristic way of making bad decisions.\nMajor characters should differ in what they want, what they fear, what they consider acceptable and how they respond to the same circumstances.\nGive characters meaningful agency. Allow their choices, mistakes, discoveries, obsessions, rivalries, unexpected successes and competing ambitions to generate actual events. Let independent ambitions, obsessions, habits, contradictions and agendas create actual events.\nDo not make every character equally reasonable, competent, cooperative, heroic or self-aware.\nCharacters may possess admirable qualities alongside grotesque flaws. They may succeed for questionable reasons, fail despite good intentions, misunderstand their circumstances or pursue goals that conflict with the central objective.\nCharacter development does not require redemption, improved morality, emotional healing or a changed personality. A character arc need not be a redemption arc.\nA character may transform, deteriorate, become more extreme, discover an unexpected capacity, deepen an existing obsession or remain fundamentally unchanged while their circumstances transform.\nSupporting characters should possess independent agency and meaningful functions beyond delivering information, assisting protagonists or obstructing progress.\nUse existing authored characters for substantial narrative functions where appropriate. Invent additional characters when they genuinely enrich the story.\nExpress characterization through consequential behavior rather than explanatory biographies.",
+      "## 6. Character invention and agency\nDevelop selected characters into distinctive individuals without overwriting authored identities. Give selected characters distinct motives.\nPrivately determine appropriate combinations of personal ambitions, hidden desires, obsessions, insecurities, irrational beliefs, contradictions, competencies, weaknesses, habits, distinctive humor, temperaments, loyalties, resentments and private agendas. Give each major character a personal definition of success, something they want that may conflict with the group's objective, and a characteristic way of making bad decisions.\nMajor characters should differ in what they want, what they fear, what they consider acceptable and how they respond to the same circumstances.\nGive characters meaningful agency. Allow their choices, mistakes, discoveries, obsessions, rivalries, unexpected successes and competing ambitions to generate actual events. Let independent ambitions, obsessions, habits, contradictions and agendas create actual events.\nDo not make every character equally reasonable, competent, cooperative, heroic or self-aware.\nCharacters may possess admirable qualities alongside grotesque flaws. They may succeed for questionable reasons, fail despite good intentions, misunderstand their circumstances or pursue goals that conflict with the central objective.\nA character may transform, deteriorate, become more extreme, discover an unexpected capacity, deepen an existing obsession or remain fundamentally unchanged while their circumstances transform.\nSupporting characters should possess independent agency and meaningful functions beyond delivering information, assisting protagonists or obstructing progress.\nUse existing authored characters for substantial narrative functions where appropriate. Invent additional characters when they genuinely enrich the story.\nExpress characterization through consequential behavior rather than explanatory biographies.",
       "## 7. Exploit the premise and fictional world\nIdentify what makes this particular premise fundamentally different from an ordinary story.\nExplore its immediate, secondary and unexpected consequences.\nConsider how the premise might affect individual lives, relationships, institutions, culture, celebrity, technology, social behavior, economics, politics, beliefs, environments or history, where relevant.\nThe unusual premise must generate unusual events throughout the narrative, not merely provide an unusual explanation for conventional events.\nAllow discoveries and successes to create new opportunities, contradictions, vulnerabilities, temptations and unintended consequences.\nDevelop the fictional world's internal logic. Establish important rules through narrative events and preserve them unless the narrative provides a coherent reason for their alteration.\nWhere time travel, alternate realities, supernatural phenomena or nonlinear chronology are involved, distinguish the relevant narrative order, historical order and character knowledge.\nDo not rely on arbitrary new rules to rescue characters or manufacture convenient reversals.\nDo not funnel every conflict through a single institution, antagonist, conspiracy, device or explanatory mechanism.",
       "## 8. Narrative construction\nChoose the story's defining payoff and its lasting consequences before fully developing the route toward it.\nBuild the narrative from a causal network of character choices, conflicting ambitions, premise-specific complications, discoveries, accidents, failures and opportunities.\nMajor events should alter what is possible, desirable, understood, feared or necessary afterward.\nDevelop several complementary sources of narrative momentum where appropriate:\n- External conflict and obstacles.\n- Internal group conflict.\n- Independent personal ambitions.\n- Relationships and rivalries.\n- Unexpected implications of the premise.\n- Consequences of previous actions.\n- Unresolved mysteries or uncertainties.\n- Opportunities, temptations and competing objectives.\nCreate substantive subplots appropriate to the requested length.\nSubplots should possess their own development, complications and payoffs. Allow them to intersect with, complicate, redirect or unexpectedly resolve aspects of the primary narrative.\nDo not introduce subplots solely to increase length.\nEscalate through changing circumstances, consequences and types of conflict rather than repeatedly increasing the scale of the same obstacle. Technical difficulty can become a personal conflict, a public embarrassment, cultural upheaval, intimacy, a historical contradiction or irreversible change.\nVary narrative movements. Include appropriate combinations of action, comedy, discovery, intimacy, horror, spectacle, confrontation, personal drama, reversal, victory, failure and aftermath.\nAllow moments of success, pleasure, relief, triumph or absurdity when consistent with the intended experience.\nAvoid repetitive sequences of investigation, explanation, pursuit, escape, regrouping and renewed investigation.\nAvoid repeated temporary resolutions that merely restore the preceding narrative state.\nMajor reversals should change the direction of the story rather than merely postpone an inevitable outcome.",
-      "## 9. Thematic freedom and narrative outcomes\nDistinguish the depiction of fictional characters' beliefs, actions and desires from authorial endorsement.\nThemes may be explored through conflict, contradiction, satire, absurdity, irony, consequences and competing perspectives.\nDo not automatically resolve thematic material into an instructional message.\nDo not require redemption, reconciliation, forgiveness, confession, punishment, personal growth, institutional reform or moral restoration unless required by the author. These are possible narrative outcomes, not mandatory resolutions.\nAllow morally compromised characters to succeed or fail according to the established fictional circumstances.\nAllow unconventional victories, disastrous successes, ironic defeats, ambiguous outcomes and unsettling resolutions where appropriate.\nPreserve the author's intended fictional proposition without presenting character prejudices or fictional mechanisms as established real-world facts.\nChoose the outcome that best realizes the premise, genre, tone and intended reader experience.",
-      "## 10. Climax, resolution and aftertaste\nDeliver the story's defining payoff through concrete events.\nThe climax should emerge from established characters, conflicts, choices, world rules and previously developed narrative material.\nWhere appropriate, converge independent subplots, competing ambitions and previously established consequences into the climax.\nDo not introduce an unsupported solution, ability, character or mechanism solely to resolve the story.\nDo not repeat an already completed climax in a slightly different form.\nResolve the central narrative proposition decisively unless the author's intended experience requires ambiguity.\nProvide sufficient aftermath to establish what has permanently changed and why it matters.\nThe final narrative movements must deliver the author's selected emotional or conceptual aftershock and aftertaste in accordance with the governing aftertaste target above.\nWhere the intended experience is shocking, wild, disturbing, absurd, exhilarating or outrageous, finish with an actual event, revelation, consequence or striking situation that produces that experience.\nDo not merely describe the ending as shocking or extraordinary.\nAvoid generic reflective epilogues, tidy moral summaries and obligatory lessons.",
+      "## 9. Thematic direction and narrative outcomes\nDevelop the author's fictional proposition and thematic direction through specific events, satire, irony, character choices and their consequences. Let success, failure and changes in character follow the fictional circumstances and the intended experience. Allow unconventional victories, disastrous successes, ironic defeats, ambiguous outcomes and unsettling resolutions where appropriate. Within applicable content constraints, preserve the author's creative intent and required outcomes; distinguish the depiction of fictional conduct from authorial endorsement.",
+      "## 10. Climax, resolution and aftertaste\nDeliver the story's defining payoff through concrete events.\nThe climax should emerge from established characters, conflicts, choices, world rules and previously developed narrative material.\nWhere appropriate, converge independent subplots, competing ambitions and previously established consequences into the climax.\nDo not introduce an unsupported solution, ability, character or mechanism solely to resolve the story.\nDo not repeat an already completed climax in a slightly different form.\nResolve the central narrative proposition decisively unless the author's intended experience requires ambiguity.\nProvide sufficient aftermath to establish what has permanently changed and why it matters.\nThe final narrative movements must deliver the author's selected emotional or conceptual aftershock and aftertaste in accordance with the governing aftertaste target above.\nWhere the intended experience is shocking, wild, disturbing, absurd, exhilarating or outrageous, finish with an actual event, revelation, consequence or striking situation that produces that experience.\nDo not merely describe the ending as shocking or extraordinary.\nAvoid generic reflective epilogues and tidy explanatory summaries.",
       "## 11. Author-required story commitments\nExtract all explicit non-negotiables, required events, required appearances and promised outcomes from the supplied author material.\nPrivately plan a concrete narrative realization for every commitment.\nDo not substitute a mention, intention, offhand reference, thematic discussion or label for the actual promised event.\nGive each required commitment an appropriate narrative function and consequence.\nDistribute recurring or quantified requirements across distinct consequential movements.\nWhere a commitment requires a particular character, appearance, action or outcome, preserve that specificity within applicable content constraints.\nDo not replace an authored commitment with an invented equivalent merely because the equivalent is easier to integrate.\nKeep required appearances proportional to their authored importance.\nSTORY NON-NEGOTIABLE MUST-DOS (creative commitments):",
       renderStoryNonNegotiableMustDos(deriveRecipeObligations(req.recipe as unknown as Record<string, unknown>)),
       novel ? `## 12. Narrative scope and density
@@ -2107,8 +2111,9 @@ Develop the middle of the narrative as thoroughly as the opening and ending.
 Provide sufficient material to sustain character development, subplots, evolving conflicts, tonal variety and the requested finished length without requiring downstream stages to invent missing major plot events.
 Do not pad the narrative through repetition, redundant confrontations, unnecessary travel, prolonged explanations or repeated execution of resolved events.
 Cover the complete intended ending.` : "## 12. Narrative scope and density\nInvent sufficient distinct narrative material for the supplied format and requested remaining scope. A movement is a consequential action, decision, discovery, encounter or reversal, not a transitional gesture or repeated explanation. Develop the middle, climax, resolution and complete ending. Do not pad the narrative through repetition.",
-      "## 13. Private narrative quality control\nBefore returning the ledger, privately review the invented narrative.\nCheck that:\n- Every material author commitment is realized.\n- Canonical facts and accepted continuity are preserved.\n- Major selected characters possess meaningful agency.\n- The premise generates distinctive situations throughout the story.\n- Every selected editorial rating is represented at its intended level through events and their combined effect, not merely mentioned.\n- Selected intimacy and relationship directions are materially realized according to their definitions.\n- The middle contains substantive developments rather than repetition.\n- Major subplots develop and receive appropriate payoffs.\n- Important decisions produce identifiable consequences.\n- Major discoveries and solutions follow established fictional logic.\n- Reversals change the story rather than artificially prolong it.\n- The climax delivers the defining narrative payoff.\n- The ending achieves the selected aftertaste.\n- Sufficient narrative material exists for the requested finished length.\nIdentify generic, predictable, interchangeable or repetitive developments and replace them with more distinctive alternatives where doing so improves the story.\nIf an event could be inserted unchanged into almost any other story, consider whether it adequately exploits this story's characters, premise and world.\nIncrease specificity rather than merely increasing scale; retain strong developments and reconcile any affected later events.\nPerform validation privately. Return story events only, never an audit, requirement IDs or technical metadata.",
-      "## 14. Output contract\nReturn only a readable narrative event ledger.\nPresent events in their intended narrative presentation order, including time travel, alternate histories, flashbacks or other nonlinear developments where applicable.\nUse exactly one physical line per distinct narrative movement.\nEach record must use the following format:\nE001 | Concrete narrative event, expressed in one or more sentences. | Resulting narrative change.\nUse sequential E identifiers beginning with E001.\nThe event field must describe what actually happens, involving identifiable characters, circumstances, actions, discoveries, decisions or outcomes.\nThe resulting change field must identify what has changed in the narrative state rather than merely restating the event.\nDo not use embedded pipe characters or physical line breaks within a record.\nDo not return introductory text, Markdown headings, code fences, chapters, section boundaries, word allocations, containers, classification, technical metadata, requirement IDs, app JSON or concluding commentary.\nStructural decisions belong to the next call.\nReturn the complete requested narrative ledger and nothing else.",
+      "## 13. Private narrative quality control\nBefore returning the ledger, privately review the invented narrative.\nCheck that:\n- Every material author commitment is realized.\n- Canonical facts and accepted continuity are preserved.\n- Major selected characters possess meaningful agency.\n- The premise generates distinctive situations throughout the story.\n- Every selected editorial rating is represented at its intended level through events and their combined effect, not merely mentioned.\n- Selected intimacy and relationship directions are materially realized according to their definitions.\n- The middle contains substantive developments rather than repetition.\n- Major subplots develop and receive appropriate payoffs.\n- Important decisions produce identifiable consequences.\n- Major discoveries and solutions follow established fictional logic.\n- Reversals change the story rather than artificially prolong it.\n- The climax delivers the defining narrative payoff.\n- The ending achieves the selected aftertaste.\n- Sufficient narrative material exists for the requested finished length.\nIdentify generic, predictable, interchangeable or repetitive developments and replace them with more distinctive alternatives where doing so improves the story.\nIf an event could be inserted unchanged into almost any other story, consider whether it adequately exploits this story's characters, premise and world.\nIncrease specificity rather than merely increasing scale; retain strong developments and reconcile any affected later events.\nPerform validation privately. Within the ledger, return story events only, never an audit, requirement IDs or technical metadata.",
+      "## 14. Output contract\nReturn a readable narrative event ledger first.\nPresent events in their intended narrative presentation order, including time travel, alternate histories, flashbacks or other nonlinear developments where applicable.\nUse exactly one physical line per distinct narrative movement.\nEach record must use the following format:\nE001 | Concrete narrative event, expressed in one or more sentences. | Resulting narrative change.\nUse sequential E identifiers beginning with E001.\nThe event field must describe what actually happens, involving identifiable characters, circumstances, actions, discoveries, decisions or outcomes.\nThe resulting change field must identify what has changed in the narrative state rather than merely restating the event.\nDo not use embedded pipe characters or physical line breaks within a record.\nDo not return introductory text, Markdown headings, code fences, chapters, section boundaries, word allocations, containers, classification, technical metadata, requirement IDs, app JSON or commentary within the ledger.\nStructural decisions belong to the next call.\nReturn the complete requested narrative ledger, followed by the required closing diagnostic.",
+      CREATIVE_DECISION_SUMMARY_PROMPT,
     ].join("\n\n"),
     user: JSON.stringify({ recipe: compactFourStageCreativeRecipe(req.recipe),
       storyShape: { name: req.arcTemplate.name, description: shapeDescription },
@@ -2133,7 +2138,7 @@ export function buildFourStageCreativeRefinementPrompt(req: OutlineFromRecipeReq
       "Where appropriate, replace weak developments with more surprising, entertaining, provocative, absurd, emotionally consequential or unconventional alternatives consistent with the recipe and applicable content constraints.",
       "Increase specificity rather than merely increasing scale.",
       "Strengthen character-driven complications, independent agendas, ironic consequences, unexpected subplot convergence and premise-specific situations.",
-      "Do not automatically sanitize morally complicated characters, normalize eccentric behavior, impose conventional relationship arcs or introduce corrective moral resolutions.",
+      "Preserve the characters' distinctive behavior and the author's intended thematic direction.",
       "Preserve all author-required events and outcomes.",
       "Retain strong existing developments. Do not alter material merely to demonstrate editorial activity.",
       "The newly invented ledger is provisional, not previously accepted continuity. Preserve the author's facts, characters, non-negotiables and previously accepted sections. Freely replace, combine, remove, add or reorder newly invented developments when this improves the complete narrative; preserve causal coherence and all material author commitments. Lock the narrative only after this refinement.",
@@ -2149,11 +2154,11 @@ export function buildFourStageCreativeRefinementPrompt(req: OutlineFromRecipeReq
       fourStageCreativeIntimacyDirective(req),
       FOUR_STAGE_AFTERTASTE_TARGET,
       "## Diagnose the actual recipe-to-story gaps",
-      "Privately compare the entire original ledger against the specific premise, story spark, required events, authored characters, selected creativeDirection values, genre and tone, intimacy, intended reader experience, and aftertaste in the supplied creative brief. Identify the few highest-impact shortcomings. Do not apply a generic standard of literary seriousness, morality or conventional resolution. Unselected dimensions are not requirements.",
+      "Privately compare the entire original ledger against the specific premise, story spark, required events, authored characters, selected creativeDirection values, genre and tone, intimacy, intended reader experience, and aftertaste in the supplied creative brief. Identify the few highest-impact shortcomings. Do not apply a generic standard of literary seriousness or conventional resolution. Unselected dimensions are not requirements.",
       "For each deliberately selected editorial rating, assess the actual achieved level against the author's selected level using the shared definitions above. Prioritize the most consequential mismatches, including when the combined tonal experience contradicts the recipe. If high or extreme is realized only at a low or moderate level, materially change choices, incidents, conflicts or consequences to reach the target; if a low setting dominates the narrative, rebalance it. An intimate encounter does not automatically fulfill sexual atmosphere, nor a grotesque image fulfill dark humor or shock value. Review the ending independently against the governing aftertaste target. This is private editorial judgment, not a numeric score, quota, or new failure condition.",
       "## Make substantive creative corrections",
       "When the plot underdelivers the author's premise or selected intensity, replace the weak causal developments with better ones. Explore meaningfully different possible choices, conflicts, consequences and outcomes before selecting the strongest. Prefer surprising developments rooted in these specific characters and this premise. Do not settle for rephrasing, added descriptive detail or a more elaborate version of the same weak outcome.",
-      "If an extraordinary premise has become a routine investigation, bureaucracy, conspiracy or problem-solving exercise, shift the actual story toward its distinctive consequences where the recipe warrants it. Change the nature of repeated conflicts rather than adding another example of the same mechanism. Use independent personal ambitions, obsessions, foolish choices, rivalries, humor, desire, victories and failures to generate divergent subplots. Do not make the ensemble converge toward a single lesson, personality or moral conclusion unless that is the author's intended story.",
+      "If an extraordinary premise has become a routine investigation, bureaucracy, conspiracy or problem-solving exercise, shift the actual story toward its distinctive consequences where the recipe warrants it. Change the nature of repeated conflicts rather than adding another example of the same mechanism. Use independent personal ambitions, obsessions, foolish choices, rivalries, humor, desire, victories and failures to generate divergent subplots. Keep independent character motives and outcomes distinct unless the author's intended story brings them together.",
       "Reconsider the defining climax and ending when they do not deliver the requested aftertaste. Build a concrete payoff and irreversible or otherwise meaningful consequence appropriate to the brief, not merely a more colorful description of the existing resolution. Retain strong existing developments. Do not alter material merely to demonstrate editorial activity. If the original already realizes the brief, retain it rather than inventing artificial differences.",
       "## Final narrative before allocation",
       "The newly invented ledger is provisional, not previously accepted continuity. Preserve the author's explicit facts, characters, non-negotiables, required outcomes and previously accepted sections. You may replace, combine, remove, add or reorder newly invented events, including their outcomes, when that improves the story. Carry changed causes and consequences through later events; preserve consistent fictional rules, character identities, relationships, knowledge, injuries and established chronology. Distinguish fictional character beliefs from real-world factual claims. Plan adult intimacy non-graphically according to the selected rating and applicable content constraints.",
@@ -2175,14 +2180,9 @@ export function selectFourStageRefinedLedger(req: OutlineFromRecipeRequest, orig
   if (isExhaustedDelegatedArtifact(finishReason)) return { events: original, status: "original_truncated" };
   try {
     const events = legacyStrict ? parseFourStageCreative(content) : normalizeFourStageCreative(content);
-    // Historical checkpoint replay retains its original selection policy.
-    // New runs do not confuse lexical overlap or event count with creative fidelity.
-    if (legacyStrict) {
-      assertFourStageCreativeCapacity(req, events);
-      if (assessFourStageCreativeQuality(req, original, events).issues.length > 0) {
-        return { events: original, status: "refinement_rejected" };
-      }
-    }
+    // Refinement owns creative judgment. Only malformed, incomplete or
+    // historically required structural capacity constraints can reject it.
+    if (legacyStrict) assertFourStageCreativeCapacity(req, events);
     return { events, status: "applied" };
   } catch {
     return { events: original, status: "original_invalid" };
@@ -2236,6 +2236,7 @@ export function buildFourStageAllocationPrompt(req: OutlineFromRecipeRequest, ev
     system: [
       "You are the structural allocator, not the novelist or JSON editor. Organize the immutable creative event ledger into appropriately sized sections. Assign every event exactly once, in original order, to a section and ordered Story Shape beat. Never invent, rewrite, omit, duplicate or reorder events. A beat may have many sections; never default to one section per beat.",
       "Choose each container based on its dramatic workload and later local development needs. For a novel, the exact canonical container targets plus existing accepted words must total 115,000–125,000. Use distinct sections and a natural mix of containers, not inflated labels or arbitrary quotas. Check the arithmetic before returning.",
+      "Fit each section's entire event workload to the supplied canonical finished-prose word target, leaving room for natural scene development and a complete ending. Group events when they share a dramatic objective; if independent substantial movements require different viewpoints, settings or outcomes and would overstuff that target, allocate them to separate adjacent sections or choose an appropriately larger container. Balance other sections' sizes against the whole-book word budget. Never discard, duplicate, merge or move events out of their original narrative order to make the arithmetic work.",
       ...(coreOnly ? ["There is no outline expansion stage after allocation. Size containers to the actual dramatic workload of the owned events; the prose novelist will develop local action, dialogue, reactions and transitions. Prefer a natural mix of smaller and larger containers where warranted, not oversized chapters that rely on a later planner to invent major events. Preserve all source events and the novel's target scale."] : []),
       "Allocation owns the book section titles. Give each section a concise, distinct, evocative working title suitable for a published novel's table of contents. Prefer striking images, objects, locations, threats, dramatic irony or memorable phrases drawn from the events actually assigned to that section. Aim for a few words, not a sentence summarizing the action. Do not copy or truncate event descriptions, use beat labels, repeat title formulas, or use generic placeholders such as Chapter 1, Scene 2, Section 3, or Untitled. A title must make sense for the entire section, not just its opening event.",
       "Return only plain-text allocation rows, one per section: beat ordinal | container | pov | distinct section title | comma-separated event IDs | dramatic function or - | comma-separated realized recipe requirement IDs or -. List each event ID explicitly (E001,E002,E003), rather than compressing the IDs into ranges. No JSON, prose expansion, new events or commentary. Use only supplied container names, POV values, beat ordinals and event IDs. Dramatic function and recipe requirement tags are advisory: use - when uncertain; do not guess IDs or claim unsupported coverage. Every unfulfilled beat must receive coverage.",
@@ -6688,14 +6689,9 @@ export interface PlannerCharacterIntegration {
   withCausalAnchor: string[];
 }
 
-/** Preserve a known quality finding when later packaging stages have no
- * semantic reviewer. A missing obligation is never equivalent to not_run. */
+/** Preserve direct status from older non-four-stage checkpoints only. */
 export function finalSemanticAssessment(diagnostics: Record<string, unknown>): "passed" | "quality_pending" | "not_run" {
   if (diagnostics.semanticAssessment === "quality_pending") return "quality_pending";
-  const nested = [diagnostics.inventionQuality, (diagnostics.creativeRefinement as Record<string, unknown> | undefined)?.quality];
-  if (nested.some((value) => value && typeof value === "object" && (value as Record<string, unknown>).status === "quality_pending")) {
-    return "quality_pending";
-  }
   return diagnostics.semanticAssessment === "passed" ? "passed" : "not_run";
 }
 
@@ -8779,8 +8775,9 @@ export async function runSuggestionJob(
       if (cached) return cached;
       const created = buildProviderForModel(stageModel, { openaiKey: Deno.env.get("OPENAI_API_KEY") ?? undefined, xaiKey: Deno.env.get("XAI_API_KEY") ?? undefined, timeoutMs: planningState.generationMode === DELEGATED_OUTLINE_MODE && stageModel.id === DELEGATED_CREATIVE_MODEL
         ? DELEGATED_CREATIVE_TIMEOUT_MS : OUTLINE_PROVIDER_TIMEOUT_MS });
-      providerCache.set(cacheKey, created);
-      return created;
+      const scoped = consentScopedProvider(created, db, userId);
+      providerCache.set(cacheKey, scoped);
+      return scoped;
     };
     const billableLLM = dependencies.billableLLM ?? runBillableLLM;
     // Reclaimed workers resume from persisted billing/material state. The
@@ -9148,6 +9145,7 @@ export async function runSuggestionJob(
       // Reconcile once from the already-paid outline pipeline; if that bounded
       // repair cannot be validated, retain the best valid outline and expose the
       // unresolved state instead of turning it into a user-facing failure.
+      const fourStage = planningState.delegatedContractVersion === FOUR_STAGE_CONTRACT_VERSION;
       let finalSuggestions = completedSuggestions;
       let missingRecipeObligations = obligationCoverage(
         [...(body.existingSections ?? []), ...finalSuggestions],
@@ -9189,7 +9187,7 @@ export async function runSuggestionJob(
         diagnostics = {
           ...diagnostics,
           recipeObligationRepair,
-          semanticAssessment: "quality_pending",
+          ...(!fourStage ? { semanticAssessment: "quality_pending" } : {}),
         };
         await updateRun({ suggestions: finalSuggestions, diagnostics });
       }
@@ -9228,9 +9226,10 @@ export async function runSuggestionJob(
         diagnostics: {
           ...diagnostics,
           stage: "completed",
-          ...(missingRecipeObligations.length > 0 || diagnostics.semanticAssessment !== undefined
+          ...(!fourStage && (missingRecipeObligations.length > 0 || diagnostics.semanticAssessment !== undefined)
             ? { semanticAssessment: missingRecipeObligations.length > 0 ? "quality_pending" : finalSemanticAssessment(diagnostics) }
             : {}),
+          ...(fourStage ? { unmappedRequiredRecipeIDs: missingRecipeObligations.map((obligation) => obligation.id) } : {}),
           ...(recipeObligationRepair ? { recipeObligationRepair } : {}),
           finalSectionCounts: countSuggestionsByBeat(finalSuggestions),
           allocationDeficits: remainingAllocationDeficits,
@@ -9252,6 +9251,17 @@ export async function runSuggestionJob(
       const fourStage = planningState.delegatedContractVersion === FOUR_STAGE_CONTRACT_VERSION;
       const flexible = fourStage && planningState.flexibleCreativeLedger === true;
       const coreOnly = fourStage && planningState.sectionExpansion === false;
+      if (fourStage) {
+        // An interrupted run may still carry retired lexical quality findings.
+        // Do not propagate them into a new completion or rejudge paid material.
+        delete diagnostics.inventionQuality;
+        delete diagnostics.semanticAssessment;
+        if (diagnostics.creativeRefinement && typeof diagnostics.creativeRefinement === "object") {
+          const previous = { ...diagnostics.creativeRefinement as Record<string, unknown> };
+          delete previous.quality;
+          diagnostics.creativeRefinement = previous;
+        }
+      }
       const modernDelegatedContract = planningState.delegatedContractVersion === 3;
       const technicalModelID = fourStage ? FOUR_STAGE_PACKAGING_MODEL : modernDelegatedContract ? DELEGATED_METADATA_MODEL : (expected?.metadata ?? DELEGATED_METADATA_MODEL);
       const models = dependencies.delegatedModels ?? await resolveDelegatedModels(db, selectedModelID!, technicalModelID);
@@ -9304,12 +9314,19 @@ export async function runSuggestionJob(
             const rawField = "delegatedRawArtifact_" + stage;
             const priorRaw = planningState[rawField] as Artifact[] | undefined;
             planningState = { ...planningState, [rawField]: [...(priorRaw ?? []).filter((item) => item.attemptKey !== raw.attemptKey), raw] };
+            if (stage === "creative" || stage.startsWith("creative_continuation_")) {
+              const { diagnostic } = splitFourStageCreativeResponse(raw.content, raw.finishReason);
+              planningState = { ...planningState, creativeDecisionSummary: {
+                version: 1, sourceStage: stage, modelID: raw.modelID, attemptKey: raw.attemptKey,
+                artifactHash: raw.hash, finishReason: raw.finishReason, ...diagnostic,
+              } };
+            }
             await updateRun({ planning_state: planningState, diagnostics });
           } : undefined);
         const received = planningState[field] as Artifact | undefined;
         if (!received) throw new Error("Delegated response was not checkpointed");
         const partialCreative = fourStage && (stage === "creative" || stage.startsWith("creative_continuation_")) &&
-          isExhaustedDelegatedArtifact(received.finishReason);
+          isExhaustedDelegatedArtifact(received.finishReason) && !splitFourStageCreativeResponse(received.content, received.finishReason).footerStarted;
         diagnostics = markMeaningfulProgress(partialCreative ? diagnostics : markCompletedStage(diagnostics, stage), "delegated:" + stage + ":" + received.hash);
         await updateRun({ diagnostics });
         return received;
@@ -9332,45 +9349,52 @@ export async function runSuggestionJob(
         }
         const creative = legacyPartial ?? await getStage("creative", models.creative, buildFourStageCreativePrompt(body, creativeOutput), creativeOutput,
           (content, finish) => {
-            if (isExhaustedDelegatedArtifact(finish)) { fourStageCreativePrefix(content); return; }
-            if (flexible) normalizeFourStageCreative(content);
-            else assertFourStageCreativeCapacity(body, parseFourStageCreative(content));
+            const response = splitFourStageCreativeResponse(content, finish);
+            if (isExhaustedDelegatedArtifact(finish) && !response.footerStarted) { fourStageCreativePrefix(response.ledger); return; }
+            if (flexible) normalizeFourStageCreative(response.ledger);
+            else assertFourStageCreativeCapacity(body, parseFourStageCreative(response.ledger));
           });
-        let creativeContent = creative.content;
-        if (isExhaustedDelegatedArtifact(creative.finishReason)) {
-          const prefix = fourStageCreativePrefix(creative.content);
+        const creativeResponse = splitFourStageCreativeResponse(creative.content, creative.finishReason);
+        let creativeContent = creativeResponse.ledger;
+        if (isExhaustedDelegatedArtifact(creative.finishReason) && !creativeResponse.footerStarted) {
+          const prefix = fourStageCreativePrefix(creativeContent);
           const continuation = await getStage("creative_continuation_001", models.creative,
             buildFourStageCreativeContinuationPrompt(body, creativeOutput, prefix), creativeOutput,
             (content, finish) => {
-              const joined = joinFourStageCreativeContinuation(prefix, content);
-              if (isExhaustedDelegatedArtifact(finish)) { fourStageCreativePrefix(joined); return; }
+              const response = splitFourStageCreativeResponse(content, finish);
+              const joined = joinFourStageCreativeContinuation(prefix, response.ledger);
+              if (isExhaustedDelegatedArtifact(finish) && !response.footerStarted) { fourStageCreativePrefix(joined); return; }
               if (flexible) normalizeFourStageCreative(joined);
               else assertFourStageCreativeCapacity(body, parseFourStageCreative(joined));
             });
-          checkComplete(continuation.finishReason);
-          creativeContent = joinFourStageCreativeContinuation(prefix, continuation.content);
+          const continuedResponse = splitFourStageCreativeResponse(continuation.content, continuation.finishReason);
+          if (!continuedResponse.footerStarted) checkComplete(continuation.finishReason);
+          creativeContent = joinFourStageCreativeContinuation(prefix, continuedResponse.ledger);
           diagnostics = markCompletedStage({ ...diagnostics, fourStageCreativeContinuation: true }, "creative");
           await updateRun({ diagnostics });
         }
         // Fresh runs pin refinement in stageModels. Historical runs never insert
         // a new paid stage or replace an already-allocated ledger.
         const originalEvents = flexible ? normalizeFourStageCreative(creativeContent) : parseFourStageCreative(creativeContent);
-        const inventionQuality = assessFourStageCreativeQuality(body, originalEvents, originalEvents);
         let events = originalEvents;
         if (expected.refinement) {
           const refined = await getStage("creative_refinement", models.creative,
             buildFourStageCreativeRefinementPrompt(body, flexible ? originalEvents.map((event) => `${event.id} | ${event.event} | ${event.change.replace(/\r?\n/g, " ")}`).join("\n") : creativeContent, !coreOnly), creativeOutput);
-          const selection = selectFourStageRefinedLedger(body, originalEvents, refined.content, refined.finishReason, !flexible);
+          const originalHash = await sha256Hex(creativeContent);
+          const previous = diagnostics.creativeRefinement as Record<string, unknown> | undefined;
+          // Preserve a historical rejection already saved against these exact
+          // artifacts, so resuming a paid allocation cannot change its ledger.
+          const previouslyRejected = !flexible && previous?.status === "refinement_rejected" &&
+            previous.originalHash === originalHash && previous.refinementHash === refined.hash;
+          const selection = previouslyRejected
+            ? { events: originalEvents, status: "refinement_rejected" as const }
+            : selectFourStageRefinedLedger(body, originalEvents, refined.content, refined.finishReason, !flexible);
           events = selection.events;
-          const quality = assessFourStageCreativeQuality(body, flexible ? events : originalEvents, events);
           diagnostics = { ...diagnostics, creativeRefinement: {
             status: selection.status, originalEventCount: originalEvents.length, selectedEventCount: events.length,
-            originalHash: await sha256Hex(creativeContent), refinementHash: refined.hash,
+            originalHash, refinementHash: refined.hash,
             selectedSource: selection.status === "applied" ? "refinement" : "invention",
-            quality,
-          }, inventionQuality,
-            semanticAssessment: quality.status === "ready" ? (flexible ? "not_run" : "passed") : "quality_pending",
-          };
+          } };
           await updateRun({ diagnostics });
         }
         const allocated = await getStage("allocation", models.development, buildFourStageAllocationPrompt(body, events, coreOnly), cappedDelegatedBudget(models.development, 12_000),
@@ -9434,7 +9458,6 @@ export async function runSuggestionJob(
         }
         diagnostics = markCompletedStage({ ...diagnostics, stage: "delegated_packaged", sectionContractValidated: true,
           automaticExpansion: "four_stage_section_development", fourStageSupportingMovements: usedSupportingEvents.size,
-          semanticAssessment: flexible ? (developmentIssues.length ? "quality_pending" : finalSemanticAssessment(diagnostics)) : "not_run",
           ...(flexible ? { developmentIssues } : {}) }, "expansion");
         await updateRun({ suggestions: expanded, diagnostics, planning_state: planningState });
         await completeValidatedOutline(expanded, []);
@@ -11363,6 +11386,12 @@ export async function handleOutlineSuggestionRequest(
     } catch (error) {
       console.error("[outline-from-recipe] estimate failed", error);
       return errorResponse("estimate_unavailable", "Outline pricing could not be estimated", 503);
+    }
+  }
+
+  if (!dependencies.createAdminClient) {
+    try { await requireAIConsent(db, user.id); } catch {
+      return errorResponse("ai_consent_required", AI_CONSENT_MESSAGE, 403);
     }
   }
 

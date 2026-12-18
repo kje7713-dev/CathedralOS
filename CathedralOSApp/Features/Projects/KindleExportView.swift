@@ -215,15 +215,15 @@ struct KindleExportView: View {
         )
     }
 
-    private var cancelButton: some View {
-        Button("Cancel") { dismiss() }
+    private var exitButton: some View {
+        Button("Exit") { dismiss() }
             .foregroundStyle(CathedralTheme.Colors.accent)
             .disabled(jobState.isInFlight)
     }
 
     private var exportToolbar: some ToolbarContent {
         ToolbarItem(placement: .cancellationAction) {
-            cancelButton
+            exitButton
         }
     }
 

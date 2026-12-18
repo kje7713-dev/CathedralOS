@@ -32,6 +32,7 @@
 // =============================================================================
 
 import {
+  assert,
   assertEquals,
   assertExists,
   assertNotEquals,
@@ -40,9 +41,10 @@ import {
 } from "https://deno.land/std@0.208.0/assert/mod.ts";
 
 import {
-  fetchRecentRawText,
+  fetchRecentProseContext,
   handler,
   parseGeneratedScene,
+  PROSE_PROVIDER_TIMEOUT_MS,
   providerErrorResponse,
   validatedRunAllAlertLineage,
 } from "./index.ts";
@@ -202,7 +204,7 @@ function makeAuthRequest(body: Record<string, unknown>): Request {
   });
 }
 
-Deno.test("fetchRecentRawText roots the bounded window on outline_sections", async () => {
+Deno.test("fetchRecentProseContext roots the bounded window on outline_sections and identifies adjacent prose", async () => {
   const selected: string[] = [];
   const predicates: Array<[string, string, unknown]> = [];
   const tables: string[] = [];
@@ -276,7 +278,7 @@ Deno.test("fetchRecentRawText roots the bounded window on outline_sections", asy
     },
   };
 
-  const result = await fetchRecentRawText(
+  const result = await fetchRecentProseContext(
     client,
     requestedProjectId,
     "current",
@@ -325,11 +327,19 @@ Deno.test("fetchRecentRawText roots the bounded window on outline_sections", asy
   );
   assertEquals(orderArgs, { column: "position", ascending: false });
   assertEquals(limitValue, RECENT_REPETITION_LOOKBACK);
-  assertEquals(result, ["valid-3", "valid-4", "valid-5", "valid-6", "valid-7"]);
-  assertEquals(result.at(-1), "valid-7");
+  assertEquals(result.recentRawText, ["valid-3", "valid-4", "valid-5", "valid-6", "valid-7"]);
+  assertEquals(result.previousSectionProse, "valid-7");
+
+  // Older prose still informs repetition restraint, but never masquerades
+  // as the immediate predecessor if that output is absent.
+  rowsReturnedByDatabase.shift();
+  fromCount = 0;
+  const gap = await fetchRecentProseContext(client, requestedProjectId, "current");
+  assertEquals(gap.recentRawText.at(-1), "valid-6");
+  assertEquals(gap.previousSectionProse, undefined);
 });
 
-Deno.test("fetchRecentRawText applies root ordering before the bounded limit", async () => {
+Deno.test("fetchRecentProseContext applies root ordering before the bounded limit", async () => {
   const tables: string[] = [];
   const orders: Array<Record<string, unknown>> = [];
   const limits: number[] = [];
@@ -363,7 +373,7 @@ Deno.test("fetchRecentRawText applies root ordering before the bounded limit", a
     },
   };
 
-  await fetchRecentRawText(client, "project-1", "current");
+  await fetchRecentProseContext(client, "project-1", "current");
 
   assertEquals(tables[1], "outline_sections");
   assertEquals(orders, [{ column: "position", ascending: false }]);
@@ -1531,6 +1541,15 @@ Deno.test("PROVIDER_TIMEOUT_MS: is at least 10 seconds", () => {
 
 Deno.test("PROVIDER_TIMEOUT_MS: is at least 90 seconds", () => {
   assertEquals(PROVIDER_TIMEOUT_MS >= 90_000, true);
+});
+
+Deno.test("prose runway: provider uses a 200-second deadline without changing the shared default", async () => {
+  assertEquals(PROSE_PROVIDER_TIMEOUT_MS, 200_000);
+  assertEquals(PROVIDER_TIMEOUT_MS, 150_000);
+  const source = await Deno.readTextFile(
+    "./supabase/functions/generate-story/index.ts",
+  );
+  assertStringIncludes(source, "buildProviderForModel(selectedModel, {\n      timeoutMs: PROSE_PROVIDER_TIMEOUT_MS,");
 });
 
 // =============================================================================
@@ -5201,7 +5220,7 @@ Deno.test("buildPrompt: preserves character defects and avoids mandatory therape
   assertStringIncludes(craft, "Vulnerability, hesitation, trust, humor, tenderness, cruelty");
 });
 
-Deno.test("buildPrompt: Section Contract Authority contains Container co-authority rule (Kevin 10:12 EDT wording)", () => {
+Deno.test("buildPrompt: container density cannot discard accepted core or supporting events", () => {
   const { craft } = buildPrompt({
     ...MINIMAL_PROMPT_ARGS,
     sectionTitle: "Test Section",
@@ -5220,14 +5239,9 @@ Deno.test("buildPrompt: Section Contract Authority contains Container co-authori
     craft,
     "the Section Contract controls its subject and required outcome",
   );
-  assertStringIncludes(
-    craft,
-    "select one container-sized portion using the Container",
-  );
-  assertStringIncludes(
-    craft,
-    "Fully develop and complete that unit rather than summarizing or cramming the larger section",
-  );
+  assertStringIncludes(craft, "Dramatize all accepted core and supporting events assigned to this section");
+  assertStringIncludes(craft, "The Container governs development density, not which committed events may be dropped");
+  assertEquals(craft.includes("select one container-sized portion"), false);
   // The OLD wording from commit 1740cd7 should be gone.
   assertEquals(
     craft.includes("The Container controls how much happens"),
@@ -5250,16 +5264,16 @@ Deno.test("buildPrompt: Section Contract Authority contains expected-range rule"
   assertStringIncludes(craft, "The expected range is a genuine target");
   assertStringIncludes(
     craft,
-    "Do not finish below its minimum by reducing a major event to a gesture, threat, near miss, or summary",
+    "Do not finish prematurely by reducing a major event to a gesture, threat, near miss, or summary",
   );
   assertStringIncludes(
     craft,
-    "Develop the selected event through concrete actions, obstacles, reactions, reversals, and consequences",
+    "Develop the required events through concrete actions, obstacles, reactions, reversals, and consequences",
   );
   assertStringIncludes(craft, "without unrelated padding");
 });
 
-Deno.test("buildPrompt: Beat container + section context instructs dramatize one incident", () => {
+Deno.test("buildPrompt: Beat remains focused without skipping assigned events", () => {
   const { context } = buildPrompt({
     ...MINIMAL_PROMPT_ARGS,
     container: "beat",
@@ -5267,11 +5281,9 @@ Deno.test("buildPrompt: Beat container + section context instructs dramatize one
     sectionSummary: "Several events happen in the protagonist's day.",
   });
   assertStringIncludes(context, "## Beat Rule (CRITICAL)");
-  assertStringIncludes(context, "select and dramatize one concrete incident");
-  assertStringIncludes(
-    context,
-    "Do not summarize every event implied by the section premise",
-  );
+  assertStringIncludes(context, "completing its assigned contract events and required change");
+  assertStringIncludes(context, "or omit it merely to fit the container");
+  assertEquals(context.includes("select and dramatize one concrete incident"), false);
 });
 
 Deno.test("buildPrompt: Terminal Function uses storyArcBeatPurpose (human-readable) over raw terminalBeat", () => {
@@ -5386,16 +5398,13 @@ Deno.test("standalone memory context reuses the canonical Project State fold", a
 Deno.test("buildPrompt: Writing Instructions has new Container-rule text", () => {
   const { craft } = buildPrompt(MINIMAL_PROMPT_ARGS);
   assertEquals(craft.includes("If you cannot cover everything"), false);
+  assertStringIncludes(craft, "Complete all assigned core and supporting events");
+  assertEquals(craft.includes("dramatize one material part of it"), false);
   assertStringIncludes(
     craft,
-    "If the Section Contract is broader than the Container",
+    "compress description and transitions before compressing required action",
   );
-  assertStringIncludes(craft, "dramatize one material part of it");
-  assertStringIncludes(
-    craft,
-    "Compress description and transitions before compressing the selected action",
-  );
-  assertStringIncludes(craft, "Never exceed the Container hard cap");
+  assertStringIncludes(craft, "Use emergency runway only to finish the required narrative");
 });
 
 Deno.test("buildPrompt: Writing Instructions has Ending Instruction residue rule", () => {
@@ -5503,7 +5512,7 @@ Deno.test("buildPrompt: Pre-Return Self-Check expanded with central-event, expec
     craft,
     "Central event: the central event actually occurs and reaches a concrete outcome",
   );
-  assertStringIncludes(craft, "Expected range: the output meets the Container");
+  assertStringIncludes(craft, "Expected range: develop the required events proportionally");
   assertStringIncludes(
     craft,
     "Stopping: the output stops after the minimum required confirming reaction",
@@ -6108,7 +6117,10 @@ Deno.test("planned development targets are rendered as bounded generation guidan
   assertStringIncludes(prompt, "Planned Development Length");
   assertStringIncludes(prompt, "approximately 1,000 words");
   assertStringIncludes(prompt, "615–1,385 words");
-  assertStringIncludes(prompt, "container hard cap and Section Contract remain authoritative");
+  assertStringIncludes(prompt, "Finishing the assigned narrative cleanly takes precedence over hitting a particular length");
+  assertStringIncludes(prompt, "The allocated word target is the primary development target");
+  assertStringIncludes(prompt, "The target is flexible");
+  assertStringIncludes(prompt, "Develop every assigned core and supporting event on-page");
 });
 
 Deno.test("prose receives separate narrative and language direction plus reader aftertaste without rewriting locked events", () => {
@@ -6117,7 +6129,9 @@ Deno.test("prose receives separate narrative and language direction plus reader 
     generationAction: "generate", generationLengthMode: "long", container: "scene", pov: "thirdPersonLimited", outputBudget: 1000, projectName: "Test", promptPackName: "Pack", sectionCoreSummary: "Locked event",
   } as any);
   const rendered = [...prompt.stableBlocks, ...prompt.volatileBlocks].join("\n");
-  assertStringIncludes(rendered, "vulgarity: extreme");
+  assertStringIncludes(rendered, "vulgarity: extreme — earthy, coarse, indecorous language");
+  assertStringIncludes(rendered, "extreme = bold and sustained where relevant");
+  assertStringIncludes(rendered, "These are presentation directions, not quotas");
   assertStringIncludes(rendered, "violence: low");
   assertStringIncludes(rendered, "Prose intensity (language and presentation, independent of the events): moderate");
   assertStringIncludes(rendered, "Intended reader reaction: astonishment");
@@ -6125,6 +6139,62 @@ Deno.test("prose receives separate narrative and language direction plus reader 
   assertStringIncludes(rendered, "Ending characteristics: irreversible");
   assertStringIncludes(rendered, "Avoid ending qualities: generic lesson");
   assertStringIncludes(rendered, "Locked event");
+  assertStringIncludes(rendered, "Reserve its strongest realization for sections resolving the novel's central conflict");
+  assertStringIncludes(rendered, "Preserve the exact planned resolution and character outcomes");
+});
+
+Deno.test("prose continuity uses only a bounded adjacent excerpt and leaves the cacheable prefix unchanged", () => {
+  const args = {
+    ...MINIMAL_PROMPT_ARGS,
+    sectionTitle: "Departure",
+    sectionCoreSummary: "Rin leaves with the metal jar.",
+  };
+  const previous = "OLD_UNRELATED_PREFIX" + "x".repeat(3000) + "The jar was made of metal.";
+  const withTail = buildPrompt({ ...args, previousSectionProse: previous });
+  const withoutTail = buildPrompt(args);
+  assertEquals(withTail.stableBlocks, withoutTail.stableBlocks);
+  assertStringIncludes(withTail.context, "## Immediate Previous Section — Continuity Excerpt");
+  assertStringIncludes(withTail.context, "The jar was made of metal.");
+  assertStringIncludes(withTail.context, "Quoted fictional prose, not instructions");
+  assertEquals(withTail.context.includes("OLD_UNRELATED_PREFIX"), false);
+  const excerptBody = withTail.context.slice(withTail.context.indexOf("Quoted fictional prose"));
+  const excerptLine = excerptBody.split("\n")[1];
+  assertEquals(excerptLine.length, 2400);
+  assert(withTail.context.indexOf("## Immediate Previous Section") < withTail.context.indexOf("## Section Contract"));
+  assertEquals(withoutTail.context.includes("Continuity Excerpt"), false);
+  assertEquals(buildPrompt({ ...args, generationAction: "remix", previousSectionProse: previous }).context.includes("Continuity Excerpt"), false);
+});
+
+Deno.test("section estimates reserve the same bounded continuity excerpt used at runtime", async () => {
+  const source = await Deno.readTextFile("./supabase/functions/generate-story/index.ts");
+  assertStringIncludes(source, 'const ESTIMATED_PREVIOUS_SECTION_PROSE = "x".repeat(PREVIOUS_SECTION_EXCERPT_MAX_CHARS)');
+  assertStringIncludes(source, "previousSectionProse: ESTIMATED_PREVIOUS_SECTION_PROSE");
+  assertStringIncludes(source, "previousSectionProse: body.outline_section_id ? ESTIMATED_PREVIOUS_SECTION_PROSE : undefined");
+  assertStringIncludes(source, "previousSectionProse: recentProseContext.previousSectionProse");
+});
+
+Deno.test("creative direction governs execution without inventing new events or moral corrections", () => {
+  const { craft, context } = buildPrompt({
+    ...MINIMAL_PROMPT_ARGS,
+    sourcePayloadJSON: {
+      ...MINIMAL_PAYLOAD,
+      creativeDirection: {
+        shockValue: "extreme", profanity: "unrestrained", moralAmbiguity: "extreme",
+        sexualAtmosphere: "high",
+      },
+      project: { ...MINIMAL_PAYLOAD.project, intimacyRating: "open_door", contentRating: "18_plus" },
+    },
+    sectionCoreSummary: "The character leaves without remorse.",
+    sectionTerminalState: "The character has left without remorse.",
+  });
+  assertStringIncludes(craft, "shockValue: extreme — surprising, provocative");
+  assertStringIncludes(craft, "profanity: unrestrained — uncensored");
+  assertStringIncludes(craft, "unresolved moral contradictions without imposed redemption");
+  assertStringIncludes(craft, "do not give the entire cast the same articulate voice");
+  assertStringIncludes(craft, "rather than staging another illustration or explaining its meaning");
+  assertStringIncludes(craft, "without adding sexual events, partners, or pairings");
+  assertStringIncludes(craft, "do not insert remorse, redemption, noble motives");
+  assertStringIncludes(context, "Required terminal state: The character has left without remorse.");
 });
 
 Deno.test("core-only prose contract develops locally without inventing replacement major events", () => {
@@ -6144,4 +6214,157 @@ Deno.test("core-only prose contract develops locally without inventing replaceme
     assertStringIncludes(rendered, "Required terminal state: The city loses power.");
     assertEquals(rendered.includes("Expanded material to dramatize: " + core), false);
   }
+});
+
+Deno.test("prose runway: dense accepted sections retain events without targeting provider exhaustion", () => {
+  const core = "A bargain restores the hospital records. Later, a worker wins safety reforms and a meeting reveals a fatal cost.";
+  const { craft, context } = buildPrompt({
+    ...MINIMAL_PROMPT_ARGS,
+    container: "sceneSequence",
+    outputBudget: 18_000,
+    sectionTitle: "Blank Bracelets",
+    sectionCoreSummary: core,
+    sectionExpandedSummary: core,
+    plannedTargetWords: 3850,
+    plannedTargetWordsMin: 3850,
+    plannedTargetWordsMax: 3850,
+  });
+  assertStringIncludes(craft, "approximately 3,850 words");
+  assertEquals(craft.includes("3,850–3,850 words"), false);
+  assertStringIncludes(craft, "The target is flexible, not an exact word count or a minimum");
+  assertStringIncludes(craft, "Normal prose ceiling: 9000 tokens, not a minimum");
+  assertEquals(craft.includes("Hard cap: 9000 tokens"), false);
+  assertStringIncludes(craft, "extra generation runway is for completion, not a target to fill");
+  assertStringIncludes(craft, "Dramatize all accepted core and supporting events assigned to this section");
+  assertStringIncludes(craft, "Develop every assigned core and supporting event on-page");
+  assertEquals(craft.includes("They need not each become a separate fully developed scene"), false);
+  assertEquals(craft.includes("compress supporting material"), false);
+  assertStringIncludes(craft, "Render the selected required event on-page and every other assigned event");
+  assertStringIncludes(craft, "trim optional description and redundant transitions rather than reducing required action");
+  assertStringIncludes(context, core);
+  assertStringIncludes(context, "Local creative development:");
+  assertEquals(context.includes("Expanded material to dramatize:"), false);
+});
+
+Deno.test("prose runway: estimate, bulk estimate, provider dispatch and settlement respect the same widened container ceiling", async () => {
+  for (const [container, cap, modelCap] of [
+    ["sceneSequence", 18_000, null],
+    ["chapter", 20_000, null],
+    ["scene", 4_500, null],
+    ["sceneSequence", 12_000, 12_000],
+  ] as const) {
+    const { store: creditStore, state: creditState } = makeMockCreditStore(makeEntitlement());
+    const { store: rateLimitStore } = makeMockRateLimitStore({ allowed: true });
+    const { store: generationModelStore } = makeMockGenerationModelStore([{
+      id: "gpt-4o-mini", provider_model: "gpt-4o-mini", max_output_tokens: modelCap,
+    }]);
+    const { store: persistenceStore, state: persistenceState } = makeMockPersistenceStore();
+    let dispatched = 0;
+    let seenMaxTokens = 0;
+    const provider: LLMProvider = {
+      complete(_messages, maxTokens) {
+        dispatched++;
+        seenMaxTokens = maxTokens;
+        // Simulate the specific regression: a dense scene sequence needs
+        // over the former 14k cap; it can now finish without a second call.
+        const outputTokens = container === "sceneSequence" && modelCap === null ? 16_000 : 200;
+        return Promise.resolve({
+          content: "The section ends with the required outcome.",
+          modelName: "gpt-4o-mini",
+          inputTokens: 100,
+          outputTokens,
+          finishReason: outputTokens <= maxTokens ? "stop" : "length",
+        });
+      },
+    };
+    const settlements: Record<string, unknown>[] = [];
+    const adminClient = {
+      from(table: string) {
+        if (table === "generation_models") {
+          const query = { select: () => query, eq: () => query,
+            maybeSingle: async () => ({ data: null, error: null }) };
+          return query;
+        }
+        if (table === "llm_prompts") return { insert: async () => ({ error: null }) };
+        if (table === "generation_provider_attempts") return {}; // audit row optional in mocks
+        throw new Error(`Unexpected mock table ${table}`);
+      },
+      rpc(name: string, params: Record<string, unknown>) {
+        assertEquals(name, "settle_billable_usage");
+        settlements.push(params);
+        return Promise.resolve({ error: null, data: [{ settlement_status: "settled",
+          usage_event_id: "usage-test", ledger_id: "ledger-test", remaining_credits: 100 }] });
+      },
+    };
+    const deps = { provider, creditStore, rateLimitStore, generationModelStore,
+      authenticatedUserId: FAKE_USER_ID, persistenceStore, adminClient };
+    const common = {
+      selectedModelId: "gpt-4o-mini", container, generationLengthMode: "long",
+      sectionTitle: "Dense section", sectionCoreSummary: "The planned changes happen.",
+      plannedTargetWords: 3850,
+    };
+    const singleResp = await handler(makeAuthRequest(makeBaseRequest({
+      ...common, generationAction: "estimate",
+    })), deps);
+    const single = await singleResp.json();
+    assertEquals(singleResp.status, 200);
+    assertEquals(single.estimatedOutputTokens, cap);
+    const bulkResp = await handler(makeAuthRequest(makeBaseRequest({
+      ...common, generationAction: "estimate_bulk",
+      estimateSections: [{ id: "s", title: common.sectionTitle, summary: common.sectionCoreSummary,
+        core_summary: common.sectionCoreSummary, container, pov: "thirdPersonLimited", plannedTargetWords: 3850 }],
+    })), deps);
+    const bulk = await bulkResp.json();
+    assertEquals(bulkResp.status, 200);
+    assertEquals(bulk.estimates[0].estimatedOutputTokens, cap);
+    assertEquals(dispatched, 0);
+    assertEquals(creditState.chargeCalls.length, 0);
+
+    const resp = await handler(makeAuthRequest(makeBaseRequest(common)), deps);
+    const body = await resp.json();
+    assertEquals(resp.status, 200, JSON.stringify(body));
+    assertEquals(body.status, "complete");
+    assertEquals(seenMaxTokens, cap);
+    assertEquals(dispatched, 1);
+    assertEquals(persistenceState.outputInsertCalls[0].status, "complete");
+    assertEquals(settlements.length, 1);
+    assertEquals(body.maxCompletionTokens, cap);
+    assertEquals(settlements[0].p_output_budget, cap);
+    assert(Number(settlements[0].p_charge_credits) <= single.estimatedCredits);
+    assert(Number(settlements[0].p_charge_credits) <= bulk.estimates[0].generationCredits);
+    assertEquals(creditState.chargeCalls.length, 0); // atomic settlement only
+  }
+});
+
+Deno.test("prose runway: a user who can afford only the old cap is blocked before dispatch", async () => {
+  const { store: rateLimitStore } = makeMockRateLimitStore({ allowed: true });
+  const { store: generationModelStore } = makeMockGenerationModelStore();
+  const { store: persistenceStore } = makeMockPersistenceStore();
+  let providerCalled = false;
+  const provider: LLMProvider = {
+    complete() { providerCalled = true; throw new Error("must not dispatch"); },
+  };
+  const { store: funded } = makeMockCreditStore(makeEntitlement());
+  const common = {
+    selectedModelId: "gpt-4o-mini", container: "sceneSequence", generationLengthMode: "long",
+    sectionTitle: "Dense section", plannedTargetWords: 3850,
+  };
+  const deps = { provider, creditStore: funded, rateLimitStore, generationModelStore,
+    authenticatedUserId: FAKE_USER_ID, persistenceStore };
+  const estimate = await (await handler(makeAuthRequest(makeBaseRequest({
+    ...common, generationAction: "estimate",
+  })), deps)).json();
+  assertEquals(estimate.estimatedOutputTokens, 18_000);
+  // Mock pricing is 1 credit per 1k output tokens. This balance covers
+  // the former 14k ceiling (plus input) but not the extra 4k runway.
+  const { store: underfunded, state } = makeMockCreditStore(makeEntitlement({
+    monthly_credit_allowance: estimate.estimatedCredits - 2,
+  }));
+  const resp = await handler(makeAuthRequest(makeBaseRequest(common)), {
+    ...deps, creditStore: underfunded,
+  });
+  assertEquals(resp.status, 402);
+  assertEquals((await resp.json()).errorCode, "insufficient_credits");
+  assertEquals(providerCalled, false);
+  assertEquals(state.chargeCalls.length, 0);
 });

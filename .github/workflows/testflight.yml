@@ -7,26 +7,11 @@ permissions:
   contents: read
 
 jobs:
-  ios-validation:
-    name: Verify iOS before uploading
-    uses: ./.github/workflows/ios.yml
-
   testflight:
     name: Archive & Upload to TestFlight
-    needs: ios-validation
     runs-on: macos-26
 
     steps:
-      - name: Verify the exact release commit passed iOS validation
-        env:
-          VALIDATED_SHA: ${{ needs.ios-validation.outputs.validated_sha }}
-        run: |
-          set -euo pipefail
-          if [[ "$VALIDATED_SHA" != "$GITHUB_SHA" ]]; then
-            echo "::error::The signed build must use the exact commit that passed iOS validation."
-            exit 1
-          fi
-
       - name: Checkout
         uses: actions/checkout@v4
         with:

@@ -523,36 +523,10 @@ platform :ios do
     declaration = Spaceship::ConnectAPI.get_age_rating_declaration(app_info_id: app_info.id).to_models.first
     UI.user_error!("No age-rating declaration exists for #{app.name}") unless declaration
 
-    rating = Spaceship::ConnectAPI::AgeRatingDeclaration::Rating
-    age_rating = Spaceship::ConnectAPI::AgeRatingDeclaration::AgeRating
-    declaration.update(
-      attributes: {
-        ageRatingOverrideV2: age_rating::THIRTEEN_PLUS,
-        userGeneratedContent: true,
-        messagingAndChat: false,
-        unrestrictedWebAccess: false,
-        advertising: false,
-        gambling: false,
-        healthOrWellnessTopics: false,
-        lootBox: false,
-        parentalControls: false,
-        ageAssurance: false,
-        sexualContentOrNudity: rating::INFREQUENT_OR_MILD,
-        sexualContentGraphicAndNudity: rating::NONE,
-        matureOrSuggestiveThemes: rating::INFREQUENT_OR_MILD,
-        horrorOrFearThemes: rating::INFREQUENT_OR_MILD,
-        violenceCartoonOrFantasy: rating::INFREQUENT_OR_MILD,
-        violenceRealistic: rating::INFREQUENT_OR_MILD,
-        violenceRealisticProlongedGraphicOrSadistic: rating::NONE,
-        profanityOrCrudeHumor: rating::INFREQUENT_OR_MILD,
-        alcoholTobaccoOrDrugUseOrReferences: rating::NONE,
-        contests: rating::NONE,
-        gamblingSimulated: rating::NONE,
-        gunsOrOtherWeapons: rating::NONE,
-        medicalOrTreatmentInformation: rating::NONE
-      }
-    )
-    UI.success("Applied StoryDonkey age-rating declaration: 13+, user-created content, infrequent/mild mature themes.")
+    # Apple permits a higher override independently of the calculated rating.
+    # Keep questionnaire responses intact; they must be reviewed truthfully in ASC.
+    declaration.update(attributes: { ageRatingOverrideV2: "EIGHTEEN_PLUS" })
+    UI.success("Applied StoryDonkey 18+ age-rating override. Questionnaire answers unchanged.")
   end
 
   # appstore_audit — read current App Store metadata and compare it with the

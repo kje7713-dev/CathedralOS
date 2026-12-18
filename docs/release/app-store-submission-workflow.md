@@ -32,7 +32,7 @@ The current audit reports four English screenshots already present.
 ## 4. Complete Apple declarations
 
 - **Age rating:** use the explicit `age_rating` workflow after reviewing the
-  documented 13+ / infrequent-mild answers.
+  18+ override only; existing questionnaire answers are preserved and must be reviewed in App Store Connect.
 - **App Privacy:** declare Email Address, Other User Content, User ID, and Purchase
   History as linked to the user and used for App Functionality; no tracking or
   advertising. The repository includes a conservative API lane, but Apple’s

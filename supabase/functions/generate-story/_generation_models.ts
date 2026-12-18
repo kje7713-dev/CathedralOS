@@ -827,6 +827,9 @@ export interface PricingSnapshot {
   billingMultiplier: number;
   /** Product floor (NOT the OpenAI minimum). 0.25 credits by default. */
   minimumChargeCredits: number;
+  /** Provider processing tier used by admission and settlement. */
+  serviceTier?: PricingServiceTier;
+  longContext?: boolean;
   /** USD value of one credit in Cathedral accounting. */
   creditValueUsd: number;
   /** ISO timestamp of when this pricing snapshot became effective. */
@@ -874,6 +877,144 @@ export interface PricingDefaults {
   creditValueUsd: number;
 }
 
+/**
+ * Provider processing tiers, not reasoning effort. Only default and Fast are
+ * dispatched by the current interactive pipeline; the other verified rates
+ * are modelled for pricing/auditing without enabling new execution paths.
+ */
+export type PricingServiceTier =
+  | "default" | "fast" | "ultrafast" | "batch" | "flex"
+  | "background_2h" | "background_8h";
+
+export interface PricingSelection {
+  serviceTier?: PricingServiceTier;
+  inputTokens?: number;
+  at?: Date;
+  cacheWriteRetention?: "30m" | "12h";
+}
+
+/** Verified public-provider global prices, relative to the live standard rate
+ * columns maintained by catalog sync. No speculative Fast price for a model
+ * not listed by the provider. Dated aliases resolve through the catalog ID.
+ * Sources (2026-12-17): https://developers.openai.com/api/docs/pricing
+ * https://developers.openai.com/api/docs/guides/fast-mode
+ * https://developers.openai.com/api/docs/guides/ultrafast-mode
+ * https://developers.openai.com/api/docs/guides/flex-processing
+ * https://docs.grok.com/developers/pricing
+ */
+const OPENAI_FAST_MULTIPLIERS: Readonly<Record<string, number>> = {
+  "gpt-6.3-astra": 2, "gpt-6.2-astra": 2, "gpt-6.2-sol": 2,
+  "gpt-6.1-terra": 2, "gpt-6.1-sol": 2, "gpt-6-astra": 2,
+  "gpt-6-sol": 2, "gpt-6-luna": 2,
+  "gpt-5.6-sol": 2, "gpt-5.6-terra": 2, "gpt-5.6-luna": 2,
+  "gpt-5.5": 2.5, "gpt-5.4": 2, "gpt-5.4-mini": 2,
+  "gpt-4.1": 1.75, "gpt-4.1-mini": 1.75, "gpt-4o-mini": 5 / 3,
+};
+const OPENAI_LONG_CONTEXT_MODELS = new Set([
+  "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra",
+  "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
+  "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4",
+]);
+const OPENAI_BATCH_MODELS = new Set([
+  ...OPENAI_LONG_CONTEXT_MODELS, "gpt-5.4-mini", "gpt-5.4-nano",
+  "gpt-4.1", "gpt-4.1-mini", "gpt-4o-mini", "text-embedding-3-small",
+]);
+const OPENAI_FLEX_MODELS = new Set([
+  ...[...OPENAI_LONG_CONTEXT_MODELS].filter((id) =>
+    !["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"].includes(id)),
+  "gpt-5.4-mini", "gpt-5.4-nano",
+]);
+const OPENAI_ULTRAFAST_MODELS = new Set([
+  "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol",
+]);
+const OPENAI_BACKGROUND_MODELS = new Set([
+  "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna",
+]);
+const GROK_CONTEXT_MODELS = new Set(["grok-4.3", "grok-4.7"]);
+
+/** The provider's reported tier can differ from requested (e.g. Fast ramp
+ * rate downgrade). Older OpenAI responses report priority instead of fast.
+ * An absent field falls back to the explicitly requested tier. Unknown
+ * provider values are logged rather than discarding a completed artifact. */
+export function resolvePricingServiceTier(
+  reported: string | null | undefined,
+  requested: PricingServiceTier = "default",
+): PricingServiceTier {
+  const normalized = reported?.toLowerCase();
+  switch (normalized) {
+    case "default": case "standard": return "default";
+    case "fast": case "fast-tier": case "priority": return "fast";
+    case "ultrafast": case "batch": case "flex":
+    case "background_2h": case "background_8h":
+      return normalized as PricingServiceTier;
+    case undefined: case "": case "auto": return requested;
+    default:
+      console.warn("[pricing] Unrecognized reported service tier; using explicit request tier", reported);
+      return requested;
+  }
+}
+
+function catalogPricingModelID(model: GenerationModel): string {
+  // The base model IDs in the catalog are stable; provider snapshots can
+  // carry a dated suffix, e.g. gpt-5.4-mini-2026-03-17.
+  return (model.provider_model ?? model.id ?? "").toLowerCase()
+    .replace(/-\d{4}-\d{2}-\d{2}$/, "").replace(/-latest$/, "");
+}
+
+function providerTierMultipliers(model: GenerationModel, selection: PricingSelection) {
+  const id = catalogPricingModelID(model);
+  const tier = selection.serviceTier ?? "default";
+  const at = selection.at ?? new Date();
+  const totalInput = Math.max(0, selection.inputTokens ?? 0);
+  let tierMultiplier = 1;
+  let inputContextMultiplier = 1;
+  let outputContextMultiplier = 1;
+  let discountedLegacyBatch = false;
+  if (model.provider === "xai" || id.startsWith("grok-")) {
+    // Public Grok Priority is 2x (distinct from the Grok Build-only Fast variant).
+    if (tier === "fast") tierMultiplier = 2;
+    else if (tier === "batch" && GROK_CONTEXT_MODELS.has(id)) tierMultiplier = 0.8;
+    else if (tier !== "default") throw new Error("Unsupported xAI processing tier: " + tier);
+    if (GROK_CONTEXT_MODELS.has(id) && totalInput >= 200_000) {
+      inputContextMultiplier = outputContextMultiplier = 2;
+    }
+  } else {
+    if (tier === "fast") {
+      const fast = OPENAI_FAST_MULTIPLIERS[id];
+      if (fast == null) throw new Error("Unverified Fast pricing for " + id);
+      tierMultiplier = fast;
+    } else if (tier === "ultrafast") {
+      if (!OPENAI_ULTRAFAST_MODELS.has(id)) throw new Error("Unsupported Ultrafast pricing for " + id);
+      // The promotional GPT-6.2 price expires at midnight March 1 Pacific
+      // (08:00 UTC). Existing GPT-6 Astra and 6.1 Sol are always 6x.
+      tierMultiplier = id.startsWith("gpt-6.2-") &&
+          at.getTime() < Date.parse("2027-03-01T08:00:00Z") ? 3 : 6;
+    } else if (tier === "batch" || tier === "flex") {
+      const supported = tier === "batch" ? OPENAI_BATCH_MODELS : OPENAI_FLEX_MODELS;
+      if (!supported.has(id)) throw new Error("Unsupported " + tier + " pricing for " + id);
+      tierMultiplier = 0.5;
+      discountedLegacyBatch = tier === "batch" &&
+        ["gpt-4.1", "gpt-4.1-mini", "gpt-4o-mini"].includes(id);
+    } else if (tier === "background_2h" || tier === "background_8h") {
+      if (!OPENAI_BACKGROUND_MODELS.has(id)) throw new Error("Unsupported background pricing for " + id);
+      tierMultiplier = tier === "background_2h" ? 0.7 : 0.6;
+    }
+    if (OPENAI_LONG_CONTEXT_MODELS.has(id) && totalInput > 272_000) {
+      inputContextMultiplier = 2;
+      outputContextMultiplier = 1.5;
+    }
+  }
+  return {
+    input: tierMultiplier * inputContextMultiplier,
+    output: tierMultiplier * outputContextMultiplier,
+    write: tierMultiplier * inputContextMultiplier *
+      (selection.cacheWriteRetention === "12h" ? 2 : 1),
+    discountedLegacyBatch,
+    serviceTier: tier,
+    longContext: inputContextMultiplier !== 1,
+  };
+}
+
 export const CANONICAL_CREDIT_VALUE_USD = 0.05;
 
 export const DEFAULT_PRICING: PricingDefaults = {
@@ -889,6 +1030,7 @@ export const DEFAULT_PRICING: PricingDefaults = {
 export function snapshotPricing(
   model: GenerationModel,
   defaults: PricingDefaults = DEFAULT_PRICING,
+  selection: PricingSelection = {},
 ): PricingSnapshot {
   const multiplier = model.billing_multiplier;
   if (
@@ -909,12 +1051,24 @@ export function snapshotPricing(
   ) {
     throw new Error("model pricing is incomplete or unusable");
   }
+  const tier = providerTierMultipliers(model, selection);
+  const inputRate = model.provider_input_usd_per_1m * tier.input;
+  const outputRate = model.provider_output_usd_per_1m * tier.output;
+  const cachedRate = tier.discountedLegacyBatch
+    ? inputRate
+    : model.provider_cached_input_usd_per_1m * tier.input;
+  const cacheWriteRate = model.provider_cache_write_usd_per_1m == null
+    ? null
+    : model.provider_cache_write_usd_per_1m * tier.write;
   return {
-    // Customer-facing rates (with markup)
-    inputCreditRatePer1k: (model.provider_input_usd_per_1m / 1000) *
+    // The 4x markup stays invariant; tier changes actual provider rates on
+    // BOTH sides of the ledger, not the underlying product markup.
+    inputCreditRatePer1k: (inputRate / 1000) *
       multiplier / defaults.creditValueUsd,
-    outputCreditRatePer1k: (model.provider_output_usd_per_1m / 1000) *
+    outputCreditRatePer1k: (outputRate / 1000) *
       multiplier / defaults.creditValueUsd,
+    serviceTier: tier.serviceTier,
+    longContext: tier.longContext,
     billingMultiplier: multiplier,
     minimumChargeCredits: Number.isFinite(model.minimum_charge_credits) &&
         model.minimum_charge_credits >= 0
@@ -923,10 +1077,10 @@ export function snapshotPricing(
     creditValueUsd: defaults.creditValueUsd,
     effectiveAt: model.pricing_effective_at,
     // PR-372 provider-facing rates for COGS math
-    providerInputUsdPer1m: model.provider_input_usd_per_1m,
-    providerCachedInputUsdPer1m: model.provider_cached_input_usd_per_1m,
-    providerCacheWriteUsdPer1m: model.provider_cache_write_usd_per_1m,
-    providerOutputUsdPer1m: model.provider_output_usd_per_1m,
+    providerInputUsdPer1m: inputRate,
+    providerCachedInputUsdPer1m: cachedRate,
+    providerCacheWriteUsdPer1m: cacheWriteRate,
+    providerOutputUsdPer1m: outputRate,
   };
 }
 

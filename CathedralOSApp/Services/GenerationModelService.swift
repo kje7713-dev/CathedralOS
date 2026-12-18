@@ -47,6 +47,18 @@ struct GenerationModelOption: Codable, Equatable, Identifiable {
 /// server catalog remains authoritative; this helper only prevents stale or
 /// incompatible client state from reaching a paid request.
 enum GenerationModelSelectionPolicy {
+    static let prosePreferenceKey = "cathedralos.generation.selectedModelID"
+    static let defaultProseModelID = "gpt-6-luna"
+
+    /// Migrate only retired prose defaults; leave other explicit selections intact.
+    static func resolvedProseModelID(_ savedID: String?) -> String {
+        guard let savedID, !savedID.isEmpty,
+              savedID != "gpt-4o-mini", savedID != "gpt-5.6-luna" else {
+            return defaultProseModelID
+        }
+        return savedID
+    }
+
     static func proseModels(_ models: [GenerationModelOption]) -> [GenerationModelOption] {
         models.filter { $0.supportsProse != false }
     }

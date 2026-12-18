@@ -80,9 +80,9 @@ This reframe moves the user from picking **shape** to picking **spend**, and giv
 | Pack price | Credits | $/credit (effective) | Note                       |
 |------------|---------|----------------------|----------------------------|
 | $0.99      | 20      | ~$0.050              | Entry / impulse             |
-| $4.99      | 120     | ~$0.042              | Rational mid                |
-| $14.99     | 400     | ~$0.037              | Serious writer              |
-| $39.99     | 1,200   | ~$0.033              | Studio / best value         |
+| $2.99      | 60      | ~$0.050              | Small bundle                |
+| $6.99      | 150     | ~$0.047              | Mid bundle                  |
+| $16.99     | 400     | ~$0.042              | Serious writer              |
 
 iOS carries Apple's standard 30% cut. Effective margins tighten as pack size grows — acceptable because retention value compounds while one-shot margin doesn't.
 

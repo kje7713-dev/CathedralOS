@@ -37,6 +37,7 @@
 //           }
 // =============================================================================
 
+import { AI_CONSENT_MESSAGE, requireAIConsent, consentScopedProvider } from "../_shared/ai-consent.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
   type CoherenceConfig,
@@ -140,11 +141,15 @@ Deno.serve(async (req: Request) => {
     return errorResponse("invalid_body", validation.error, 400);
   }
 
+  try { await requireAIConsent(adminClient, userId); } catch {
+    return errorResponse("ai_consent_required", AI_CONSENT_MESSAGE, 403);
+  }
+
   // 3. Delegate to the import-safe handler (testable without Deno.serve).
   return await handleCoherenceCheck(
     userId,
     validation.request,
-    RUNTIME_DEPS,
+    { ...RUNTIME_DEPS, provider: consentScopedProvider(provider, adminClient, userId) },
     RUNTIME_CONFIG,
   );
 });
