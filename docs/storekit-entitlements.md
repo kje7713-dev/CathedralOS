@@ -32,7 +32,7 @@ Product IDs are defined centrally in `StoreKitProductIDs.swift` (iOS) and `_prod
 | `cathedralos.credits.large` | Consumable | Large credit pack | 150 purchased credits |
 | `cathedralos.credits.xlarge` | Consumable | Extra-large credit pack | 400 purchased credits |
 
-> Replace these placeholder IDs with your real App Store Connect product IDs before submission.
+> These are the configured release identifiers, not a claim that the products exist or are approved in App Store Connect. Verify each exact identifier, consumable type, localized price, availability, and review status before submission. Do not rename identifiers solely to change prices.
 
 ---
 

@@ -71,10 +71,9 @@ Deno.test("AI cover reservation failures use sanitized public messages", () => {
   );
 });
 
-Deno.test("AI cover reservation, settlement and telemetry all identify Sunburst", async () => {
+Deno.test("AI cover reservation and atomic settlement telemetry identify Sunburst", async () => {
   const reserved: Record<string, unknown>[] = [];
   const settled: Record<string, unknown>[] = [];
-  const recorded: Record<string, unknown>[] = [];
   const reserve = stub(SupabaseCreditStore.prototype, "reserve", async (
     _userId,
     cost,
@@ -110,15 +109,7 @@ Deno.test("AI cover reservation, settlement and telemetry all identify Sunburst"
     },
   );
   const client = {
-    from(table: string) {
-      assertEquals(table, "generation_usage_events");
-      return {
-        upsert(row: Record<string, unknown>) {
-          recorded.push(row);
-          return Promise.resolve({ error: null });
-        },
-      };
-    },
+    from() { throw new Error("settlement telemetry must not be written separately"); },
   } as unknown as Parameters<typeof reserveAiCoverCredits>[0];
   try {
     const estimate = estimateAiCoverBilling("Cover prompt");
@@ -126,14 +117,13 @@ Deno.test("AI cover reservation, settlement and telemetry all identify Sunburst"
     const actual = actualAiCoverBilling(1000, 2000, "Cover prompt");
     await settleAiCoverCredits(client, "user", "job", actual);
     assertEquals(AI_COVER_MODEL, "gpt-image-2.6-sunburst");
-    for (const row of [...reserved, ...settled, ...recorded]) {
+    for (const row of [...reserved, ...settled]) {
       assertEquals(row.model_name, AI_COVER_MODEL);
     }
     assertEquals(reserved.length, 1);
     assertEquals(settled.length, 1);
-    assertEquals(recorded.length, 1);
-    assertEquals(recorded[0].provider_cogs_cents, 6.5);
-    assertEquals(recorded[0].output_tokens, 2000);
+    assertEquals(settled[0].provider_cogs_cents, 6.5);
+    assertEquals(settled[0].output_tokens, 2000);
   } finally {
     reserve.restore();
     settle.restore();

@@ -1,4 +1,4 @@
-import { SupabaseCreditStore, normalizeUserEntitlement } from "../generate-story/_credits.ts";
+import { normalizeUserEntitlement } from "../generate-story/_credits.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
   type UserEntitlement,
@@ -40,14 +40,6 @@ function parseAdminUserIDs(raw: string | undefined): Set<string> {
 function isUUID(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
     .test(value);
-}
-
-async function loadOrCreateEntitlement(
-  // Supabase schema generics are unavailable in the Edge runtime; normalize at the boundary.
-  adminClient: any,
-  userId: string,
-): Promise<UserEntitlement> {
-  return new SupabaseCreditStore(adminClient).loadOrDefault(userId);
 }
 
 async function buildCreditStateResponse(
@@ -162,71 +154,17 @@ export async function handler(req: Request): Promise<Response> {
 
   const adminClient = createClient(supabaseURL, serviceRoleKey);
 
-  let entitlement: UserEntitlement;
-  try {
-    entitlement = await loadOrCreateEntitlement(adminClient, targetUserID);
-  } catch (error) {
-    console.error("loadOrCreateEntitlement error:", error);
+  const { data, error } = await adminClient.rpc("grant_admin_credits", {
+    p_user_id: targetUserID,
+    p_granted_by: user.id,
+    p_amount: amount,
+    p_reason: reason,
+  });
+  const updatedEntitlement = Array.isArray(data) ? data[0] : data;
+  if (error || !updatedEntitlement) {
+    console.error("Atomic admin credit grant failed:", error);
     return corsResponse(
-      JSON.stringify({
-        error: "Target user was not found or could not be prepared.",
-      }),
-      { status: 400 },
-    );
-  }
-
-  const { error: grantInsertError } = await adminClient
-    .from("credit_grants")
-    .insert({
-      user_id: targetUserID,
-      granted_by: user.id,
-      amount,
-      reason,
-    });
-
-  if (grantInsertError) {
-    console.error("credit_grants insert error:", grantInsertError);
-    return corsResponse(
-      JSON.stringify({ error: "Failed to record credit grant" }),
-      { status: 500 },
-    );
-  }
-
-  const updatedPurchasedBalance = entitlement.purchased_credit_balance + amount;
-  const { data: updatedEntitlement, error: updateError } = await adminClient
-    .from("user_entitlements")
-    .update({
-      purchased_credit_balance: updatedPurchasedBalance,
-      entitlement_source: "admin_adjustment",
-    })
-    .eq("user_id", targetUserID)
-    .select("*")
-    .single();
-
-  if (updateError || !updatedEntitlement) {
-    console.error("user_entitlements update error:", updateError);
-    return corsResponse(
-      JSON.stringify({ error: "Failed to update entitlement balance" }),
-      { status: 500 },
-    );
-  }
-
-  const { error: ledgerError } = await adminClient
-    .from("user_credit_ledger")
-    .insert({
-      user_id: targetUserID,
-      delta: amount,
-      reason,
-      metadata: {
-        granted_by: user.id,
-        source: "admin-grant-credits",
-      },
-    });
-
-  if (ledgerError) {
-    console.error("user_credit_ledger insert error:", ledgerError);
-    return corsResponse(
-      JSON.stringify({ error: "Failed to record credit ledger entry" }),
+      JSON.stringify({ error: "Failed to grant credits" }),
       { status: 500 },
     );
   }

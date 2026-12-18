@@ -3,11 +3,11 @@ import Foundation
 // MARK: - StoreKitProductIDs
 // Central registry of App Store product identifiers.
 //
-// Update these constants to match your App Store Connect configuration before
-// submitting for review. Do NOT scatter product IDs across views or services;
+// Verify these exact identifiers against App Store Connect before submission.
+// Never change a published product identifier as a pricing adjustment. Do NOT scatter product IDs across views or services;
 // this file is the single source of truth.
 //
-// Placeholder IDs (replace with real App Store Connect product IDs):
+// Release catalog identifiers (live App Store Connect verification required):
 //   cathedralos.pro.monthly   — retired Pro subscription
 //   cathedralos.credits.small  — small one-time credit pack
 //   cathedralos.credits.medium — medium one-time credit pack
@@ -20,7 +20,7 @@ import Foundation
 //
 // ⚠️ Backend authority: StoreKit entitlement is client-side convenience only.
 // The backend validates transactions server-side before granting credits.
-// monetized release. See docs/storekit-entitlements.md.
+// See docs/storekit-entitlements.md.
 
 enum StoreKitProductIDs {
 

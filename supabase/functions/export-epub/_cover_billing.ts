@@ -174,23 +174,6 @@ export async function settleAiCoverCredits(
       margin_cents: billing.marginCents,
     },
   );
-  const { error } = await client.from("generation_usage_events").upsert({
-    user_id: userId,
-    action: "generate",
-    purpose: "ai-cover",
-    model_name: AI_COVER_MODEL,
-    generation_length_mode: "short",
-    status: "complete",
-    idempotency_key: `export-job:${exportJobId}`,
-    input_tokens: billing.usage.uncachedInputTokens,
-    output_tokens: billing.usage.outputTokens,
-    provider_cogs_cents: billing.providerCogsCents,
-    customer_revenue_cents: billing.customerRevenueCents,
-    margin_cents: billing.marginCents,
-  }, { onConflict: "user_id,idempotency_key,purpose" });
-  if (error) {
-    throw new Error(`AI cover telemetry write failed: ${error.message}`);
-  }
   return availableCredits(updated);
 }
 

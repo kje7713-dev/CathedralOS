@@ -40,3 +40,22 @@ Release product requirement: 10 total introductory credits per account, no recur
 - Apple references: https://developer.apple.com/app-store/review/guidelines/ ; https://developer.apple.com/help/app-store-connect/manage-app-information/set-an-app-age-rating/ ; https://developer.apple.com/help/app-store-connect/manage-app-information/manage-app-privacy/ ; https://developer.apple.com/documentation/appstoreservernotifications ; https://support.apple.com/en-us/118223 .
 
 Record evidence beside each gate before submitting. Code preparation is not a deployed backend, approved IAP, published policy, or confirmed live rating.
+
+## Evidence register — December 17, 2026 (PR #973)
+
+The register distinguishes checked source from a verified live configuration.
+Do not record a gate as passed based solely on repository values or CI.
+
+| Gate | Observed evidence | Status / required proof |
+|---|---|---|
+| CI | Commit `0b62a335`: PR-521 Deno CI, PR-4100-A CI, Release Guards and iOS Build all completed successfully when queried after the review. | Superseded by any further commit; require all checks and independent approval on the actual submission head. |
+| Privacy, terms, support URLs | Configured in `fastlane/metadata/en-US/`; public web retrieval did not verify any of the three pages on Dec 17. | Blocked until each opens without sign-in and the policy matches actual processing. |
+| Age rating | Fastlane source requests `ageRatingOverrideV2: EIGHTEEN_PLUS`. | Verify effective 18+ and questionnaire in App Store Connect. |
+| IAP IDs / prices | The release registry specifies `cathedralos.credits.small` (20/$0.99), `medium` (60/$2.99), `large` (150/$6.99), `xlarge` (400/$16.99). All product IDs share the same prefix. | Export or screenshot live ASC product details, price schedules, review readiness and the unavailable-for-sale legacy subscription. Source prices are US reference prices only. |
+| Purchase / replay / restoration | Atomic consumable purchase and notification reconciliation are implemented. | Sandbox transaction IDs and before/after ledger balances showing purchase, replay, pending transaction recovery and account binding. Consumables already delivered cannot be restored like subscriptions; backend balance persists across reinstall. |
+| Refund / reversal | Authenticated Apple notifications are supported; no developer cash refund UI. | Sandbox notification and before/after balance evidence; no claim that Apple cannot issue refunds. |
+| AI consent / withdrawal | Backend consent checks and versioned UI are implemented. | Production-like build evidence for grant, decline, withdrawal, subsequent blocked AI transfer, and local writing still available. |
+| Account deletion and public sharing controls | Source implementation exists; moderation unchanged. | End-to-end test account deletion, retained legal records, report/block/contact checks and a truthful privacy inventory. |
+| Submission | Draft listing and workflow are present. | Actual ASC privacy answers, screenshots, review notes/demo account, agreements, export compliance and processed build; submission authorization remains separate. |
+
+No live App Store Connect session or Sandbox build was verified for this register.
