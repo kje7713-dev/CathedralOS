@@ -17,7 +17,7 @@ PRODUCTS = [
   { id: "cathedralos.credits.small", name: "StoryDonkey 20 Credits", type: "CONSUMABLE", price: "0.99", credits: 20 },
   { id: "cathedralos.credits.medium", name: "StoryDonkey 60 Credits", type: "CONSUMABLE", price: "2.99", credits: 60 },
   { id: "cathedralos.credits.large", name: "StoryDonkey 150 Credits", type: "CONSUMABLE", price: "6.99", credits: 150 },
-  { id: "cathedralos.credits.xlarge", name: "StoryDonkey 400 Credits", type: "CONSUMABLE", price: "14.99", credits: 400 }
+  { id: "cathedralos.credits.xlarge", name: "StoryDonkey 400 Credits", type: "CONSUMABLE", price: "16.99", credits: 400 }
 ].freeze
 
 RETIRED_SUBSCRIPTION = "cathedralos.pro.monthly"

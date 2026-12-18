@@ -1,6 +1,6 @@
 # Launch credit accounting (December 17, 2026)
 - 10 introductory credits once per account; existing balances retained and no calendar reset.
-- The only new purchases are the 20, 60, 150 and 400 consumable packs ($0.99, $2.99, $6.99 and $14.99 US reference prices).
+- The only new purchases are the 20, 60, 150 and 400 consumable packs ($0.99, $2.99, $6.99 and $16.99 US reference prices).
 - Canonical accounting value $0.05/credit, 4x provider cost markup; Apple commission and bulk discounts reduce realized net markup. Verify active storefront prices and proceeds before launch.
 - Live standard provider rates remain in generation_models. Apply service tier and context to provider costs first, then the unchanged credit markup. Settlement uses actual response tier; default fallback charges standard when confirmed by provider.
 - OpenAI Fast: GPT-6 Luna, 6.1 Sol, 6.2 Sol/Astra, 6 Astra, GPT-5.6 family, 5.4 / mini: 2x; GPT-5.5: 2.5x; 4.1 family: 1.75x; 4o-mini: 5/3. Unlisted Fast models not enabled. Grok 4.3/4.7 Priority API: 2x; Grok Build's Fast variant is not an API option.

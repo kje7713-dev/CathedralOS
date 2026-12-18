@@ -36,11 +36,11 @@ Deno.test("AI cover preflight covers the configured portrait output budget", () 
 });
 
 Deno.test("20-credit cover price covers stressed provider usage after discounted pack proceeds", () => {
-  // Approved 400-credit pack: $14.99; assume the full 30% store fee.
+  // Approved 400-credit pack: $16.99; assume the full 30% store fee.
   // Stress at 32K text tokens and the retired model's much larger 6,240
   // image-token budget, not merely the new ~1,400 token estimate.
   const stress = actualAiCoverBilling(32_000, 6240, "cover prompt");
-  const netPackProceedsCents = 1499 / 400 * stress.actualCharge * 0.70;
+  const netPackProceedsCents = 1699 / 400 * stress.actualCharge * 0.70;
   assertEquals(stress.actualCharge, 20);
   assertEquals(stress.customerRevenueCents, 100);
   assertEquals(stress.providerCogsCents, 34.72);

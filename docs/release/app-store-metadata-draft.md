@@ -50,7 +50,7 @@ never in this repository. Status: **NEEDS OPERATOR**.
 | `cathedralos.credits.xlarge` | Consumable | Extra-large credit pack; 400 credits |
 
 Approved App Store Connect price points: small **$0.99**,
-medium **$2.99**, large **$6.99**, extra-large **$14.99**. Configure and verify
+medium **$2.99**, large **$6.99**, extra-large **$16.99**. Configure and verify
 product names, prices, availability and review screenshots. Retire the old subscription from sale in App Store Connect: **NEEDS OPERATOR**.
 
 ## Age rating and content declaration
