@@ -242,6 +242,7 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
             "church": "ʧˈɜɹʧ",
             "judge": "ʤˈʌʤ",
             "manager": "mˈænɪʤəɹ",
+            "Hester": "hˈɛstəɹ",
             "cat": "kˈæt",
             "class": "klˈæs",
         ])
@@ -272,6 +273,12 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
         )
         XCTAssertEqual(
             KokoroContextualPronunciation.pronunciation(
+                for: "Hester's", nextWord: "voice", lexicon: lexicon
+            ),
+            "hˈɛstəɹz"
+        )
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
                 for: "cat's", nextWord: "toy", lexicon: lexicon
             ),
             "kˈæts"
@@ -281,6 +288,20 @@ final class KokoroExperimentalTextSegmenterTests: XCTestCase {
                 for: "class's", nextWord: "rules", lexicon: lexicon
             ),
             "klˈæsɪz"
+        )
+    }
+
+    func testBundledLexiconPreservesParametersAsOneWord() {
+        let bundle = Bundle(for: type(of: self))
+        let url = bundle.url(forResource: "us_gold", withExtension: "json")
+            ?? Bundle.main.url(forResource: "us_gold", withExtension: "json")
+        let lexicon = KokoroUSLexicon.load(from: url)
+
+        XCTAssertEqual(
+            KokoroContextualPronunciation.pronunciation(
+                for: "parameters", nextWord: "matter", lexicon: lexicon
+            ),
+            "pəɹˈæməɾəɹz"
         )
     }
 
