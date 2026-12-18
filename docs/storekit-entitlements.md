@@ -238,10 +238,10 @@ To test purchases without real money:
 
 1. **StoreKit configuration file**: Add a `.storekit` configuration file to the project and select it in the scheme's "Run > Options > StoreKit Configuration" setting.
 2. For a local Supabase fixture only, set `APP_STORE_ALLOW_UNVERIFIED_TRANSACTIONS=true`; never set this on a hosted project.
-2. **Xcode Simulator**: StoreKit transactions in the Simulator use the local configuration file; no Apple ID or payment required.
-3. **TestFlight**: Use Sandbox Apple IDs for TestFlight purchase testing. No real charge is made.
-4. **Transaction manager**: Use Xcode's "Debug > StoreKit > Manage Transactions" to inspect and control transaction state during development.
-5. **Backend**: Set `APP_STORE_ENVIRONMENT=Sandbox` when using Sandbox transactions.
+3. **Xcode Simulator**: StoreKit transactions in the Simulator use the local configuration file; no Apple ID or payment required.
+4. **TestFlight**: Use Sandbox Apple IDs for TestFlight purchase testing. No real charge is made.
+5. **Transaction manager**: Use Xcode's "Debug > StoreKit > Manage Transactions" to inspect and control transaction state during development.
+6. **Backend**: Set `APP_STORE_ENVIRONMENT=Sandbox` when using Sandbox transactions.
 
 ### Suggested StoreKit configuration file location
 
