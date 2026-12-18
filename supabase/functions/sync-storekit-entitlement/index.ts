@@ -1,3 +1,4 @@
+import { SupabaseCreditStore } from "../generate-story/_credits.ts";
 import { normalizeUserEntitlement } from "../generate-story/_credits.ts";
 import { isLocalUnverifiedFixtureAllowed } from "./_validation_policy.ts";
 // =============================================================================
@@ -45,7 +46,6 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
   type ConsumableGrant,
   getProductGrant,
-  type SubscriptionGrant,
 } from "./_product_map.ts";
 import {
   type AppleTransactionPayload,
@@ -54,7 +54,6 @@ import {
   verifyTransactionWithApple,
 } from "./_apple_api.ts";
 import {
-  FREE_TIER_MONTHLY_ALLOWANCE,
   type UserEntitlement,
 } from "../generate-story/_credits.ts";
 
@@ -499,141 +498,7 @@ async function applyGrant(params: ApplyGrantParams): Promise<UserEntitlement> {
     );
   }
 
-  // Load (or create) the current entitlement row.
-  const { data: existing } = await adminClient
-    .from("user_entitlements")
-    .select("*")
-    .eq("user_id", userId)
-    .single();
-
-  const current: UserEntitlement = existing
-    ? normalizeUserEntitlement(existing as Record<string, unknown>)
-    : {
-      user_id: userId,
-      plan_name: "free",
-      is_pro: false,
-      monthly_credit_allowance: FREE_TIER_MONTHLY_ALLOWANCE,
-      purchased_credit_balance: 0,
-      current_period_start: null,
-      current_period_end: null,
-      entitlement_source: "monthly_grant",
-      updated_at: new Date().toISOString(),
-    };
-
-  let creditedAmount: number | null = null;
-  let upsertPayload: Record<string, unknown>;
-  let ledgerReason: string;
-
-  if (grant!.type === "subscription") {
-    const sub = grant as SubscriptionGrant;
-    const expiresDate = applePayload.expiresDate
-      ? new Date(applePayload.expiresDate).toISOString()
-      : null;
-    const purchaseDate = applePayload.purchaseDate
-      ? new Date(applePayload.purchaseDate).toISOString()
-      : null;
-
-    upsertPayload = {
-      user_id: userId,
-      plan_name: sub.planName,
-      is_pro: sub.isPro,
-      monthly_credit_allowance: sub.monthlyCreditAllowance,
-      purchased_credit_balance: current.purchased_credit_balance,
-      current_period_start: purchaseDate,
-      current_period_end: expiresDate,
-      entitlement_source: "storekit_receipt",
-      app_store_original_transaction_id: originalTransactionId,
-      app_store_latest_transaction_id: transactionId,
-      app_store_product_id: productId,
-      app_store_environment: environment,
-      last_validated_at: new Date().toISOString(),
-    };
-    ledgerReason = "subscription_grant";
-  } else {
-    const pack = grant as ConsumableGrant;
-    creditedAmount = pack.creditAmount;
-    const newPurchasedBalance = current.purchased_credit_balance +
-      creditedAmount;
-
-    upsertPayload = {
-      user_id: userId,
-      plan_name: current.plan_name,
-      is_pro: current.is_pro,
-      monthly_credit_allowance: current.monthly_credit_allowance,
-      purchased_credit_balance: newPurchasedBalance,
-      current_period_start: current.current_period_start,
-      current_period_end: current.current_period_end,
-      entitlement_source: "storekit_receipt",
-      app_store_latest_transaction_id: transactionId,
-      app_store_product_id: productId,
-      app_store_environment: environment,
-      last_validated_at: new Date().toISOString(),
-    };
-    ledgerReason = "purchase_credit_pack";
-  }
-
-  // Upsert entitlement.
-  const { data: upserted, error: upsertError } = await adminClient
-    .from("user_entitlements")
-    .upsert(upsertPayload, { onConflict: "user_id" })
-    .select("*")
-    .single();
-
-  if (upsertError) {
-    console.error("user_entitlements upsert error:", upsertError);
-  }
-
-  // Insert ledger row.
-  const ledgerDelta = grant!.type === "subscription"
-    ? 0 // subscription grants monthly allowance via plan, not a direct credit delta
-    : (creditedAmount ?? 0);
-
-  if (ledgerDelta > 0) {
-    const { error: ledgerError } = await adminClient
-      .from("user_credit_ledger")
-      .insert({
-        user_id: userId,
-        delta: ledgerDelta,
-        reason: ledgerReason,
-        related_transaction_id: transactionId,
-        metadata: {
-          productId,
-          environment,
-          originalTransactionId,
-        },
-      });
-
-    if (ledgerError) {
-      console.error("user_credit_ledger insert error:", ledgerError);
-    }
-  }
-
-  // Record the transaction for idempotency.
-  const { error: txInsertError } = await adminClient
-    .from("app_store_transactions")
-    .insert({
-      user_id: userId,
-      transaction_id: transactionId,
-      original_transaction_id: originalTransactionId,
-      product_id: productId,
-      environment,
-      type: applePayload.type ??
-        (grant!.type === "subscription"
-          ? "Auto-Renewable Subscription"
-          : "Consumable"),
-      credited_amount: creditedAmount,
-      raw_payload: signedTransactionInfo
-        ? { signedTransactionInfo, decodedPayload: applePayload }
-        : applePayload,
-    });
-
-  if (txInsertError) {
-    console.error("app_store_transactions insert error:", txInsertError);
-  }
-
-  return normalizeUserEntitlement(
-    (upserted ?? upsertPayload) as Record<string, unknown>,
-  );
+  throw new Error("Only consumable credit packs are available");
 }
 
 // ---------------------------------------------------------------------------
@@ -651,57 +516,15 @@ async function handleManualGrant(
     });
   }
 
-  const { data: existing } = await adminClient
-    .from("user_entitlements")
-    .select("*")
-    .eq("user_id", body.userId)
-    .single();
-
-  const currentPurchased = existing?.purchased_credit_balance ?? 0;
   const creditDelta = body.purchasedCreditDelta ?? 0;
-  const newPurchasedBalance = Math.max(0, currentPurchased + creditDelta);
-
-  const upsertPayload = {
-    user_id: body.userId,
-    plan_name: body.planName ?? existing?.plan_name ?? "free",
-    is_pro: body.isPro ?? existing?.is_pro ?? false,
-    monthly_credit_allowance: body.monthlyCreditAllowance ??
-      existing?.monthly_credit_allowance ?? FREE_TIER_MONTHLY_ALLOWANCE,
-    purchased_credit_balance: newPurchasedBalance,
-    entitlement_source: "admin_adjustment",
-    current_period_start: existing?.current_period_start ?? null,
-    current_period_end: existing?.current_period_end ?? null,
-  };
-
-  const { data: upserted, error: upsertError } = await adminClient
-    .from("user_entitlements")
-    .upsert(upsertPayload, { onConflict: "user_id" })
-    .select("*")
-    .single();
-
-  if (upsertError) {
-    console.error("user_entitlements upsert error:", upsertError);
-    return corsResponse(
-      JSON.stringify({ error: "Failed to update entitlement" }),
-      { status: 500 },
-    );
+  if (!Number.isFinite(creditDelta)) return corsResponse(JSON.stringify({ error: "Invalid credit delta" }), { status: 422 });
+  const { data, error } = await adminClient.rpc("adjust_purchased_credit_balance", {
+    p_user_id: body.userId, p_delta: creditDelta, p_reason: "admin_adjustment",
+  });
+  const upserted = Array.isArray(data) ? data[0] : data;
+  if (error || !upserted) {
+    return corsResponse(JSON.stringify({ error: "Failed to update entitlement" }), { status: 500 });
   }
-
-  if (creditDelta !== 0) {
-    const { error: ledgerError } = await adminClient
-      .from("user_credit_ledger")
-      .insert({
-        user_id: body.userId,
-        delta: creditDelta,
-        reason: "admin_adjustment",
-        metadata: { mode: "manual_grant" },
-      });
-
-    if (ledgerError) {
-      console.error("user_credit_ledger insert error:", ledgerError);
-    }
-  }
-
   return corsResponse(
     JSON.stringify({ status: "ok", updatedEntitlement: upserted }),
     { status: 200 },
@@ -717,27 +540,7 @@ async function loadCurrentEntitlement(
   userId: string,
   adminClient: any,
 ): Promise<UserEntitlement> {
-  const { data, error } = await adminClient
-    .from("user_entitlements")
-    .select("*")
-    .eq("user_id", userId)
-    .single();
-
-  if (error || !data) {
-    return {
-      user_id: userId,
-      plan_name: "free",
-      is_pro: false,
-      monthly_credit_allowance: FREE_TIER_MONTHLY_ALLOWANCE,
-      purchased_credit_balance: 0,
-      current_period_start: null,
-      current_period_end: null,
-      entitlement_source: "monthly_grant",
-      updated_at: new Date().toISOString(),
-    };
-  }
-
-  return normalizeUserEntitlement(data as Record<string, unknown>);
+  return new SupabaseCreditStore(adminClient).loadOrDefault(userId);
 }
 
 function formatEntitlementResponse(

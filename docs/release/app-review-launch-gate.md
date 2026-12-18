@@ -29,7 +29,7 @@ Apple processes App Store payments and determines App Store refund requests. Sto
 
 Process Apple's authenticated notification for a granted refund/reversal to reconcile the entitlement and remaining purchased credits; never issue a refund in this path. Reconcile idempotently, preserve unrelated balances and transaction ownership, and prevent negative balances. This does not recover provider costs for credits already consumed. Do not submit optional consumption information automatically without separately verifying Apple's current applicable requirements and privacy obligations.
 
-Release product requirement: 10 total introductory credits per account, no recurring free reload or subscription, and consumable one-time IAP credit packs. PR #973 currently retains subscription SKUs and recurring entitlements; this is an unresolved launch blocker, not evidence of completion. First IAPs must be approved with the app version. Verify pack prices, final Apple proceeds, per-model/tier/fast-mode costs, product identifiers, and non-expiring purchased credits.
+Release product requirement: 10 total introductory credits per account, no recurring free reload or subscription, and consumable one-time IAP credit packs. The app and backend offer only the four consumables; confirm the retired subscription SKU is unavailable for sale in App Store Connect. Existing balances are preserved. First IAPs must be approved with the app version. Verify pack prices, final Apple proceeds, per-model/tier/fast-mode costs, product identifiers, and non-expiring purchased credits.
 
 ## Submission (2.1, 2.3, 3.1.1, 5.1.1)
 

@@ -96,6 +96,7 @@ import {
   getEnabledModelByProviderModel,
   normalizedModelId,
   snapshotPricing,
+  DEFAULT_PRICING,
   SupabaseGenerationModelStore,
 } from "./_generation_models.ts";
 // Supabase provides EdgeRuntime in production; declare the narrow surface
@@ -3174,7 +3175,6 @@ async function handler(
     // Keep the per-section pricing path identical to the single estimate
     // action, but do all sections in one Edge Function invocation. This
     // avoids creating a gateway request burst for large Run All queues.
-    const estimatePricing = snapshotPricing(selectedModel);
     // Run All performs two additional billable calls after prose: dedicated
     // scene-memory extraction and the text-embedding vectorization. Reserve
     // both here so the second pass cannot discover that the user is out of
@@ -3262,7 +3262,7 @@ async function handler(
           outputTokens: CONTAINER_HARD_CAPS[sectionContainer],
           toolCostUsd: 0,
         },
-        estimatePricing,
+        snapshotPricing(selectedModel, DEFAULT_PRICING, { inputTokens: estimatedInputTokens }),
       );
       const estimatedCredits = generationCredits + extractionCredits +
         embeddingCredits;
@@ -3337,7 +3337,7 @@ async function handler(
     const estimatedInputTokens = estimateTokensFromText(stablePrompt) +
       estimateTokensFromText(volatilePrompt);
     // Phase 3: pre-flight max = (estimated input + container hard cap) × rates, with 0.25 floor
-    const estimatePricing = snapshotPricing(selectedModel);
+    const estimatePricing = snapshotPricing(selectedModel, DEFAULT_PRICING, { inputTokens: estimatedInputTokens });
     const estimateUsage = {
       uncachedInputTokens: estimatedInputTokens,
       cachedInputTokens: 0,

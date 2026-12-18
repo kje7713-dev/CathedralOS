@@ -454,12 +454,58 @@ final class StoreKitPurchaseMessagingTests: XCTestCase {
     }
 }
 
+final class StoreKitPurchaseAccountBindingTests: XCTestCase {
+    func testAppAccountTokenUsesSignedInUserUUID() throws {
+        let token = UUID()
+        let user = AuthUser(id: token.uuidString.lowercased(), email: "test@example.com")
+        XCTAssertEqual(try StoreKitPurchaseAccountBinding.token(for: user), token)
+        XCTAssertTrue(StoreKitPurchaseAccountBinding.matches(token: token, user: user))
+        XCTAssertFalse(StoreKitPurchaseAccountBinding.matches(
+            token: token, user: AuthUser(id: UUID().uuidString, email: nil)
+        ))
+    }
+
+    func testInvalidUserIDCannotStartPurchase() {
+        XCTAssertThrowsError(try StoreKitPurchaseAccountBinding.token(
+            for: AuthUser(id: "invalid-user-id", email: nil)
+        ))
+    }
+}
+
 final class StoreKitTransactionProcessorTests: XCTestCase {
 
     private let identity = StoreKitTransactionIdentity(
         transactionID: "txn-credit-pack-001",
         productID: StoreKitProductIDs.creditsSmall
     )
+
+    func testCachedGrantIsNeverReplayedToDifferentAccount() async {
+        let processor = StoreKitTransactionProcessor()
+        let firstIdentity = StoreKitTransactionIdentity(
+            transactionID: "same-transaction", productID: StoreKitProductIDs.creditsSmall,
+            accountID: "account-one"
+        )
+        let secondIdentity = StoreKitTransactionIdentity(
+            transactionID: "same-transaction", productID: StoreKitProductIDs.creditsSmall,
+            accountID: "account-two"
+        )
+        var firstFinishCount = 0
+        var secondFinishCount = 0
+        let first = await processor.process(
+            identity: firstIdentity,
+            validate: { .stubFree(creditBalance: 20) },
+            finish: { firstFinishCount += 1 }
+        )
+        let second = await processor.process(
+            identity: secondIdentity,
+            validate: { throw StoreKitValidationError.serverError(statusCode: 403, message: "Wrong account") },
+            finish: { secondFinishCount += 1 }
+        )
+        XCTAssertEqual(first.disposition, .finished)
+        XCTAssertEqual(firstFinishCount, 1)
+        XCTAssertEqual(second.disposition, .retryableFailure)
+        XCTAssertEqual(secondFinishCount, 0)
+    }
 
     func testValidationFailurePreventsFinish() async {
         let processor = StoreKitTransactionProcessor()

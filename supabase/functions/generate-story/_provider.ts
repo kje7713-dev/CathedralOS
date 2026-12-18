@@ -424,6 +424,8 @@ export interface LLMResponse {
   cacheWriteInputTokens?: number;
   outputTokens?: number;
   totalTokens?: number;
+  /** The actual processing tier returned by the provider. */
+  serviceTier?: string;
   /** Additional tool / function-call cost in USD. 0 for most chat models. */
   toolCostUsd?: number;
   /** Provider-reported reasoning tokens, when separately exposed. */
@@ -682,7 +684,7 @@ export class OpenAIProvider implements LLMProvider {
       const effort = reasoningEffortForModel(resolvedModel, options.reasoningEffort);
       if (effort) body.reasoning = { effort };
     }
-    if (options?.serviceTier) body.service_tier = options.serviceTier;
+    body.service_tier = options?.serviceTier ?? "default";
     if (options?.promptCacheKey) {
       body.prompt_cache_key = options.promptCacheKey;
     }
@@ -788,6 +790,7 @@ export class OpenAIProvider implements LLMProvider {
       | undefined;
     return {
       content: extractResponseText(json),
+      serviceTier: typeof json.service_tier === "string" ? json.service_tier : undefined,
       modelName: typeof json.model === "string" ? json.model : resolvedModel,
       finishReason: extractResponsesFinishReason(json),
       inputTokens: usage?.input_tokens as number | undefined,
@@ -864,7 +867,7 @@ export class OpenAIProvider implements LLMProvider {
     if (reasoningEffort) {
       body.reasoning_effort = reasoningEffort;
     }
-    if (options.serviceTier) body.service_tier = options.serviceTier;
+    body.service_tier = options.serviceTier ?? "default";
     // PR-372: chat/completions supports prompt_cache_key but NOT
     // prompt_cache_options / prompt_cache_breakpoint (those are Responses
     // API only). When the caller passes cacheMode === "explicit" through
@@ -941,6 +944,7 @@ export class OpenAIProvider implements LLMProvider {
     const content = typeof rawContent === "string" ? rawContent : "";
     return {
       content,
+      serviceTier: typeof json.service_tier === "string" ? json.service_tier : undefined,
       modelName: typeof json.model === "string" ? json.model : resolvedModel,
       finishReason: typeof choice?.finish_reason === "string"
         ? choice.finish_reason
@@ -1019,6 +1023,7 @@ export class XAIProvider implements LLMProvider {
       input,
       store: false,
     };
+    body.service_tier = options?.serviceTier === "fast" ? "priority" : "default";
     if (!options?.omitOutputLimit && maxTokens > 0) body.max_output_tokens = maxTokens;
     if (options?.reasoningEffort) body.reasoning = { effort: options.reasoningEffort };
     if (options?.responseFormat) {
@@ -1070,6 +1075,7 @@ export class XAIProvider implements LLMProvider {
       const cost = XAIProvider.normalizeCostInUsdTicks(usage?.cost_in_usd_ticks);
       return {
         content: extractResponseText(json),
+        serviceTier: typeof json.service_tier === "string" ? json.service_tier : undefined,
         modelName: typeof json.model === "string" ? json.model : model,
         finishReason: extractResponsesFinishReason(json),
         inputTokens: typeof usage?.input_tokens === "number" ? usage.input_tokens : undefined,

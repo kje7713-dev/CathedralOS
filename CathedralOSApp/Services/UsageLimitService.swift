@@ -7,7 +7,7 @@ import Foundation
 enum PreflightResult: Equatable {
     /// Generation is permitted and the required credits are available.
     case allowed
-    /// Not enough credits remain in the current period.
+    /// The account has insufficient credits.
     case insufficientCredits(available: Double, required: Double)
     /// Cloud generation requires a signed-in account but none is present.
     case signedOut
@@ -67,7 +67,7 @@ protocol UsageLimitServiceProtocol: AnyObject {
 // UserDefaults-backed implementation of `UsageLimitServiceProtocol`.
 // Manages a local `GenerationCreditState` snapshot; no network calls.
 //
-// State is reset automatically when `resetDate` has passed.
+// Credit balance never resets or replenishes by calendar date; only backend grants increase it.
 // Credits are decremented on successful generation only — failures are not charged.
 //
 // Backend note: when a real backend entitlement endpoint is available, replace or
@@ -103,7 +103,6 @@ final class LocalUsageLimitService: UsageLimitServiceProtocol {
     // MARK: UsageLimitServiceProtocol
 
     var currentState: GenerationCreditState {
-        resetIfNeeded()
         return load()
     }
 
@@ -133,7 +132,6 @@ final class LocalUsageLimitService: UsageLimitServiceProtocol {
     }
 
     func recordSuccessfulGeneration(creditCost: Double, lengthMode: GenerationLengthMode) {
-        resetIfNeeded()
         let state = load()
 
         let newCredits  = max(0, state.availableCredits - creditCost)
@@ -151,10 +149,9 @@ final class LocalUsageLimitService: UsageLimitServiceProtocol {
     }
 
     func applyBackendCreditState(_ state: BackendCreditState) {
-        resetIfNeeded()
         let existing = load()
-        // Parse currentPeriodEnd as a Date for the reset date, preserving the
-        // existing reset date when the backend does not return one.
+        // Keep legacy period metadata for compatible diagnostics only. This
+        // timestamp is never used to reset/replenish the balance.
         var resetDate = existing.resetDate
         if let periodEndString = state.currentPeriodEnd {
             let iso = ISO8601DateFormatter()
@@ -179,11 +176,10 @@ final class LocalUsageLimitService: UsageLimitServiceProtocol {
     }
 
     func applyEntitlement(_ entitlement: StoreKitEntitlementState) {
-        resetIfNeeded()
         let existing = load()
-        // Grant the plan's monthly allowance plus any purchased credit pack balance.
-        // Preserve the existing usage counters (monthlyCount, monthlyBudgetUsed)
-        // so they are not reset by a purchase event.
+        // Legacy local/test callers only. Never overwrite a balance fetched
+        // from the authoritative backend with a local StoreKit projection.
+        guard !existing.isBackendAuthoritative else { return }
         let newCredits = entitlement.totalAvailableCredits
         save(
             availableCredits: newCredits,
@@ -208,23 +204,6 @@ final class LocalUsageLimitService: UsageLimitServiceProtocol {
             resetDate: initial.resetDate,
             planName: initial.planName,
             source: initial.source
-        )
-    }
-
-    /// Resets monthly counters and replenishes credits if `resetDate` has passed.
-    private func resetIfNeeded(now: Date = Date()) {
-        let storedResetDate = defaults.object(forKey: Key.resetDate) as? Date ?? now
-        guard now >= storedResetDate else { return }
-
-        let planName = defaults.string(forKey: Key.planName) ?? "Free"
-        let fresh = GenerationCreditState.localDefault(now: now)
-        save(
-            availableCredits: fresh.availableCredits,
-            monthlyCount: 0,
-            monthlyBudgetUsed: 0,
-            resetDate: fresh.resetDate,
-            planName: planName,
-            source: .local
         )
     }
 

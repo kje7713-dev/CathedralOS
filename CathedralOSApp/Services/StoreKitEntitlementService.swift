@@ -69,6 +69,8 @@ enum StoreKitEntitlementError: Error, LocalizedError {
     case verificationFailed
     case userCancelled
     case purchasePending
+    case accountRequired
+    case productUnavailable
     case backendValidationFailed(String)
     case permanentTransactionRejection(String)
     case unknown
@@ -80,7 +82,11 @@ enum StoreKitEntitlementError: Error, LocalizedError {
         case .userCancelled:
             return "Purchase was cancelled."
         case .purchasePending:
-            return "Purchase is pending approval. Entitlement will be granted once approved."
+            return "Purchase is pending approval. Credits will be granted once approved."
+        case .accountRequired:
+            return "Sign in to your StoryDonkey account before buying credits."
+        case .productUnavailable:
+            return "This product is not available for purchase."
         case .backendValidationFailed:
             return "Your purchase was completed, but StoryDonkey couldn't update your credits yet. Use Restore Purchases to retry."
         case .permanentTransactionRejection(let reason):
@@ -98,6 +104,24 @@ enum StoreKitEntitlementError: Error, LocalizedError {
 struct StoreKitTransactionIdentity: Hashable {
     let transactionID: String
     let productID: String
+    // A completed transaction must not replay its cached grant result to a
+    // different StoryDonkey account within this app session.
+    var accountID: String? = nil
+
+    var processingKey: String { "\(accountID ?? ""):\(transactionID)" }
+}
+
+enum StoreKitPurchaseAccountBinding {
+    static func token(for user: AuthUser) throws -> UUID {
+        guard let token = UUID(uuidString: user.id) else {
+            throw StoreKitEntitlementError.accountRequired
+        }
+        return token
+    }
+
+    static func matches(token: UUID, user: AuthUser) -> Bool {
+        UUID(uuidString: user.id) == token
+    }
 }
 
 enum StoreKitTransactionProcessingDisposition: Equatable {
@@ -124,10 +148,10 @@ actor StoreKitTransactionProcessor {
         validate: @escaping () async throws -> StoreKitValidationResponse,
         finish: @escaping () async -> Void
     ) async -> StoreKitTransactionProcessingResult {
-        if let cached = cachedResults[identity.transactionID] {
+        if let cached = cachedResults[identity.processingKey] {
             return cached
         }
-        if let existing = inFlight[identity.transactionID] {
+        if let existing = inFlight[identity.processingKey] {
             return await existing.value
         }
 
@@ -162,11 +186,11 @@ actor StoreKitTransactionProcessor {
                 )
             }
         }
-        inFlight[identity.transactionID] = task
+        inFlight[identity.processingKey] = task
         let result = await task.value
-        inFlight.removeValue(forKey: identity.transactionID)
+        inFlight.removeValue(forKey: identity.processingKey)
         if result.disposition == .finished || result.disposition == .terminalFailure {
-            cachedResults[identity.transactionID] = result
+            cachedResults[identity.processingKey] = result
         }
         return result
     }
@@ -205,8 +229,9 @@ final class StoreKitEntitlementService: StoreKitEntitlementServiceProtocol {
     // MARK: Dependencies
 
     /// Injected backend validation service. Set before calling purchase/restore.
-    /// When nil, backend validation is skipped (e.g. pre-auth or test builds).
+    /// When nil, purchases cannot begin and verified transactions remain unfinished.
     var validationService: StoreKitValidationServiceProtocol?
+    private let sessionProvider: SupabaseSessionProvider
 
     // MARK: Private
 
@@ -216,8 +241,12 @@ final class StoreKitEntitlementService: StoreKitEntitlementServiceProtocol {
 
     // MARK: Init / deinit
 
-    init(validationService: StoreKitValidationServiceProtocol? = nil) {
+    init(
+        validationService: StoreKitValidationServiceProtocol? = nil,
+        sessionProvider: SupabaseSessionProvider = AuthSessionResolver.shared
+    ) {
         self.validationService = validationService
+        self.sessionProvider = sessionProvider
     }
 
     deinit {
@@ -271,9 +300,26 @@ final class StoreKitEntitlementService: StoreKitEntitlementServiceProtocol {
             await refreshEntitlement()
         }
 
+        let user: AuthUser
+        do {
+            user = try await sessionProvider.ensureSignedInUser()
+        } catch {
+            return .retryableFailure(.notSignedIn)
+        }
+        if let token = transaction.appAccountToken,
+           !StoreKitPurchaseAccountBinding.matches(token: token, user: user) {
+            // Do not finish another account's Apple transaction. The correct
+            // account can recover it later with Restore Purchases.
+            return .retryableFailure(.serverError(
+                statusCode: 403,
+                message: "Sign in to the StoryDonkey account that purchased these credits."
+            ))
+        }
+
         let identity = StoreKitTransactionIdentity(
             transactionID: String(transaction.id),
-            productID: transaction.productID
+            productID: transaction.productID,
+            accountID: user.id
         )
         let processing = await transactionProcessor.process(
             identity: identity,
@@ -311,7 +357,9 @@ final class StoreKitEntitlementService: StoreKitEntitlementServiceProtocol {
         defer { isLoadingProducts = false }
         do {
             let products = try await Product.products(for: StoreKitProductIDs.allIDs)
-            availableProducts = products.sorted {
+            availableProducts = products.filter {
+                StoreKitProductIDs.creditPackIDs.contains($0.id) && $0.type == .consumable
+            }.sorted {
                 if $0.price != $1.price { return $0.price < $1.price }
                 return $0.id < $1.id
             }
@@ -326,9 +374,21 @@ final class StoreKitEntitlementService: StoreKitEntitlementServiceProtocol {
     func purchase(_ product: Product) async throws {
         purchaseError = nil
         backendValidationError = nil
-        guard let userID = BackendAuthService.shared.currentUserID,
-              let accountToken = UUID(uuidString: userID) else {
-            throw StoreKitEntitlementError.verificationFailed
+        // Validate the account before showing the Apple purchase sheet. The
+        // signed appAccountToken binds the transaction to this backend user.
+        guard StoreKitProductIDs.creditPackIDs.contains(product.id), product.type == .consumable else {
+            throw StoreKitEntitlementError.productUnavailable
+        }
+        guard validationService != nil else {
+            throw StoreKitEntitlementError.accountRequired
+        }
+        let accountToken: UUID
+        do {
+            _ = try await sessionProvider.validAccessToken(forceRefresh: false)
+            let user = try await sessionProvider.ensureSignedInUser()
+            accountToken = try StoreKitPurchaseAccountBinding.token(for: user)
+        } catch {
+            throw StoreKitEntitlementError.accountRequired
         }
         let result = try await product.purchase(options: [.appAccountToken(accountToken)])
         switch result {
@@ -365,6 +425,11 @@ final class StoreKitEntitlementService: StoreKitEntitlementServiceProtocol {
 
     func restorePurchases() async throws {
         backendValidationError = nil
+        do {
+            _ = try await sessionProvider.ensureSignedInUser()
+        } catch {
+            throw StoreKitEntitlementError.accountRequired
+        }
         // AppStore.sync() makes Apple's recoverable transactions available.
         // Do not depend on Transaction.updates racing this method: explicitly
         // drain Transaction.unfinished and run every item through the same
@@ -374,7 +439,6 @@ final class StoreKitEntitlementService: StoreKitEntitlementServiceProtocol {
         var retryableError: StoreKitValidationError?
         var terminalError: StoreKitValidationError?
         var unfinishedIdentities: [StoreKitTransactionIdentity] = []
-        var currentEntitlementIdentities: [StoreKitTransactionIdentity] = []
         var transactionsByID: [String: VerificationResult<Transaction>] = [:]
 
         // A. Drain unfinished transactions first. This is the recovery path
@@ -384,6 +448,7 @@ final class StoreKitEntitlementService: StoreKitEntitlementServiceProtocol {
                 terminalError = terminalError ?? .unverifiedTransaction
                 continue
             }
+            guard StoreKitProductIDs.creditPackIDs.contains(transaction.productID) else { continue }
             let identity = StoreKitTransactionIdentity(
                 transactionID: String(transaction.id),
                 productID: transaction.productID
@@ -392,29 +457,11 @@ final class StoreKitEntitlementService: StoreKitEntitlementServiceProtocol {
             transactionsByID[identity.transactionID] = result
         }
 
-        // B. Reconcile active subscription entitlements as well. This repairs
-        // subscriptions that an older app version finished before backend grant.
-        // Consumables are intentionally excluded: they are not current
-        // entitlements and must never be reconstructed client-side.
-        for await result in Transaction.currentEntitlements {
-            guard case .verified(let transaction) = result,
-                  transaction.revocationDate == nil,
-                  StoreKitProductIDs.subscriptionIDs.contains(transaction.productID) else {
-                continue
-            }
-            let identity = StoreKitTransactionIdentity(
-                transactionID: String(transaction.id),
-                productID: transaction.productID
-            )
-            currentEntitlementIdentities.append(identity)
-            if transactionsByID[identity.transactionID] == nil {
-                transactionsByID[identity.transactionID] = result
-            }
-        }
-
+        // No recurring entitlement can grant credits. The only recovery
+        // target is an unfinished consumable purchase.
         let identities = StoreKitRestoreTransactionSelection.uniqueTransactions(
             unfinished: unfinishedIdentities,
-            currentEntitlements: currentEntitlementIdentities
+            currentEntitlements: []
         )
         for identity in identities {
             guard let result = transactionsByID[identity.transactionID] else { continue }
@@ -469,9 +516,10 @@ final class StoreKitEntitlementService: StoreKitEntitlementServiceProtocol {
             guard transaction.revocationDate == nil else { continue }
 
             if StoreKitProductIDs.subscriptionIDs.contains(transaction.productID) {
-                hasActiveSubscription = true
-                // Use the latest expiration date if multiple subscription periods exist.
-                if let expires = transaction.expirationDate {
+                // This subscription is legacy-only; don't display a renewal
+                // control unless Apple confirms it is still current.
+                if let expires = transaction.expirationDate, expires > Date() {
+                    hasActiveSubscription = true
                     if let current = subscriptionExpiresAt {
                         subscriptionExpiresAt = max(current, expires)
                     } else {
@@ -482,9 +530,13 @@ final class StoreKitEntitlementService: StoreKitEntitlementServiceProtocol {
         }
 
         if hasActiveSubscription, let subscriptionExpiresAt {
-            entitlementState = .proTier(
-                expiresAt: subscriptionExpiresAt,
-                purchasedCredits: purchasedCreditBalance
+            entitlementState = StoreKitEntitlementState(
+                plan: .free,
+                isPro: true, // legacy Apple subscription management only
+                monthlyCreditAllowance: 0,
+                purchasedCreditBalance: 0,
+                entitlementExpiresAt: subscriptionExpiresAt,
+                lastVerifiedAt: Date()
             )
         } else {
             // No active subscription (or subscription has no expiration date — which

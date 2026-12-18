@@ -123,34 +123,8 @@ begin
     actual_delta := requested_delta;
   end if;
 
-  -- Subscription transactions have no credited_amount, but refunds and
-  -- revocations still have to remove the active Pro projection. Only touch the
-  -- projection when this transaction is still the latest one for the account;
-  -- a later subscription purchase must not be downgraded by an old event.
-  if tx.credited_amount is null and p_notification_type in (
-    'REFUND', 'REVOKE', 'EXPIRED', 'DID_FAIL_TO_RENEW'
-  ) then
-    update public.user_entitlements as ue
-       set plan_name = 'free',
-           is_pro = false,
-           monthly_credit_allowance = 10,
-           current_period_start = null,
-           current_period_end = null,
-           entitlement_source = 'app_store_server_notification',
-           updated_at = now()
-     where ue.user_id = tx.user_id
-       and ue.app_store_latest_transaction_id = tx.transaction_id;
-  elsif tx.credited_amount is null and p_notification_type in ('SUBSCRIBED', 'DID_RENEW', 'REFUND_REVERSED') then
-    update public.user_entitlements as ue
-       set plan_name = 'pro',
-           is_pro = true,
-           monthly_credit_allowance = 100,
-           entitlement_source = 'app_store_server_notification',
-           updated_at = now()
-     where ue.user_id = tx.user_id
-       and ue.app_store_latest_transaction_id = tx.transaction_id;
-  end if;
-
+  -- Historical subscriptions are recorded but cannot renew or replenish credits.
+  -- Apple subscription retirement is an App Store Connect operator action.
   if actual_delta <> 0 then
     update public.user_entitlements as ue
        set purchased_credit_balance = purchased_credit_balance + actual_delta,

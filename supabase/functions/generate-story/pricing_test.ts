@@ -9,6 +9,7 @@
 import {
   assertAlmostEquals,
   assertEquals,
+  assertThrows,
 } from "https://deno.land/std@0.208.0/assert/mod.ts";
 
 import {
@@ -20,6 +21,7 @@ import {
   DEFAULT_PRICING,
   getEnabledPricedModelByProviderModel,
   mapModelRow,
+  resolvePricingServiceTier,
   snapshotPricing,
 } from "./_generation_models.ts";
 
@@ -856,4 +858,68 @@ Deno.test("pricing safety: embedding resolver accepts only priced embeddings, no
   );
   assertEquals(resolved?.model_kind, "embedding");
   assertEquals(snapshotPricing(resolved!).providerInputUsdPer1m, 0.02);
+});
+
+// Tier-specific customer charge and provider COGS must move together.
+Deno.test("pricing: model-specific Fast premiums preserve markup and cache economics", () => {
+  const premiums = {
+    "gpt-6.3-astra": 2, "gpt-6.2-astra": 2, "gpt-6.2-sol": 2,
+    "gpt-6.1-terra": 2, "gpt-6.1-sol": 2, "gpt-6-astra": 2,
+    "gpt-6-sol": 2, "gpt-6-luna": 2,
+    "gpt-5.6-sol": 2, "gpt-5.6-terra": 2, "gpt-5.6-luna": 2,
+    "gpt-5.5": 2.5, "gpt-5.4": 2, "gpt-5.4-mini": 2,
+    "gpt-4.1": 1.75, "gpt-4.1-mini": 1.75, "gpt-4o-mini": 5 / 3,
+  };
+  const usage = makeUsage({ uncachedInputTokens: 10000, cachedInputTokens: 5000,
+    cacheWriteInputTokens: 5000, outputTokens: 1000 });
+  for (const [id, premium] of Object.entries(premiums)) {
+    const model = makeModel({ id, provider_model: id, billing_multiplier: 4, minimum_charge_credits: 0 });
+    const normal = snapshotPricing(model);
+    const fast = snapshotPricing(model, DEFAULT_PRICING, { serviceTier: "fast" });
+    assertAlmostEquals(fast.providerInputUsdPer1m, normal.providerInputUsdPer1m * premium, 1e-8, id);
+    assertAlmostEquals(fast.providerCachedInputUsdPer1m, normal.providerCachedInputUsdPer1m * premium, 1e-8, id);
+    assertAlmostEquals(fast.providerOutputUsdPer1m, normal.providerOutputUsdPer1m * premium, 1e-8, id);
+    assertAlmostEquals(computeRawChargeCredits(usage, fast), computeRawChargeCredits(usage, normal) * premium, 1e-6, id);
+    assertAlmostEquals(computeProviderCogsCents(usage, fast).providerCogsCents,
+      computeProviderCogsCents(usage, normal).providerCogsCents * premium, 0.000001, id);
+    assertEquals(fast.billingMultiplier, 4);
+    assertEquals(fast.serviceTier, "fast");
+  }
+});
+
+Deno.test("pricing: provider-reported tier takes precedence and default is explicit", () => {
+  assertEquals(resolvePricingServiceTier("default", "fast"), "default");
+  assertEquals(resolvePricingServiceTier("priority", "default"), "fast");
+  assertEquals(resolvePricingServiceTier(undefined, "fast"), "fast");
+  assertEquals(resolvePricingServiceTier("standard", "fast"), "default");
+});
+
+Deno.test("pricing: context thresholds on actual input and promotional expiry", () => {
+  const luna = makeModel({ id: "gpt-6-luna", provider_model: "gpt-6-luna" });
+  assertEquals(snapshotPricing(luna, DEFAULT_PRICING, { inputTokens: 272000 }).longContext, false);
+  const longFast = snapshotPricing(luna, DEFAULT_PRICING, { inputTokens: 272001, serviceTier: "fast" });
+  assertEquals(longFast.providerInputUsdPer1m, 20);
+  assertEquals(longFast.providerCachedInputUsdPer1m, 2);
+  assertEquals(longFast.providerOutputUsdPer1m, 90);
+  const sol = makeModel({ id: "gpt-6.2-sol", provider_model: "gpt-6.2-sol" });
+  assertEquals(snapshotPricing(sol, DEFAULT_PRICING, { serviceTier: "ultrafast", at: new Date("2027-03-01T07:59:59Z") }).providerOutputUsdPer1m, 90);
+  assertEquals(snapshotPricing(sol, DEFAULT_PRICING, { serviceTier: "ultrafast", at: new Date("2027-03-01T08:00:00Z") }).providerOutputUsdPer1m, 180);
+  assertEquals(snapshotPricing(sol, DEFAULT_PRICING, { serviceTier: "batch" }).providerOutputUsdPer1m, 15);
+  assertEquals(snapshotPricing(sol, DEFAULT_PRICING, { serviceTier: "background_2h" }).providerOutputUsdPer1m, 21);
+  assertEquals(snapshotPricing(sol, DEFAULT_PRICING, { serviceTier: "background_8h" }).providerOutputUsdPer1m, 18);
+  assertEquals(snapshotPricing(luna, DEFAULT_PRICING, { serviceTier: "flex" }).providerOutputUsdPer1m, 15);
+  assertThrows(() => snapshotPricing(sol, DEFAULT_PRICING, { serviceTier: "flex" }));
+});
+
+Deno.test("pricing: Grok long-context rates and reject unavailable service tiers", () => {
+  for (const id of ["grok-4.3", "grok-4.7"]) {
+    const grok = makeModel({ id, provider: "xai", provider_model: id });
+    assertEquals(snapshotPricing(grok, DEFAULT_PRICING, { inputTokens: 199999 }).providerOutputUsdPer1m, 30);
+    const long = snapshotPricing(grok, DEFAULT_PRICING, { inputTokens: 200000 });
+    assertEquals(long.providerInputUsdPer1m, 10);
+    assertEquals(long.providerOutputUsdPer1m, 60);
+    assertEquals(snapshotPricing(grok, DEFAULT_PRICING, { serviceTier: "fast" }).providerOutputUsdPer1m, 60);
+    assertEquals(snapshotPricing(grok, DEFAULT_PRICING, { serviceTier: "fast", inputTokens: 200000 }).providerOutputUsdPer1m, 120);
+  }
+  assertThrows(() => snapshotPricing(makeModel({ id: "text-embedding-3-small", provider_model: "text-embedding-3-small" }), DEFAULT_PRICING, { serviceTier: "fast" }));
 });

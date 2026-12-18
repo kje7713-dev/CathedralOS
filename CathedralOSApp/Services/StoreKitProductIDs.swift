@@ -8,7 +8,7 @@ import Foundation
 // this file is the single source of truth.
 //
 // Placeholder IDs (replace with real App Store Connect product IDs):
-//   cathedralos.pro.monthly   — monthly Pro subscription
+//   cathedralos.pro.monthly   — retired Pro subscription
 //   cathedralos.credits.small  — small one-time credit pack
 //   cathedralos.credits.medium — medium one-time credit pack
 //   cathedralos.credits.large  — large one-time credit pack
@@ -26,7 +26,7 @@ enum StoreKitProductIDs {
 
     // MARK: - Subscription products
 
-    /// Monthly Pro subscription (auto-renewing).
+    /// Retired monthly product; keep only for historical transaction reconciliation.
     static let proMonthly = "cathedralos.pro.monthly"
 
     // MARK: - One-time credit packs
@@ -51,8 +51,8 @@ enum StoreKitProductIDs {
     /// All one-time credit pack product IDs.
     static let creditPackIDs: Set<String> = [creditsSmall, creditsMedium, creditsLarge, creditsXLarge]
 
-    /// Every product ID this app offers (subscriptions + credit packs).
-    static let allIDs: Set<String> = subscriptionIDs.union(creditPackIDs)
+    /// Every product currently offered for sale. Legacy subscriptions are never requested.
+    static let allIDs: Set<String> = creditPackIDs
 
     // MARK: - Credit amounts per pack
 

@@ -11,18 +11,18 @@ struct BackendCreditState: Codable, Equatable {
     /// Human-readable plan name, e.g. "free" or "pro".
     let planName: String
 
-    /// Whether the user has an active Pro subscription.
+    /// Legacy subscription flag retained for historical account compatibility.
     let isPro: Bool
 
     // MARK: Credit balances
 
-    /// Monthly credit allowance for the current period (replenishes monthly).
+    /// Historical allowance field; no recurring allowance is granted.
     let monthlyCreditAllowance: Double
 
     /// Credits from purchased packs (do not expire until used).
     let purchasedCreditBalance: Double
 
-    /// Total available credits = monthlyCreditAllowance + purchasedCreditBalance.
+    /// Server-authoritative total available credits.
     let availableCredits: Double
 
     /// Whether the signed-in user is allowed to use admin/dev grant tools.

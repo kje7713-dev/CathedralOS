@@ -6,7 +6,7 @@ import SwiftData
 // Account and backend status view.
 // Shows authentication state, backend configuration status, Sign in with Apple,
 // sign-out controls, output sync actions, a summary of features that require
-// a signed-in account, and StoreKit subscription / credit management.
+// a signed-in account, and StoreKit credit purchases.
 //
 // Local-only editing (projects, characters, settings, exports) is never gated
 // behind authentication. Only cloud actions (generate, sync, publish, report,
@@ -78,7 +78,7 @@ struct AccountView: View {
                 deleteAccountSection
                 blockedCreatorsSection
                 if authState.isSignedIn { AIConsentAccountSection() }
-                subscriptionSection
+                creditsSection
                 syncSection
                 localBackupsSection
                 diagnosticsSection
@@ -237,9 +237,9 @@ struct AccountView: View {
         }
     }
 
-    // MARK: - Subscription section
+    // MARK: - Credits section
 
-    private var subscriptionSection: some View {
+    private var creditsSection: some View {
         Group {
             Section("Credits") {
                 VStack(alignment: .leading, spacing: 8) {
@@ -247,8 +247,13 @@ struct AccountView: View {
                     HStack {
                         Text("Credits available")
                         Spacer()
-                        Text(formattedCredits(backendCreditState?.availableCredits ?? entitlementState.totalAvailableCredits))
-                            .foregroundStyle(CathedralTheme.Colors.primaryText)
+                        if authState.isSignedIn, let balance = backendCreditState?.availableCredits {
+                            Text(formattedCredits(balance))
+                                .foregroundStyle(CathedralTheme.Colors.primaryText)
+                        } else {
+                            Text(authState.isSignedIn ? "Unavailable" : "Sign in")
+                                .foregroundStyle(.secondary)
+                        }
                     }
 
                     Button {
@@ -256,7 +261,10 @@ struct AccountView: View {
                     } label: {
                         Label("Buy Credits", systemImage: "plus.circle")
                     }
-                    .disabled(isWorking || isRestoring)
+                    .disabled(isWorking || isRestoring || !authState.isSignedIn)
+                    Text("New accounts receive 10 introductory credits once. Purchased credits do not expire.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 4)
             }
@@ -273,7 +281,7 @@ struct AccountView: View {
                                 : "arrow.triangle.2.circlepath"
                         )
                     }
-                    .disabled(isWorking || isRestoring)
+                    .disabled(isWorking || isRestoring || !authState.isSignedIn)
 
                     if let restoreSuccess {
                         Text(restoreSuccess)
@@ -289,9 +297,13 @@ struct AccountView: View {
                 .padding(.vertical, 4)
             }
 
-            Section("Subscriptions") {
-                Link(destination: URL(string: "https://apps.apple.com/account/subscriptions")!) {
-                    Label("Manage Subscriptions", systemImage: "arrow.up.forward.app")
+            if entitlementState.isPro {
+                // Historical Apple subscribers can still cancel a subscription
+                // that predates the credit-only storefront.
+                Section("Legacy Purchase") {
+                    Link(destination: URL(string: "https://apps.apple.com/account/subscriptions")!) {
+                        Label("Manage Existing Apple Subscription", systemImage: "arrow.up.forward.app")
+                    }
                 }
             }
         }
@@ -495,6 +507,7 @@ struct AccountView: View {
         do {
             try await authService.signOut()
             authState = authService.authState
+            backendCreditState = nil
             durabilityCoordinator.performSignOut(context: modelContext)
         } catch {
             actionError = (error as? AuthServiceError)?.errorDescription ?? error.localizedDescription
@@ -532,6 +545,7 @@ struct AccountView: View {
             }
             durabilityCoordinator.performSignOut(context: modelContext)
             authState = authService.authState
+            backendCreditState = nil
             if let postDeletionError { throw postDeletionError }
         } catch {
             actionError = (error as? AccountDeletionError)?.errorDescription ?? error.localizedDescription

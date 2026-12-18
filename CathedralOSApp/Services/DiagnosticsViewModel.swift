@@ -128,9 +128,10 @@ struct DiagnosticsSnapshot {
             "--- StoreKit ---",
             "Configured product IDs: \(storeKitConfiguredProductCount)",
             "Products loaded: \(storeKitProductsLoaded)",
-            "Plan: \(activeSubscriptionPlan)",
-            "Pro: \(isPro ? "Yes" : "No")",
         ]
+        if isPro {
+            lines.append("Legacy Apple subscription: Active")
+        }
         if let skErr = storeKitPurchaseError {
             lines.append("Purchase error: \(skErr)")
         }
@@ -141,7 +142,6 @@ struct DiagnosticsSnapshot {
             "",
             "--- Credits ---",
             "Available: \(availableCredits)",
-            "Plan: \(creditPlanName)",
             "Source: \(creditSource)",
             "Backend admin: \(backendConfirmedAdmin ? "Yes" : "No")",
             "",

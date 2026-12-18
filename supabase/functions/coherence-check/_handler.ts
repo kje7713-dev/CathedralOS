@@ -39,6 +39,7 @@ import {
   estimateTokensFromMessages,
   inputTokenLimitDetails,
   snapshotPricing,
+  DEFAULT_PRICING,
   isBillableGenerationModel,
 } from "../generate-story/_generation_models.ts";
 
@@ -335,7 +336,7 @@ export async function handleCoherenceCheck(
         outputTokens: config.maxCompletionTokens,
         toolCostUsd: 0,
       },
-      snapshotPricing(model),
+      snapshotPricing(model, DEFAULT_PRICING, { inputTokens: estimatedInputTokens }),
     );
     const creditCheck = checkCredits(entitlement, estimatedCredits);
     return corsResponse(

@@ -160,13 +160,9 @@ struct DiagnosticsView: View {
                     okText: "\(snap.storeKitProductsLoaded) loaded",
                     failText: "0 loaded — check App Store config"
                 )
-                row(label: "Plan", value: snap.activeSubscriptionPlan)
-                statusRow(
-                    label: "Pro subscription",
-                    ok: snap.isPro,
-                    okText: "Active",
-                    failText: "Not active (Free tier)"
-                )
+                if snap.isPro {
+                    row(label: "Legacy Apple subscription", value: "Active")
+                }
                 if let err = snap.storeKitPurchaseError {
                     errorRow(label: "Last purchase error", message: err)
                 }
@@ -183,7 +179,6 @@ struct DiagnosticsView: View {
         Section("Credits") {
             if let snap = viewModel.snapshot {
                 row(label: "Available", value: "\(snap.availableCredits)")
-                row(label: "Plan", value: snap.creditPlanName)
                 row(label: "Source", value: snap.creditSource)
                 row(label: "Backend admin", value: snap.backendConfirmedAdmin ? "Yes" : "No")
             }

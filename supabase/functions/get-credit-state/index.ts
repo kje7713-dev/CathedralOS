@@ -1,4 +1,4 @@
-import { normalizeUserEntitlement } from "../generate-story/_credits.ts";
+import { SupabaseCreditStore } from "../generate-story/_credits.ts";
 // =============================================================================
 // index.ts — get-credit-state Supabase Edge Function
 //
@@ -27,7 +27,6 @@ import { normalizeUserEntitlement } from "../generate-story/_credits.ts";
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
-  FREE_TIER_MONTHLY_ALLOWANCE,
   type UserEntitlement,
 } from "../generate-story/_credits.ts";
 
@@ -129,45 +128,11 @@ Deno.serve(async (req: Request) => {
   const adminClient = createClient(supabaseURL, serviceRoleKey);
 
   // Try to load existing entitlement.
-  const { data: existing, error: loadError } = await adminClient
-    .from("user_entitlements")
-    .select("*")
-    .eq("user_id", userId)
-    .single();
-
   let entitlement: UserEntitlement;
-
-  if (!loadError && existing) {
-    entitlement = normalizeUserEntitlement(existing as Record<string, unknown>);
-  } else {
-    // New user — upsert a free-tier default.
-    const defaultRow = {
-      user_id: userId,
-      plan_name: "free",
-      is_pro: false,
-      monthly_credit_allowance: FREE_TIER_MONTHLY_ALLOWANCE,
-      purchased_credit_balance: 0,
-      current_period_start: null,
-      current_period_end: null,
-      entitlement_source: "monthly_grant",
-    };
-
-    const { data: upserted, error: upsertError } = await adminClient
-      .from("user_entitlements")
-      .upsert(defaultRow, { onConflict: "user_id" })
-      .select("*")
-      .single();
-
-    if (upsertError || !upserted) {
-      console.error("user_entitlements upsert error:", upsertError);
-      // Return in-memory defaults so the app still gets a useful response.
-      entitlement = {
-        ...defaultRow,
-        updated_at: new Date().toISOString(),
-      };
-    } else {
-      entitlement = normalizeUserEntitlement(upserted as Record<string, unknown>);
-    }
+  try {
+    entitlement = await new SupabaseCreditStore(adminClient).loadOrDefault(userId);
+  } catch {
+    return corsResponse(JSON.stringify({ error: "Could not load credit balance" }), { status: 503 });
   }
 
   // -------------------------------------------------------------------------

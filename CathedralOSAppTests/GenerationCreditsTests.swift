@@ -473,6 +473,22 @@ final class ApplyBackendCreditStateTests: XCTestCase {
                        "Monthly count must be preserved after backend refresh")
     }
 
+    func testPastLegacyPeriodDoesNotReplenishOrEraseBackendBalance() {
+        let service = makeService(availableCredits: 10)
+        let backendState = BackendCreditState.stub(
+            availableCredits: 0,
+            currentPeriodEnd: "2020-01-01T00:00:00Z"
+        )
+        service.applyBackendCreditState(backendState)
+        XCTAssertEqual(service.currentState.availableCredits, 0)
+        XCTAssertTrue(service.currentState.isBackendAuthoritative)
+        service.applyBackendCreditState(.stub(availableCredits: 42, currentPeriodEnd: "2020-01-01T00:00:00Z"))
+        XCTAssertEqual(service.currentState.availableCredits, 42)
+        service.applyEntitlement(.freeTier())
+        XCTAssertEqual(service.currentState.availableCredits, 42)
+        XCTAssertTrue(service.currentState.isBackendAuthoritative)
+    }
+
     func testApplyBackendCreditStateParsesPeriodEnd() {
         let service = makeService(availableCredits: 10)
         let backendState = BackendCreditState.stub(

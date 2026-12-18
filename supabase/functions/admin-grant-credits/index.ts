@@ -1,7 +1,6 @@
-import { normalizeUserEntitlement } from "../generate-story/_credits.ts";
+import { SupabaseCreditStore, normalizeUserEntitlement } from "../generate-story/_credits.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
-  FREE_TIER_MONTHLY_ALLOWANCE,
   type UserEntitlement,
 } from "../generate-story/_credits.ts";
 
@@ -48,41 +47,7 @@ async function loadOrCreateEntitlement(
   adminClient: any,
   userId: string,
 ): Promise<UserEntitlement> {
-  const { data: existing, error: loadError } = await adminClient
-    .from("user_entitlements")
-    .select("*")
-    .eq("user_id", userId)
-    .single();
-
-  if (!loadError && existing) {
-    return normalizeUserEntitlement(existing as Record<string, unknown>);
-  }
-
-  const defaultRow = {
-    user_id: userId,
-    plan_name: "free",
-    is_pro: false,
-    monthly_credit_allowance: FREE_TIER_MONTHLY_ALLOWANCE,
-    purchased_credit_balance: 0,
-    current_period_start: null,
-    current_period_end: null,
-    entitlement_source: "monthly_grant",
-  };
-
-  const { data: upserted, error: upsertError } = await adminClient
-    .from("user_entitlements")
-    .upsert(defaultRow, { onConflict: "user_id" })
-    .select("*")
-    .single();
-
-  if (upsertError || !upserted) {
-    throw new Error(
-      upsertError?.message ??
-        "Could not create default entitlement for target user.",
-    );
-  }
-
-  return normalizeUserEntitlement(upserted as Record<string, unknown>);
+  return new SupabaseCreditStore(adminClient).loadOrDefault(userId);
 }
 
 async function buildCreditStateResponse(

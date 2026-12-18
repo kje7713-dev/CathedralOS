@@ -111,7 +111,7 @@ insert into public.user_entitlements (
   user_id, plan_name, is_pro, monthly_credit_allowance,
   purchased_credit_balance, entitlement_source, app_store_latest_transaction_id
 ) values (
-  '00000000-0000-4000-8000-000000009701', 'pro', true, 100, 0,
+  '00000000-0000-4000-8000-000000009701', 'free', false, 3, 0,
   'storekit_receipt', 'notif-subscription-tx'
 )
 on conflict (user_id) do update set
@@ -137,7 +137,7 @@ select is(
 select is(
   (select is_pro from public.user_entitlements
    where user_id = '00000000-0000-4000-8000-000000009701'),
-  false, 'subscription refund removes the active Pro projection'
+  false, 'legacy subscription refund cannot change credit-only status'
 );
 select is(
   (select reconciliation_status from public.reconcile_app_store_notification(
@@ -148,7 +148,7 @@ select is(
 select is(
   (select is_pro from public.user_entitlements
    where user_id = '00000000-0000-4000-8000-000000009701'),
-  true, 'subscription refund reversal restores the Pro projection'
+  false, 'legacy subscription refund reversal cannot restore Pro'
 );
 
 select * from finish();

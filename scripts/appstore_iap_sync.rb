@@ -3,6 +3,7 @@
 
 require "base64"
 require "json"
+require "date"
 require "jwt"
 require "net/http"
 require "openssl"
@@ -19,7 +20,7 @@ PRODUCTS = [
   { id: "cathedralos.credits.xlarge", name: "StoryDonkey 400 Credits", type: "CONSUMABLE", price: "14.99", credits: 400 }
 ].freeze
 
-PRO_MONTHLY = { id: "cathedralos.pro.monthly", price: "4.99" }.freeze
+RETIRED_SUBSCRIPTION = "cathedralos.pro.monthly"
 
 class ASCClient
   def initialize
@@ -82,13 +83,17 @@ by_product_id = products.to_h { |item| [item.dig("attributes", "productId"), ite
 
 puts "App Store Connect app #{app_id} (#{APP_IDENTIFIER})"
 puts "Mode: #{APPLY ? "apply" : "audit"}"
-puts "UNCHANGED #{PRO_MONTHLY[:id]} target=$#{PRO_MONTHLY[:price]} (auto-renewable subscription; Apple exposes it through the subscription API, not inAppPurchasesV2)"
+puts "RETIRED #{RETIRED_SUBSCRIPTION} — manually verify unavailable for new sales and handle existing subscriber obligations in App Store Connect."
+issues = []
 
 PRODUCTS.each do |definition|
   item = by_product_id[definition[:id]]
   if item.nil?
     puts "MISSING #{definition[:id]} target=$#{definition[:price]} credits=#{definition[:credits]}"
-    next unless APPLY
+    unless APPLY
+      issues << "#{definition[:id]} missing"
+      next
+    end
     raise "Refusing to create missing auto-renewable subscription #{definition[:id]}" if definition[:type] == "AUTORENEWABLE"
 
     item = client.request("post", "/v2/inAppPurchases", {
@@ -122,16 +127,37 @@ PRODUCTS.each do |definition|
   end
 
   point = included_price_point(client, item.fetch("id"), definition[:price])
-  puts "READY #{definition[:id]} id=#{item.fetch("id")} target=$#{definition[:price]} price_point=#{point.fetch("id")}"
-  next unless APPLY
-
+  state = item.dig("attributes", "state")
+  unless item.dig("attributes", "inAppPurchaseType") == definition[:type]
+    issues << "#{definition[:id]} incorrect product type"
+    next
+  end
   schedule = item.dig("relationships", "iapPriceSchedule", "data")
   if schedule
-    puts "PRICE_SCHEDULE_EXISTS #{definition[:id]} (left unchanged)"
-  else
-    raise "No existing price schedule for #{definition[:id]} in audit mode" unless APPLY
-
+    # A matching price point is not proof it is active. Inspect the actual
+    # USA schedule; also flag future prices different from the approved price.
+    response = client.request("get", "/v1/inAppPurchasePriceSchedules/#{schedule.fetch("id")}/manualPrices?filter[territory]=USA&include=inAppPurchasePricePoint&limit=200")
+    today = Date.today
+    upcoming_or_current = response.fetch("data").select do |price|
+      ending = price.dig("attributes", "endDate")
+      ending.nil? || Date.parse(ending) > today
+    end
+    active = upcoming_or_current.select do |price|
+      starting = price.dig("attributes", "startDate")
+      starting.nil? || Date.parse(starting) <= today
+    end
+    matches = ->(price) { price.dig("relationships", "inAppPurchasePricePoint", "data", "id") == point.fetch("id") }
+    if active.length == 1 && active.all?(&matches) && upcoming_or_current.all?(&matches) && !response.dig("links", "next")
+      puts "PRICE_VERIFIED #{definition[:id]} active USA=$#{definition[:price]} state=#{state}"
+    else
+      issues << "#{definition[:id]} assigned price or future schedule does not match target; review manually"
+    end
+  elsif APPLY
     create_price_schedule(client, item.fetch("id"), point.fetch("id"))
-    puts "PRICE_SCHEDULE_CREATED #{definition[:id]} $#{definition[:price]}"
+    puts "PRICE_SCHEDULE_CREATED #{definition[:id]} $#{definition[:price]} (rerun read-only audit)"
+  else
+    issues << "#{definition[:id]} has no price schedule"
   end
 end
+
+abort("IAP audit unresolved:\n- #{issues.join("\n- ")}") unless issues.empty?

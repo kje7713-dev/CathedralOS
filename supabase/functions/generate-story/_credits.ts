@@ -5,8 +5,8 @@
 // by the iOS client are IGNORED. The server always recomputes cost from
 // generationLengthMode.
 //
-// Free-tier defaults:
-//   monthly_credit_allowance  = 10  (matches StoreKitPlan.free.monthlyCreditAllowance)
+// One-time introductory credit defaults:
+//   monthly_credit_allowance  = 10  (legacy column; never replenished)
 //   purchased_credit_balance  = 0
 //
 // Cost table (mirrors GenerationLengthMode.creditCost on iOS — keep in sync):
@@ -191,44 +191,10 @@ export class SupabaseCreditStore implements CreditStore {
   }
 
   async loadOrDefault(userId: string): Promise<UserEntitlement> {
-    const { data, error } = await this.db
-      .from("user_entitlements")
-      .select("*")
-      .eq("user_id", userId)
-      .single();
-
-    if (!error && data) {
-      return normalizeUserEntitlement(data as Record<string, unknown>);
-    }
-
-    // No row or error — upsert a free-tier default.
-    const defaultEntitlement: Omit<UserEntitlement, "updated_at"> = {
-      user_id: userId,
-      plan_name: "free",
-      is_pro: false,
-      monthly_credit_allowance: FREE_TIER_MONTHLY_ALLOWANCE,
-      purchased_credit_balance: 0,
-      current_period_start: null,
-      current_period_end: null,
-      entitlement_source: "monthly_grant",
-    };
-
-    const { data: upserted, error: upsertError } = await this.db
-      .from("user_entitlements")
-      .upsert(defaultEntitlement, { onConflict: "user_id" })
-      .select("*")
-      .single();
-
-    if (upsertError || !upserted) {
-      // Fallback: return an in-memory default so the request can still be evaluated.
-      console.error("user_entitlements upsert error:", upsertError);
-      return {
-        ...defaultEntitlement,
-        updated_at: new Date().toISOString(),
-      };
-    }
-
-    return normalizeUserEntitlement(upserted as Record<string, unknown>);
+    const { data, error } = await this.db.rpc("ensure_intro_credit_entitlement", { p_user_id: userId });
+    const row = Array.isArray(data) ? data[0] : data;
+    if (error || !row) throw new Error("Could not load authoritative credit balance");
+    return normalizeUserEntitlement(row as Record<string, unknown>);
   }
 
   async charge(

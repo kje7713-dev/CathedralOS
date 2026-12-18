@@ -9,7 +9,7 @@
 
 ## Overview
 
-CathedralOS uses StoreKit 2 to manage in-app purchases and subscription state. This document describes:
+StoryDonkey uses StoreKit 2 only for new consumable credit purchases. Existing subscription metadata is legacy history. New accounts receive 10 non-renewing introductory credits. This document describes:
 
 1. Which products are offered
 2. How client-side entitlement state is derived
@@ -27,7 +27,6 @@ Product IDs are defined centrally in `StoreKitProductIDs.swift` (iOS) and `_prod
 
 | Product ID | Type | Description | Credits Granted |
 |---|---|---|---|
-| `cathedralos.pro.monthly` | Auto-renewing subscription | Monthly Pro plan | 100 monthly credits |
 | `cathedralos.credits.small` | Consumable | Small credit pack | 20 purchased credits |
 | `cathedralos.credits.medium` | Consumable | Medium credit pack | 60 purchased credits |
 | `cathedralos.credits.large` | Consumable | Large credit pack | 150 purchased credits |
@@ -37,12 +36,11 @@ Product IDs are defined centrally in `StoreKitProductIDs.swift` (iOS) and `_prod
 
 ---
 
-## Plans and Credit Allowances
+## Account credit allowances
 
-| Plan | Monthly Credits | Source |
+| Account | One-time credits | Source |
 |---|---|---|
 | Free | 10 | Default (no purchase) |
-| Pro | 100 | Active `cathedralos.pro.monthly` subscription |
 
 One-time credit packs add to the purchased credit balance regardless of plan. Purchased credits do not expire until consumed.
 
@@ -223,8 +221,7 @@ certificate chain, then calls an idempotent database reconciliation function.
 2. Set `APP_STORE_APPLE_ID` for production verification.
 
 3. Notification types are routed as follows:
-   - `SUBSCRIBED` / `DID_RENEW` → apply subscription entitlement
-   - `EXPIRED` / `DID_FAIL_TO_RENEW` → revoke subscription, downgrade to free tier
+   - Historical subscription events are acknowledged but cannot grant or replenish credits.
    - `REFUND` / `REVOKE` → remove granted credits, revoke entitlement
    - `DID_CHANGE_RENEWAL_STATUS` → log only (no immediate action needed)
 

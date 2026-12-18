@@ -10,6 +10,7 @@ import {
   computeMaxChargeCredits,
   getEnabledPricedModelByProviderModel,
   snapshotPricing,
+  DEFAULT_PRICING,
   SupabaseGenerationModelStore,
   type GenerationModel,
 } from "../generate-story/_generation_models.ts";
@@ -1245,9 +1246,7 @@ export function integratedStageExecutionConfig(model: GenerationModel): Integrat
   return {
     model,
     serviceTier,
-    billingModel: serviceTier === "fast"
-      ? { ...model, billing_multiplier: model.billing_multiplier * 2 }
-      : model,
+    billingModel: model,
     outputLimit: model.provider_model === INTEGRATED_EXTRACTION_PROVIDER_MODEL
       ? INTEGRATED_EXTRACTION_OUTPUT_BUDGET
       : outlineOutputTokenBudget(model),
@@ -1278,9 +1277,14 @@ export function estimateOutlinePlanningCost(
     uncachedInputTokens: input,
     cachedInputTokens: 0,
     cacheWriteInputTokens: 0,
-    outputTokens: output,
+    outputTokens: output > 0 && !delegated && integratedStageExecutionConfig(stageModel).serviceTier === "fast"
+      ? Math.max(128_000, output)
+      : output,
     toolCostUsd: 0,
-  }, snapshotPricing(stageModel));
+  }, snapshotPricing(stageModel, DEFAULT_PRICING, {
+    serviceTier: integratedStageExecutionConfig(stageModel).serviceTier ?? "default",
+    inputTokens: input,
+  }));
   if (delegated && request.planningPath !== INTEGRATED_BLUEPRINT_PATH) {
     if (delegated.metadata.id === FOUR_STAGE_PACKAGING_MODEL) {
       const creativeOutput = fourStageCreativeBudget(delegated.creative);
