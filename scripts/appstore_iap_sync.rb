@@ -74,6 +74,21 @@ def create_price_schedule(client, iap_id, point_id)
   })
 end
 
+def active_price_schedule_matches?(client, schedule_id, point_id)
+  response = client.request("get", "/v1/inAppPurchasePriceSchedules/#{schedule_id}/manualPrices?filter[territory]=USA&include=inAppPurchasePricePoint&limit=200")
+  today = Date.today
+  upcoming_or_current = response.fetch("data").select do |price|
+    ending = price.dig("attributes", "endDate")
+    ending.nil? || Date.parse(ending) > today
+  end
+  active = upcoming_or_current.select do |price|
+    starting = price.dig("attributes", "startDate")
+    starting.nil? || Date.parse(starting) <= today
+  end
+  matches = ->(price) { price.dig("relationships", "inAppPurchasePricePoint", "data", "id") == point_id }
+  active.length == 1 && active.all?(&matches) && upcoming_or_current.all?(&matches) && !response.dig("links", "next")
+end
+
 client = ASCClient.new
 app_response = client.request("get", "/v1/apps?filter[bundleId]=#{URI.encode_www_form_component(APP_IDENTIFIER)}")
 app = app_response.fetch("data").first or raise "No App Store Connect app found for #{APP_IDENTIFIER}"
@@ -136,19 +151,11 @@ PRODUCTS.each do |definition|
   if schedule
     # A matching price point is not proof it is active. Inspect the actual
     # USA schedule; also flag future prices different from the approved price.
-    response = client.request("get", "/v1/inAppPurchasePriceSchedules/#{schedule.fetch("id")}/manualPrices?filter[territory]=USA&include=inAppPurchasePricePoint&limit=200")
-    today = Date.today
-    upcoming_or_current = response.fetch("data").select do |price|
-      ending = price.dig("attributes", "endDate")
-      ending.nil? || Date.parse(ending) > today
-    end
-    active = upcoming_or_current.select do |price|
-      starting = price.dig("attributes", "startDate")
-      starting.nil? || Date.parse(starting) <= today
-    end
-    matches = ->(price) { price.dig("relationships", "inAppPurchasePricePoint", "data", "id") == point.fetch("id") }
-    if active.length == 1 && active.all?(&matches) && upcoming_or_current.all?(&matches) && !response.dig("links", "next")
+    if active_price_schedule_matches?(client, schedule.fetch("id"), point.fetch("id"))
       puts "PRICE_VERIFIED #{definition[:id]} active USA=$#{definition[:price]} state=#{state}"
+    elsif APPLY
+      create_price_schedule(client, item.fetch("id"), point.fetch("id"))
+      puts "PRICE_SCHEDULE_UPDATED #{definition[:id]} $#{definition[:price]} (rerun read-only audit)"
     else
       issues << "#{definition[:id]} assigned price or future schedule does not match target; review manually"
     end
