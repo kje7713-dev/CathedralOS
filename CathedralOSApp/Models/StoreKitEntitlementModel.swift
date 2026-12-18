@@ -1,10 +1,7 @@
 import Foundation
 
 // MARK: - StoreKitPlan
-// Legacy compatibility projection. StoryDonkey now sells consumable credits
-// only; subscription plans are no longer offered to new customers. The
-// legacy values remain decodable so existing account snapshots do not lose
-// information during upgrade.
+// The subscription plan the user is currently entitled to.
 
 enum StoreKitPlan: String, Equatable {
     case free = "Free"
@@ -13,10 +10,11 @@ enum StoreKitPlan: String, Equatable {
     /// Human-readable display name.
     var displayName: String { rawValue }
 
-    /// Legacy recurring allowance. Always zero for the consumable model.
+    /// Monthly credit allowance for this plan.
     var monthlyCreditAllowance: Double {
         switch self {
-        case .free, .pro: return 0
+        case .free: return 10
+        case .pro:  return 100
         }
     }
 }
@@ -32,20 +30,19 @@ struct StoreKitEntitlementState: Equatable {
 
     // MARK: Core fields
 
-    /// Legacy plan field retained for migration compatibility.
+    /// The user's current subscription plan.
     let plan: StoreKitPlan
 
-    /// Legacy subscription flag. New purchases never set this value.
+    /// Whether the user holds an active Pro subscription.
     let isPro: Bool
 
-    /// Legacy balance bucket retained for server compatibility. It is not
-    /// replenished; new accounts receive a one-time introductory grant.
+    /// Monthly generation credit allowance for the current plan.
     let monthlyCreditAllowance: Double
 
     /// Credits purchased via one-time credit packs (non-expiring until consumed).
     let purchasedCreditBalance: Double
 
-    /// Legacy subscription expiry. Always nil for current consumable purchases.
+    /// When the active subscription expires, or `nil` for free / one-time purchases.
     let entitlementExpiresAt: Date?
 
     /// When this entitlement was last computed from StoreKit transactions.
@@ -53,7 +50,7 @@ struct StoreKitEntitlementState: Equatable {
 
     // MARK: Computed
 
-    /// Total credits available. The backend remains authoritative.
+    /// Total credits available: monthly allowance + purchased packs.
     var totalAvailableCredits: Double {
         monthlyCreditAllowance + purchasedCreditBalance
     }

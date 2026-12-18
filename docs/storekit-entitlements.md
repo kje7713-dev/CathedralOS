@@ -9,15 +9,14 @@
 
 ## Overview
 
-CathedralOS uses StoreKit 2 for consumable credit purchases. There are no new
-subscriptions or recurring free-credit grants. This document describes:
+CathedralOS uses StoreKit 2 to manage in-app purchases and subscription state. This document describes:
 
 1. Which products are offered
 2. How client-side entitlement state is derived
 3. The authority model (iOS client vs. backend)
 4. Backend server-side validation flow
 5. Required Apple and Supabase configuration
-6. App Store Server Notifications (operator blocker until signed-notification handling lands)
+6. App Store Server Notifications (planned)
 7. How to test purchases locally
 
 ---
@@ -28,21 +27,22 @@ Product IDs are defined centrally in `StoreKitProductIDs.swift` (iOS) and `_prod
 
 | Product ID | Type | Description | Credits Granted |
 |---|---|---|---|
+| `cathedralos.pro.monthly` | Auto-renewing subscription | Monthly Pro plan | 100 monthly credits |
 | `cathedralos.credits.small` | Consumable | Small credit pack | 20 purchased credits |
 | `cathedralos.credits.medium` | Consumable | Medium credit pack | 60 purchased credits |
 | `cathedralos.credits.large` | Consumable | Large credit pack | 150 purchased credits |
 | `cathedralos.credits.xlarge` | Consumable | Extra-large credit pack | 400 purchased credits |
 
-> Verify these IDs, Consumable type, and localized prices in App Store Connect before submission.
+> Replace these placeholder IDs with your real App Store Connect product IDs before submission.
 
 ---
 
 ## Plans and Credit Allowances
 
-Every new account receives one 10-credit introductory grant. It is not monthly,
-does not replenish, and is never granted again. Purchased credits do not expire
-until consumed. Legacy entitlement columns and historical subscription rows are
-retained for existing customer records but are not used to offer new plans.
+| Plan | Monthly Credits | Source |
+|---|---|---|
+| Free | 10 | Default (no purchase) |
+| Pro | 100 | Active `cathedralos.pro.monthly` subscription |
 
 One-time credit packs add to the purchased credit balance regardless of plan. Purchased credits do not expire until consumed.
 
@@ -86,12 +86,12 @@ Credit costs per generation length:
 ### Validation flow
 
 ```
-User taps "Buy Credits"
+User taps "Subscribe" / "Buy Credits"
   └─ PaywallView.attemptPurchase(product)
        └─ StoreKitEntitlementService.purchase(product)
             └─ product.purchase() → VerificationResult<Transaction>
                  └─ .verified(transaction):
-                      ├─ refreshEntitlement()        ← backend credit balance is authoritative
+                      ├─ refreshEntitlement()        ← subscription UI projection only
                       ├─ canonical transaction processor:
                       │    ├─ validateWithBackend([transaction])
                       │    └─ BackendStoreKitValidationService.validateTransactions([tx])
@@ -116,7 +116,7 @@ User taps "Restore Purchases"
             └─ each verified transaction uses the same canonical processor
                  ├─ backend grant (idempotent, including already_applied)
                  └─ finish only after success
-       └─ refreshEntitlement() (consumables are not current entitlements)
+       └─ refreshEntitlement() for subscription UI projection
 
 Backend validation failure:
   ├─ network/transient server failure → leave transaction unfinished;
@@ -142,7 +142,7 @@ balance message and can refresh later.
 The iOS client derives entitlement state from StoreKit 2 locally verified transactions.
 
 - Provides **fast UI feedback** after purchase
-- Projects verified transaction state locally for responsive UI
+- Projects subscription state locally for responsive UI
 - Does not reconstruct consumable credit balances from `Transaction.currentEntitlements`
 - Can be bypassed by a determined user (jailbreak, network proxy, etc.)
 - **Must NOT be trusted for billing enforcement**
@@ -232,13 +232,19 @@ The `app-store-server-notification` Edge Function endpoint exists as a stub.
 
 To test purchases without real money:
 
-1. **TestFlight:** Use Sandbox Apple IDs for TestFlight purchase testing. No real charge is made.
-2. **Transaction manager:** Use Xcode's StoreKit transaction tools on a Mac-hosted
-   build to inspect and control transaction state during development.
-3. **Backend:** Set `APP_STORE_ENVIRONMENT=Sandbox` when using Sandbox transactions.
+1. **StoreKit configuration file**: Add a `.storekit` configuration file to the project and select it in the scheme's "Run > Options > StoreKit Configuration" setting.
+2. **Xcode Simulator**: StoreKit transactions in the Simulator use the local configuration file; no Apple ID or payment required.
+3. **TestFlight**: Use Sandbox Apple IDs for TestFlight purchase testing. No real charge is made.
+4. **Transaction manager**: Use Xcode's "Debug > StoreKit > Manage Transactions" to inspect and control transaction state during development.
+5. **Backend**: Set `APP_STORE_ENVIRONMENT=Sandbox` when using Sandbox transactions.
 
-No checked-in `.storekit` fixture currently exists; product metadata and localized
-prices therefore require App Store Connect and TestFlight verification.
+### Suggested StoreKit configuration file location
+
+```
+CathedralOSApp/Configuration/StoreKitConfig.storekit
+```
+
+Add the product IDs from `StoreKitProductIDs.swift` to the configuration file.
 
 ---
 
@@ -262,11 +268,11 @@ prices therefore require App Store Connect and TestFlight verification.
 | `StoreKitEntitlementModel.swift` | `StoreKitEntitlementState`, `StoreKitPlan` |
 | `StoreKitEntitlementService.swift` | Purchase, restore, transaction listener, backend validation call |
 | `StoreKitValidationService.swift` | Protocol + backend HTTP service + stub |
-| `PaywallView.swift` | Buy credit pack and restore UI |
+| `PaywallView.swift` | Subscribe, buy credit pack, restore UI |
 | `StoreKitEntitlementTests.swift` | Unit tests (no live App Store calls) |
 | `StoreKitServerValidationTests.swift` | Unit tests for backend validation flow |
 | `UsageLimitService.swift` | Backend credit-state application remains the production credit authority |
-| `AccountView.swift` | Credit section, restore action, paywall sheet |
+| `AccountView.swift` | Subscription section, restore action, paywall sheet |
 | `CathedralOSApp.swift` | Starts transaction listener at launch |
 | `sync-storekit-entitlement/index.ts` | Edge Function: validates transaction + applies grant |
 | `sync-storekit-entitlement/_product_map.ts` | Backend product → entitlement mapping |

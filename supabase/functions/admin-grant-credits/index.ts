@@ -66,7 +66,7 @@ async function loadOrCreateEntitlement(
     purchased_credit_balance: 0,
     current_period_start: null,
     current_period_end: null,
-    entitlement_source: "admin_adjustment",
+    entitlement_source: "monthly_grant",
   };
 
   const { data: upserted, error: upsertError } = await adminClient

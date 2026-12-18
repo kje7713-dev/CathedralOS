@@ -32,8 +32,7 @@ The reviewer can create a project, add story material, sign in with Apple, and u
 the generation flow after backend configuration is available. Generated writing is
 requested through the StoryDonkey backend; the OpenAI credential is never shipped
 in the app. The Account area includes Diagnostics, Restore Purchases, and account
-deletion. Consumable credit purchases are handled through StoreKit. There are
-no new subscription or premium-membership requirements.
+deletion. Subscription and credit purchases are handled through StoreKit.
 
 App Review access is documented in
 [`app-review-access-howto.md`](app-review-access-howto.md). The reviewer signs in
@@ -45,15 +44,16 @@ never in this repository. Status: **NEEDS OPERATOR**.
 
 | Product ID | Type | Draft display meaning |
 |---|---|---|
+| `cathedralos.pro.monthly` | Auto-renewable subscription | Monthly Pro plan; 100 monthly credits |
 | `cathedralos.credits.small` | Consumable | Small credit pack; 20 credits |
 | `cathedralos.credits.medium` | Consumable | Medium credit pack; 60 credits |
 | `cathedralos.credits.large` | Consumable | Large credit pack; 150 credits |
 | `cathedralos.credits.xlarge` | Consumable | Extra-large credit pack; 400 credits |
 
-Approved target App Store Connect price points: small **$0.99**, medium **$2.99**,
-large **$6.99**, extra-large **$14.99**. Configure and verify product names,
-localized prices, availability, and review screenshots in App Store Connect:
-**NEEDS OPERATOR**. Do not assume these targets match the live catalog.
+Approved App Store Connect price points: Pro monthly **$4.99**, small **$0.99**,
+medium **$2.99**, large **$6.99**, extra-large **$14.99**. Configure and verify
+product names, prices, availability, review screenshots, and subscription group
+settings in App Store Connect: **NEEDS OPERATOR**.
 
 ## Age rating and content declaration — proposed values
 

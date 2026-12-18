@@ -61,7 +61,6 @@ export interface BillableProviderResult {
   reasoningTokens?: number | null;
   providerCostUsd?: number | null;
   providerCostTicks?: number | null;
-  effectiveServiceTier?: "default" | "fast" | null;
 }
 
 export type ProviderAttemptMetadataRecorder = (
@@ -297,7 +296,6 @@ function providerAttemptResponseMetadata(
       cachedInputTokens: providerResult.cachedInputTokens,
       cacheWriteInputTokens: providerResult.cacheWriteInputTokens,
       finishReason: providerResult.finishReason ?? null,
-      effectiveServiceTier: providerResult.effectiveServiceTier ?? "default",
       toolCostUsd: providerResult.toolCostUsd,
       ...(providerResult.reasoningTokens != null ? { reasoningTokens: providerResult.reasoningTokens } : {}),
       ...(providerResult.providerCostUsd != null ? { providerCostUsd: providerResult.providerCostUsd } : {}),
@@ -311,7 +309,6 @@ function providerAttemptResponseMetadata(
       cachedInputTokens: providerResult.cachedInputTokens,
       cacheWriteInputTokens: providerResult.cacheWriteInputTokens,
       finishReason: providerResult.finishReason ?? null,
-      effectiveServiceTier: providerResult.effectiveServiceTier ?? "default",
       toolCostUsd: providerResult.toolCostUsd,
       ...(providerResult.reasoningTokens != null ? { reasoningTokens: providerResult.reasoningTokens } : {}),
       ...(providerResult.providerCostUsd != null ? { providerCostUsd: providerResult.providerCostUsd } : {}),
@@ -461,11 +458,7 @@ export async function runBillableLLM<T>(
       inputLimit,
     );
   }
-  let pricing = snapshotPricing(
-    req.model,
-    undefined,
-    req.providerOptions?.serviceTier ?? "default",
-  );
+  const pricing = snapshotPricing(req.model);
   let attemptKey = req.usageContext.providerAttemptKey ??
     `${req.usageContext.idempotencyKey ?? crypto.randomUUID()}:attempt:1`;
   let attemptID: string | null = null;
@@ -592,16 +585,7 @@ export async function runBillableLLM<T>(
     reasoningTokens: llmResponse.reasoningTokens ?? null,
     providerCostUsd: llmResponse.providerCostUsd ?? null,
     providerCostTicks: llmResponse.providerCostTicks ?? null,
-    effectiveServiceTier: llmResponse.effectiveServiceTier ?? "default",
   };
-  // Provider downgrades are settled at the effective tier. A returned Fast
-  // tier must have model-specific verified rates; snapshotPricing fails closed
-  // instead of silently charging Standard rates.
-  pricing = snapshotPricing(
-    req.model,
-    undefined,
-    providerResult.effectiveServiceTier === "fast" ? "fast" : "default",
-  );
   const totalProviderInput = Math.max(0, providerResult.inputTokens ?? 0);
   const providerCached = Math.max(0, providerResult.cachedInputTokens ?? 0);
   const providerCacheWrite = Math.max(0, providerResult.cacheWriteInputTokens ?? 0);

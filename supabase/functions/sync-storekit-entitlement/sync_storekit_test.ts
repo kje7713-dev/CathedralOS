@@ -25,12 +25,29 @@ import {
   type ConsumableGrant,
   getProductGrant,
   isConsumableProduct,
+  isSubscriptionProduct,
+  SUBSCRIPTION_PRODUCT_IDS,
+  type SubscriptionGrant,
 } from "./_product_map.ts";
 import { decodeJWSPayload } from "./_apple_api.ts";
 
 // =============================================================================
 // Product map tests
 // =============================================================================
+
+Deno.test("PRODUCT_MAP: pro.monthly is a subscription", () => {
+  const grant = getProductGrant("cathedralos.pro.monthly");
+  assertExists(grant);
+  assertEquals(grant.type, "subscription");
+});
+
+Deno.test("PRODUCT_MAP: pro.monthly subscription grant has correct fields", () => {
+  const grant = getProductGrant("cathedralos.pro.monthly") as SubscriptionGrant;
+  assertExists(grant);
+  assertEquals(grant.planName, "pro");
+  assertEquals(grant.isPro, true);
+  assertEquals(grant.monthlyCreditAllowance, 100);
+});
 
 Deno.test("PRODUCT_MAP: credits.small is a consumable with 20 credits", () => {
   const grant = getProductGrant("cathedralos.credits.small") as ConsumableGrant;
@@ -56,9 +73,7 @@ Deno.test("PRODUCT_MAP: credits.large is a consumable with 150 credits", () => {
 });
 
 Deno.test("PRODUCT_MAP: credits.xlarge is a consumable with 400 credits", () => {
-  const grant = getProductGrant(
-    "cathedralos.credits.xlarge",
-  ) as ConsumableGrant;
+  const grant = getProductGrant("cathedralos.credits.xlarge") as ConsumableGrant;
   assertExists(grant);
   assertEquals(grant.type, "consumable");
   assertEquals(grant.creditAmount, 400);
@@ -69,16 +84,34 @@ Deno.test("PRODUCT_MAP: unknown product returns null", () => {
   assertEquals(grant, null);
 });
 
+Deno.test("PRODUCT_MAP: isSubscriptionProduct returns true for pro.monthly", () => {
+  assertEquals(isSubscriptionProduct("cathedralos.pro.monthly"), true);
+});
+
+Deno.test("PRODUCT_MAP: isSubscriptionProduct returns false for credit pack", () => {
+  assertEquals(isSubscriptionProduct("cathedralos.credits.small"), false);
+});
+
 Deno.test("PRODUCT_MAP: isConsumableProduct returns true for credits.small", () => {
   assertEquals(isConsumableProduct("cathedralos.credits.small"), true);
 });
 
-Deno.test("PRODUCT_MAP: ALL_PRODUCT_IDS contains only four consumable packs", () => {
-  assertEquals(ALL_PRODUCT_IDS.length, 4);
+Deno.test("PRODUCT_MAP: isConsumableProduct returns false for subscription", () => {
+  assertEquals(isConsumableProduct("cathedralos.pro.monthly"), false);
+});
+
+Deno.test("PRODUCT_MAP: ALL_PRODUCT_IDS contains all five products", () => {
+  assertEquals(ALL_PRODUCT_IDS.length, 5);
+  assertEquals(ALL_PRODUCT_IDS.includes("cathedralos.pro.monthly"), true);
   assertEquals(ALL_PRODUCT_IDS.includes("cathedralos.credits.small"), true);
   assertEquals(ALL_PRODUCT_IDS.includes("cathedralos.credits.medium"), true);
   assertEquals(ALL_PRODUCT_IDS.includes("cathedralos.credits.large"), true);
   assertEquals(ALL_PRODUCT_IDS.includes("cathedralos.credits.xlarge"), true);
+});
+
+Deno.test("PRODUCT_MAP: SUBSCRIPTION_PRODUCT_IDS contains only pro.monthly", () => {
+  assertEquals(SUBSCRIPTION_PRODUCT_IDS.length, 1);
+  assertEquals(SUBSCRIPTION_PRODUCT_IDS[0], "cathedralos.pro.monthly");
 });
 
 Deno.test("PRODUCT_MAP: CONSUMABLE_PRODUCT_IDS contains four credit packs", () => {
@@ -191,12 +224,21 @@ Deno.test("IDEMPOTENCY: same transaction ID should be rejected on second apply",
 });
 
 // =============================================================================
-// Legacy subscription payloads are rejected by the consumable-only model
+// Subscription expiry logic (unit-level)
 // =============================================================================
 
-Deno.test("PRODUCT_MAP: legacy subscription product is not purchasable", () => {
-  assertEquals(getProductGrant("cathedralos.pro.monthly"), null);
-  assertEquals(isConsumableProduct("cathedralos.pro.monthly"), false);
+Deno.test("SUBSCRIPTION: active subscription has future expiresDate", () => {
+  const futureMs = Date.now() + 30 * 24 * 60 * 60 * 1000;
+  const payload = { expiresDate: futureMs };
+  const isActive = payload.expiresDate > Date.now();
+  assertEquals(isActive, true);
+});
+
+Deno.test("SUBSCRIPTION: expired subscription has past expiresDate", () => {
+  const pastMs = Date.now() - 1000;
+  const payload = { expiresDate: pastMs };
+  const isActive = payload.expiresDate > Date.now();
+  assertEquals(isActive, false);
 });
 
 // =============================================================================

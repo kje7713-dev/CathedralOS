@@ -67,7 +67,7 @@ protocol UsageLimitServiceProtocol: AnyObject {
 // UserDefaults-backed implementation of `UsageLimitServiceProtocol`.
 // Manages a local `GenerationCreditState` snapshot; no network calls.
 //
-// Legacy reset keys are retained for migration compatibility; consumable credit state is never reset automatically.
+// State is reset automatically when `resetDate` has passed.
 // Credits are decremented on successful generation only — failures are not charged.
 //
 // Backend note: when a real backend entitlement endpoint is available, replace or
@@ -153,11 +153,26 @@ final class LocalUsageLimitService: UsageLimitServiceProtocol {
     func applyBackendCreditState(_ state: BackendCreditState) {
         resetIfNeeded()
         let existing = load()
+        // Parse currentPeriodEnd as a Date for the reset date, preserving the
+        // existing reset date when the backend does not return one.
+        var resetDate = existing.resetDate
+        if let periodEndString = state.currentPeriodEnd {
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = iso.date(from: periodEndString) {
+                resetDate = date
+            } else {
+                let basic = ISO8601DateFormatter()
+                if let date = basic.date(from: periodEndString) {
+                    resetDate = date
+                }
+            }
+        }
         save(
             availableCredits: state.availableCredits,
             monthlyCount: existing.monthlyGenerationCount,
             monthlyBudgetUsed: existing.monthlyOutputBudgetUsed,
-            resetDate: existing.resetDate,
+            resetDate: resetDate,
             planName: state.planName,
             source: .backend
         )
@@ -196,9 +211,21 @@ final class LocalUsageLimitService: UsageLimitServiceProtocol {
         )
     }
 
-    /// Legacy no-op. Consumable balances never reset or replenish automatically.
+    /// Resets monthly counters and replenishes credits if `resetDate` has passed.
     private func resetIfNeeded(now: Date = Date()) {
-        _ = now
+        let storedResetDate = defaults.object(forKey: Key.resetDate) as? Date ?? now
+        guard now >= storedResetDate else { return }
+
+        let planName = defaults.string(forKey: Key.planName) ?? "Free"
+        let fresh = GenerationCreditState.localDefault(now: now)
+        save(
+            availableCredits: fresh.availableCredits,
+            monthlyCount: 0,
+            monthlyBudgetUsed: 0,
+            resetDate: fresh.resetDate,
+            planName: planName,
+            source: .local
+        )
     }
 
     private func load() -> GenerationCreditState {
