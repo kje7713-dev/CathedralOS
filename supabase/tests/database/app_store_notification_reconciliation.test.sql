@@ -1,0 +1,123 @@
+begin;
+select plan(13);
+
+-- Refund/reversal fixtures prove notification UUID idempotency and bounded
+-- purchased-credit reconciliation without touching a production account.
+insert into auth.users (id, aud, role, email)
+values ('00000000-0000-4000-8000-000000009701', 'authenticated', 'authenticated', 'pr970-notifications@example.invalid')
+on conflict (id) do nothing;
+
+insert into public.user_entitlements (
+  user_id, plan_name, is_pro, monthly_credit_allowance,
+  purchased_credit_balance, entitlement_source
+) values (
+  '00000000-0000-4000-8000-000000009701', 'free', false, 10, 60, 'storekit_receipt'
+);
+
+insert into public.app_store_transactions (
+  user_id, transaction_id, original_transaction_id, product_id,
+  environment, type, credited_amount
+) values (
+  '00000000-0000-4000-8000-000000009701', 'notif-credit-tx', 'notif-credit-tx',
+  'cathedralos.credits.medium', 'Sandbox', 'Consumable', 60
+);
+
+select is(
+  (select reconciliation_status from public.reconcile_app_store_notification(
+    'notif-refund-1', 'REFUND', null, 'notif-credit-tx', 'Sandbox'
+  )),
+  'applied', 'refund applies once'
+);
+select is(
+  (select purchased_credit_balance from public.user_entitlements
+   where user_id = '00000000-0000-4000-8000-000000009701'),
+  0, 'refund cannot make the purchased balance negative'
+);
+select is(
+  (select reconciliation_status from public.reconcile_app_store_notification(
+    'notif-refund-1', 'REFUND', null, 'notif-credit-tx', 'Sandbox'
+  )),
+  'already_applied', 'same notification UUID is idempotent'
+);
+select is(
+  (select reconciliation_status from public.reconcile_app_store_notification(
+    'notif-refund-2', 'REFUND', null, 'notif-credit-tx', 'Sandbox'
+  )),
+  'already_applied', 'duplicate refund meaning is idempotent across UUIDs'
+);
+select is(
+  (select reconciliation_status from public.reconcile_app_store_notification(
+    'notif-reversal-1', 'REFUND_REVERSED', null, 'notif-credit-tx', 'Sandbox'
+  )),
+  'applied', 'refund reversal restores the amount actually clawed back'
+);
+select is(
+  (select purchased_credit_balance from public.user_entitlements
+   where user_id = '00000000-0000-4000-8000-000000009701'),
+  60, 'refund reversal restores purchased credits'
+);
+select is(
+  (select reconciliation_status from public.reconcile_app_store_notification(
+    'notif-unknown', 'REFUND', null, 'missing-transaction', 'Sandbox'
+  )),
+  'transaction_not_found', 'unknown transactions remain retryable'
+);
+select is(
+  (select reconciliation_status from public.reconcile_app_store_notification(
+    'notif-test-1', 'TEST', null, null, 'Sandbox'
+  )),
+  'acknowledged', 'summary/test notifications are durably acknowledged'
+);
+select is(
+  (select reconciliation_status from public.reconcile_app_store_notification(
+    'notif-test-1', 'TEST', null, null, 'Sandbox'
+  )),
+  'already_applied', 'summary/test notification UUIDs are idempotent'
+);
+
+insert into public.user_entitlements (
+  user_id, plan_name, is_pro, monthly_credit_allowance,
+  purchased_credit_balance, entitlement_source, app_store_latest_transaction_id
+) values (
+  '00000000-0000-4000-8000-000000009701', 'pro', true, 100, 0,
+  'storekit_receipt', 'notif-subscription-tx'
+)
+on conflict (user_id) do update set
+  plan_name = excluded.plan_name,
+  is_pro = excluded.is_pro,
+  monthly_credit_allowance = excluded.monthly_credit_allowance,
+  app_store_latest_transaction_id = excluded.app_store_latest_transaction_id;
+
+insert into public.app_store_transactions (
+  user_id, transaction_id, original_transaction_id, product_id,
+  environment, type, credited_amount
+) values (
+  '00000000-0000-4000-8000-000000009701', 'notif-subscription-tx', 'notif-subscription-tx',
+  'cathedralos.pro.monthly', 'Sandbox', 'Auto-Renewable Subscription', null
+);
+
+select is(
+  (select reconciliation_status from public.reconcile_app_store_notification(
+    'notif-sub-refund', 'REFUND', null, 'notif-subscription-tx', 'Sandbox'
+  )),
+  'applied', 'subscription refund is acknowledged'
+);
+select is(
+  (select is_pro from public.user_entitlements
+   where user_id = '00000000-0000-4000-8000-000000009701'),
+  false, 'subscription refund removes the active Pro projection'
+);
+select is(
+  (select reconciliation_status from public.reconcile_app_store_notification(
+    'notif-sub-reversal', 'REFUND_REVERSED', null, 'notif-subscription-tx', 'Sandbox'
+  )),
+  'applied', 'subscription refund reversal is acknowledged'
+);
+select is(
+  (select is_pro from public.user_entitlements
+   where user_id = '00000000-0000-4000-8000-000000009701'),
+  true, 'subscription refund reversal restores the Pro projection'
+);
+
+select * from finish();
+rollback;

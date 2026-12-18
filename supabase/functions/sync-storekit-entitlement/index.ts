@@ -1,4 +1,5 @@
 import { normalizeUserEntitlement } from "../generate-story/_credits.ts";
+import { isLocalUnverifiedFixtureAllowed } from "./_validation_policy.ts";
 // =============================================================================
 // index.ts — sync-storekit-entitlement Supabase Edge Function
 //
@@ -219,6 +220,7 @@ async function handleValidateTransaction(
   // deno-lint-ignore no-explicit-any
   adminClient: any,
 ): Promise<Response> {
+  const supabaseURL = Deno.env.get("SUPABASE_URL") ?? "";
   // 1. Extract transaction ID from the JWS payload OR from the raw field.
   let transactionId: string | null = null;
   let jwsPayload: Record<string, unknown> | null = null;
@@ -296,25 +298,33 @@ async function handleValidateTransaction(
       );
     }
   } else {
-    // Apple API not yet configured — decode JWS payload directly.
-    // ⚠️ Warning: this path does NOT verify Apple's signature. Configure
-    // APP_STORE_* secrets before production launch.
-    console.warn(
-      "APP_STORE_* secrets not configured. Falling back to unverified JWS decode. " +
-        "Configure secrets before production launch.",
-    );
-    if (!jwsPayload) {
+    // Never accept a client-decoded JWS in a hosted environment. A local
+    // StoreKit fixture may opt in explicitly, but only when Supabase itself is
+    // running on localhost. This keeps mock development useful without making
+    // a missing production Apple credential a silent billing vulnerability.
+    const localFixtureOptIn =
+      Deno.env.get("APP_STORE_ALLOW_UNVERIFIED_TRANSACTIONS") ===
+        "true";
+    if (
+      !isLocalUnverifiedFixtureAllowed(
+        supabaseURL,
+        localFixtureOptIn ? "true" : undefined,
+      ) || !jwsPayload
+    ) {
       return corsResponse(
         JSON.stringify({
           error: "Apple API not configured",
           detail:
             "APP_STORE_KEY_ID, APP_STORE_ISSUER_ID, APP_STORE_PRIVATE_KEY, and " +
             "APP_STORE_BUNDLE_ID must be configured to validate transactions. " +
-            "See docs/storekit-entitlements.md.",
+            "Unverified transaction fixtures are allowed only for local development.",
         }),
         { status: 503 },
       );
     }
+    console.warn(
+      "Using an explicitly enabled local unverified StoreKit fixture.",
+    );
     applePayload = jwsPayload as unknown as AppleTransactionPayload;
   }
 
@@ -369,17 +379,30 @@ async function handleValidateTransaction(
     body.originalTransactionId ?? transactionId;
 
   // 7. Apply the grant.
-  const updatedEntitlement = await applyGrant({
-    userId,
-    grant,
-    applePayload,
-    transactionId,
-    originalTransactionId,
-    productId,
-    environment,
-    adminClient,
-    signedTransactionInfo: body.signedTransactionInfo,
-  });
+  let updatedEntitlement: UserEntitlement;
+  try {
+    updatedEntitlement = await applyGrant({
+      userId,
+      grant,
+      applePayload,
+      transactionId,
+      originalTransactionId,
+      productId,
+      environment,
+      adminClient,
+      signedTransactionInfo: body.signedTransactionInfo,
+    });
+  } catch (error) {
+    console.error("StoreKit entitlement fulfillment failed:", error);
+    return corsResponse(
+      JSON.stringify({
+        error: "Purchase fulfillment is temporarily unavailable",
+        detail:
+          "The transaction remains retryable and was not finished by the client.",
+      }),
+      { status: 503 },
+    );
+  }
 
   return corsResponse(
     JSON.stringify({
@@ -423,6 +446,39 @@ async function applyGrant(params: ApplyGrantParams): Promise<UserEntitlement> {
     signedTransactionInfo,
   } = params;
 
+  if (grant?.type === "consumable") {
+    const appAccountToken = applePayload.appAccountToken &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+          .test(
+            applePayload.appAccountToken,
+          )
+      ? applePayload.appAccountToken
+      : null;
+    const { data, error } = await adminClient.rpc(
+      "apply_consumable_purchase",
+      {
+        p_user_id: userId,
+        p_transaction_id: transactionId,
+        p_original_transaction_id: originalTransactionId,
+        p_product_id: productId,
+        p_environment: environment,
+        p_credits: (grant as ConsumableGrant).creditAmount,
+        p_app_account_token: appAccountToken,
+        p_raw_payload: signedTransactionInfo
+          ? { signedTransactionInfo, decodedPayload: applePayload }
+          : applePayload,
+      },
+    );
+    if (error) throw error;
+    const result = Array.isArray(data) ? data[0] : data;
+    if (!result?.entitlement) {
+      throw new Error("Atomic consumable fulfillment returned no entitlement");
+    }
+    return normalizeUserEntitlement(
+      result.entitlement as Record<string, unknown>,
+    );
+  }
+
   // Load (or create) the current entitlement row.
   const { data: existing } = await adminClient
     .from("user_entitlements")
@@ -433,16 +489,16 @@ async function applyGrant(params: ApplyGrantParams): Promise<UserEntitlement> {
   const current: UserEntitlement = existing
     ? normalizeUserEntitlement(existing as Record<string, unknown>)
     : {
-    user_id: userId,
-    plan_name: "free",
-    is_pro: false,
-    monthly_credit_allowance: FREE_TIER_MONTHLY_ALLOWANCE,
-    purchased_credit_balance: 0,
-    current_period_start: null,
-    current_period_end: null,
-    entitlement_source: "monthly_grant",
-    updated_at: new Date().toISOString(),
-  };
+      user_id: userId,
+      plan_name: "free",
+      is_pro: false,
+      monthly_credit_allowance: FREE_TIER_MONTHLY_ALLOWANCE,
+      purchased_credit_balance: 0,
+      current_period_start: null,
+      current_period_end: null,
+      entitlement_source: "monthly_grant",
+      updated_at: new Date().toISOString(),
+    };
 
   let creditedAmount: number | null = null;
   let upsertPayload: Record<string, unknown>;
@@ -555,7 +611,9 @@ async function applyGrant(params: ApplyGrantParams): Promise<UserEntitlement> {
     console.error("app_store_transactions insert error:", txInsertError);
   }
 
-  return normalizeUserEntitlement((upserted ?? upsertPayload) as Record<string, unknown>);
+  return normalizeUserEntitlement(
+    (upserted ?? upsertPayload) as Record<string, unknown>,
+  );
 }
 
 // ---------------------------------------------------------------------------

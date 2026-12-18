@@ -30,6 +30,7 @@ import {
   type SubscriptionGrant,
 } from "./_product_map.ts";
 import { decodeJWSPayload } from "./_apple_api.ts";
+import { isLocalUnverifiedFixtureAllowed } from "./_validation_policy.ts";
 
 // =============================================================================
 // Product map tests
@@ -73,7 +74,9 @@ Deno.test("PRODUCT_MAP: credits.large is a consumable with 150 credits", () => {
 });
 
 Deno.test("PRODUCT_MAP: credits.xlarge is a consumable with 400 credits", () => {
-  const grant = getProductGrant("cathedralos.credits.xlarge") as ConsumableGrant;
+  const grant = getProductGrant(
+    "cathedralos.credits.xlarge",
+  ) as ConsumableGrant;
   assertExists(grant);
   assertEquals(grant.type, "consumable");
   assertEquals(grant.creditAmount, 400);
@@ -269,4 +272,23 @@ Deno.test("SECURITY: non-revoked transaction passes check", () => {
   const payload = { revocationDate: undefined };
   const isRevoked = !!payload.revocationDate;
   assertEquals(isRevoked, false);
+});
+
+Deno.test("SECURITY: unverified fixtures require explicit localhost opt-in", () => {
+  assertEquals(
+    isLocalUnverifiedFixtureAllowed("http://127.0.0.1:54321", "true"),
+    true,
+  );
+  assertEquals(
+    isLocalUnverifiedFixtureAllowed("http://localhost:54321", "true"),
+    true,
+  );
+  assertEquals(
+    isLocalUnverifiedFixtureAllowed("https://example.supabase.co", "true"),
+    false,
+  );
+  assertEquals(
+    isLocalUnverifiedFixtureAllowed("http://127.0.0.1:54321", undefined),
+    false,
+  );
 });

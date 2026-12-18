@@ -16,7 +16,7 @@ CathedralOS uses StoreKit 2 to manage in-app purchases and subscription state. T
 3. The authority model (iOS client vs. backend)
 4. Backend server-side validation flow
 5. Required Apple and Supabase configuration
-6. App Store Server Notifications (planned)
+6. App Store Server Notifications
 7. How to test purchases locally
 
 ---
@@ -67,7 +67,7 @@ Credit costs per generation length:
 | `supabase/functions/sync-storekit-entitlement/_product_map.ts` | **New** — centralized product → entitlement mapping |
 | `supabase/functions/sync-storekit-entitlement/_apple_api.ts` | **New** — Apple API JWT signing + transaction verification |
 | `supabase/functions/sync-storekit-entitlement/sync_storekit_test.ts` | **New** — TypeScript unit tests |
-| `supabase/functions/app-store-server-notification/index.ts` | **New** — stub endpoint for Apple webhook notifications |
+| `supabase/functions/app-store-server-notification/index.ts` | **Updated** — verified Apple webhook notifications and refund reconciliation |
 | `supabase/migrations/20260430100000_add_app_store_tables.sql` | **New** — `app_store_transactions` table + new `user_entitlements` columns |
 | `CathedralOSApp/Services/StoreKitValidationService.swift` | **New** — `StoreKitValidationServiceProtocol` + production service + stub |
 | `CathedralOSApp/Services/StoreKitEntitlementService.swift` | **Updated** — calls backend validation after purchase/restore |
@@ -175,12 +175,13 @@ Set these via `supabase secrets set <KEY>=<VALUE>` before production launch:
 | `APP_STORE_PRIVATE_KEY` | Full contents of the `.p8` file | Download once from App Store Connect (cannot be re-downloaded) |
 | `APP_STORE_BUNDLE_ID` | App bundle identifier | e.g. `com.example.cathedralos` |
 | `APP_STORE_ENVIRONMENT` | `"Sandbox"` or `"Production"` | Use `"Sandbox"` for TestFlight; `"Production"` for release |
+| `APP_STORE_APPLE_ID` | Numeric App Store app ID | Required when `APP_STORE_ENVIRONMENT` is `"Production"` |
 
 > **Security**: These secrets are NEVER placed in the iOS app. They live server-side only in Supabase Edge Function environment.
 
 ### Behavior when secrets are absent
 
-If the `APP_STORE_*` secrets are not set, the `validate_transaction` path returns HTTP 503. This prevents silent failures — the iOS client will show a recoverable error and the user can retry once secrets are configured.
+If the Apple API secrets are not set, the `validate_transaction` path returns HTTP 503. This prevents silent failures — the iOS client will show a recoverable error and the user can retry once secrets are configured. The only exception is a local Supabase instance (`localhost` or `127.0.0.1`) with `APP_STORE_ALLOW_UNVERIFIED_TRANSACTIONS=true`; hosted environments never accept client-decoded transaction claims.
 
 ---
 
@@ -201,30 +202,33 @@ This means:
 
 ## App Store Server Notifications
 
-The `app-store-server-notification` Edge Function endpoint exists as a stub.
+The `app-store-server-notification` Edge Function verifies Apple’s signed
+notification envelope and signed transaction information using Apple’s root
+certificate chain, then calls an idempotent database reconciliation function.
 
 **Current state:**
-- Accepts POST from Apple.
-- Decodes the notification envelope (without signature verification).
-- Logs the notification type and transaction ID.
-- Returns HTTP 501 until full handling is implemented (Apple retries non-200 for 72h).
+- Rejects malformed or unverifiable payloads.
+- Validates bundle ID, environment, certificate chain, and nested transaction signature.
+- Records each Apple notification UUID once.
+- Applies consumable refunds/reversals without allowing the purchased balance below zero.
+- Returns a retryable response when a notification arrives before the purchase sync.
 
-**To fully implement:**
+**Operator setup:**
 
 1. Configure the webhook URL in App Store Connect:
    - App Store Connect → Your App → App Information → App Store Server Notifications
    - URL: `https://<project-ref>.supabase.co/functions/v1/app-store-server-notification`
    - Select Version 2.
 
-2. Implement JWS signature verification using Apple's certificate chain (`x5c` claim).
+2. Set `APP_STORE_APPLE_ID` for production verification.
 
-3. Route notification types:
+3. Notification types are routed as follows:
    - `SUBSCRIBED` / `DID_RENEW` → apply subscription entitlement
    - `EXPIRED` / `DID_FAIL_TO_RENEW` → revoke subscription, downgrade to free tier
    - `REFUND` / `REVOKE` → remove granted credits, revoke entitlement
    - `DID_CHANGE_RENEWAL_STATUS` → log only (no immediate action needed)
 
-4. Return HTTP 200 to acknowledge receipt.
+4. Verify refund and reversal delivery in both Sandbox and Production before submission.
 
 ---
 
@@ -233,6 +237,7 @@ The `app-store-server-notification` Edge Function endpoint exists as a stub.
 To test purchases without real money:
 
 1. **StoreKit configuration file**: Add a `.storekit` configuration file to the project and select it in the scheme's "Run > Options > StoreKit Configuration" setting.
+2. For a local Supabase fixture only, set `APP_STORE_ALLOW_UNVERIFIED_TRANSACTIONS=true`; never set this on a hosted project.
 2. **Xcode Simulator**: StoreKit transactions in the Simulator use the local configuration file; no Apple ID or payment required.
 3. **TestFlight**: Use Sandbox Apple IDs for TestFlight purchase testing. No real charge is made.
 4. **Transaction manager**: Use Xcode's "Debug > StoreKit > Manage Transactions" to inspect and control transaction state during development.
