@@ -1,4 +1,8 @@
 // =============================================================================
+
+import { importPKCS8, SignJWT } from "npm:jose@6.1.0";
+
+// =============================================================================
 // _apple_api.ts — App Store Server API helpers
 //
 // Provides:
@@ -76,34 +80,6 @@ export function decodeJWSPayload(jws: string): Record<string, unknown> {
   }
 }
 
-/** Converts a PEM-formatted private key string to a DER ArrayBuffer. */
-function pemToDer(pem: string): ArrayBuffer {
-  const base64 = pem
-    .replace(/-----BEGIN (?:EC |)PRIVATE KEY-----/, "")
-    .replace(/-----END (?:EC |)PRIVATE KEY-----/, "")
-    .replace(/\s+/g, "");
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes.buffer;
-}
-
-/** base64url-encodes a string or Uint8Array. */
-function base64url(input: string | Uint8Array): string {
-  let binary: string;
-  if (typeof input === "string") {
-    binary = input;
-  } else {
-    binary = String.fromCharCode(...input);
-  }
-  return btoa(binary)
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
-}
-
 // ---------------------------------------------------------------------------
 // JWT creation for Apple API authentication
 // ---------------------------------------------------------------------------
@@ -132,21 +108,15 @@ export async function createAppleApiJWT(
     bid: config.bundleId,
   };
 
-  const headerB64 = base64url(JSON.stringify(header));
-  const payloadB64 = base64url(JSON.stringify(payload));
-  const signingInput = `${headerB64}.${payloadB64}`;
-
-  // Import the PKCS#8 private key. Apple's .p8 files may be PKCS#8 wrapped
-  // or raw EC private key — try PKCS#8 first.
-  let cryptoKey: CryptoKey;
+  // Use JOSE's standards-compliant ES256 implementation. This avoids relying
+  // on runtime-specific ECDSA signature encoding details: JWT ES256 requires
+  // the JOSE R||S signature representation, while WebCrypto implementations
+  // have historically differed in how they expose ECDSA signatures.
   try {
-    cryptoKey = await crypto.subtle.importKey(
-      "pkcs8",
-      pemToDer(config.privateKeyPem),
-      { name: "ECDSA", namedCurve: "P-256" },
-      false,
-      ["sign"],
-    );
+    const privateKey = await importPKCS8(config.privateKeyPem, "ES256");
+    return await new SignJWT(payload)
+      .setProtectedHeader(header)
+      .sign(privateKey);
   } catch {
     throw new Error(
       "Failed to import APP_STORE_PRIVATE_KEY. " +
@@ -154,14 +124,6 @@ export async function createAppleApiJWT(
     );
   }
 
-  const signature = await crypto.subtle.sign(
-    { name: "ECDSA", hash: "SHA-256" },
-    cryptoKey,
-    new TextEncoder().encode(signingInput),
-  );
-
-  const sigB64 = base64url(new Uint8Array(signature));
-  return `${signingInput}.${sigB64}`;
 }
 
 // ---------------------------------------------------------------------------
