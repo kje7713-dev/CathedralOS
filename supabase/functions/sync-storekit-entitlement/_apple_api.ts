@@ -60,6 +60,13 @@ export interface AppleApiConfig {
   environment: string;
 }
 
+/** Returns the App Store Server API host for the normalized environment. */
+export function appleApiBaseUrl(environment: string): string {
+  return environment === "Sandbox"
+    ? "https://api.storekit-sandbox.apple.com"
+    : "https://api.storekit.apple.com";
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -142,9 +149,7 @@ export async function verifyTransactionWithApple(
 ): Promise<AppleTransactionPayload> {
   const jwt = await createAppleApiJWT(config);
 
-  const baseUrl = config.environment === "Sandbox"
-    ? "https://api.storekit-sandbox.itunes.apple.com"
-    : "https://api.storekit.itunes.apple.com";
+  const baseUrl = appleApiBaseUrl(config.environment);
 
   const url = `${baseUrl}/inApps/v1/transactions/${
     encodeURIComponent(transactionId)
@@ -186,7 +191,12 @@ export function loadAppleApiConfig(): AppleApiConfig | null {
   const issuerId = Deno.env.get("APP_STORE_ISSUER_ID");
   const privateKeyPem = Deno.env.get("APP_STORE_PRIVATE_KEY");
   const bundleId = Deno.env.get("APP_STORE_BUNDLE_ID");
-  const environment = Deno.env.get("APP_STORE_ENVIRONMENT") ?? "Sandbox";
+  const configuredEnvironment = Deno.env.get("APP_STORE_ENVIRONMENT")
+    ?.trim()
+    .toLowerCase();
+  const environment = configuredEnvironment === "production"
+    ? "Production"
+    : "Sandbox";
 
   if (!keyId || !issuerId || !privateKeyPem || !bundleId) {
     return null;
