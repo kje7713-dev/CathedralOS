@@ -56,6 +56,13 @@ export interface AppleApiConfig {
   environment: string;
 }
 
+export class AppleApiUnauthorizedError extends Error {
+  constructor() {
+    super("Apple App Store Server API returned 401 Unauthorized");
+    this.name = "AppleApiUnauthorizedError";
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -196,6 +203,7 @@ export async function verifyTransactionWithApple(
 
   if (!response.ok) {
     const body = await response.text();
+    if (response.status === 401) throw new AppleApiUnauthorizedError();
     throw new Error(
       `Apple API returned ${response.status} for transaction ${transactionId}: ${body}`,
     );
@@ -224,7 +232,12 @@ export function loadAppleApiConfig(): AppleApiConfig | null {
   const issuerId = Deno.env.get("APP_STORE_ISSUER_ID");
   const privateKeyPem = Deno.env.get("APP_STORE_PRIVATE_KEY");
   const bundleId = Deno.env.get("APP_STORE_BUNDLE_ID");
-  const environment = Deno.env.get("APP_STORE_ENVIRONMENT") ?? "Sandbox";
+  const configuredEnvironment = Deno.env.get("APP_STORE_ENVIRONMENT")
+    ?.trim()
+    .toLowerCase();
+  const environment = configuredEnvironment === "production"
+    ? "Production"
+    : "Sandbox";
 
   if (!keyId || !issuerId || !privateKeyPem || !bundleId) {
     return null;

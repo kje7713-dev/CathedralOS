@@ -49,10 +49,15 @@ import {
 } from "./_product_map.ts";
 import {
   type AppleTransactionPayload,
+  AppleApiUnauthorizedError,
   decodeJWSPayload,
   loadAppleApiConfig,
   verifyTransactionWithApple,
 } from "./_apple_api.ts";
+import {
+  isSandboxFallbackEligible,
+  verifySandboxSignedTransaction,
+} from "./_apple_signed_data_verifier.ts";
 import {
   type UserEntitlement,
 } from "../generate-story/_credits.ts";
@@ -286,15 +291,47 @@ async function handleValidateTransaction(
         appleConfig,
       );
     } catch (e) {
-      console.error("Apple API verification failed:", e);
-      return corsResponse(
-        JSON.stringify({
-          error: "Transaction verification failed",
-          detail:
-            "Could not verify transaction with Apple's servers. Please try again.",
-        }),
-        { status: 402 },
-      );
+      if (
+        e instanceof AppleApiUnauthorizedError &&
+        isSandboxFallbackEligible(
+          appleConfig.environment,
+          Boolean(body.signedTransactionInfo),
+        ) &&
+        body.signedTransactionInfo
+      ) {
+        try {
+          // The fallback still requires Apple's signed JWS and verifies it
+          // with Apple's official certificate-chain verifier. No decoded
+          // client payload is accepted for fulfillment.
+          applePayload = await verifySandboxSignedTransaction(
+            body.signedTransactionInfo,
+            appleConfig.bundleId,
+          );
+        } catch (fallbackError) {
+          console.error(
+            "Sandbox signed-data fallback verification failed:",
+            fallbackError,
+          );
+          return corsResponse(
+            JSON.stringify({
+              error: "Transaction verification failed",
+              detail:
+                "Apple rejected server authorization and the signed transaction could not be independently verified.",
+            }),
+            { status: 402 },
+          );
+        }
+      } else {
+        console.error("Apple API verification failed:", e);
+        return corsResponse(
+          JSON.stringify({
+            error: "Transaction verification failed",
+            detail:
+              "Could not verify transaction with Apple's servers. Please try again.",
+          }),
+          { status: 402 },
+        );
+      }
     }
   } else {
     // Never accept a client-decoded JWS in a hosted environment. A local
