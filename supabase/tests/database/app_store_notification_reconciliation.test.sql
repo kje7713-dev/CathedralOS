@@ -1,5 +1,5 @@
 begin;
-select plan(16);
+select plan(20);
 
 -- Refund/reversal fixtures prove notification UUID idempotency and bounded
 -- purchased-credit reconciliation without touching a production account.
@@ -71,6 +71,11 @@ select is(
     'notif-unknown', 'REFUND', null, 'missing-transaction', 'Sandbox'
   )),
   'transaction_not_found', 'unknown transactions remain retryable'
+);
+select is(
+  (select reconciliation_status from public.app_store_notification_events
+   where notification_uuid = 'notif-unknown'),
+  'pending_transaction', 'unknown refund is durably persisted as pending'
 );
 select is(
   (select reconciliation_status from public.reconcile_app_store_notification(
@@ -149,6 +154,30 @@ select is(
   (select is_pro from public.user_entitlements
    where user_id = '00000000-0000-4000-8000-000000009701'),
   false, 'legacy subscription refund reversal cannot restore Pro'
+);
+
+-- A refund can arrive before purchase fulfillment. The pending event must
+-- block a later replay of the signed purchase transaction.
+select is(
+  (select reconciliation_status from public.reconcile_app_store_notification(
+    'notif-before-fulfillment', 'REFUND', null,
+    'before-fulfillment-tx', 'Sandbox'
+  )),
+  'transaction_not_found', 'refund before fulfillment is durably pending'
+);
+select throws_ok(
+  $$select * from public.apply_consumable_purchase(
+    '00000000-0000-4000-8000-000000009701', 'before-fulfillment-tx',
+    'before-fulfillment-tx', 'cathedralos.credits.medium', 'Sandbox',
+    60, null, '{}'::jsonb
+  )$$,
+  'purchase transaction was refunded or revoked',
+  'pending refund blocks later fulfillment'
+);
+select is(
+  (select count(*) from public.user_credit_ledger
+   where related_transaction_id = 'before-fulfillment-tx'),
+  0::bigint, 'blocked fulfillment grants no credits'
 );
 
 select * from finish();

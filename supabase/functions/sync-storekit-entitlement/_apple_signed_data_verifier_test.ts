@@ -20,3 +20,12 @@ Deno.test("official verifier rejects an invalid transaction signature", async ()
       ),
   );
 });
+
+Deno.test("Apple root certificates are present beside the deployed function", async () => {
+  for (const name of ["G2", "G3"]) {
+    const bytes = await Deno.readFile(
+      new URL(`./certs-AppleRootCA-${name}.cer`, import.meta.url),
+    );
+    assert(bytes.byteLength > 0);
+  }
+});

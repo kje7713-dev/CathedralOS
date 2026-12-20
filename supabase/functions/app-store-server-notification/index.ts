@@ -91,8 +91,13 @@ Deno.serve(async (req: Request) => {
     result?.reconciliation_status === "transaction_not_found" ||
     result?.reconciliation_status === "entitlement_not_found"
   ) {
-    // Returning non-2xx makes Apple retry while purchase sync catches up.
-    return jsonResponse({ error: "Transaction is not known yet" }, 409);
+    // The verified event is already durably persisted as pending. A 2xx
+    // acknowledges it without relying on Apple Sandbox retry delivery.
+    return jsonResponse({
+      status: "pending_reconciliation",
+      notificationUUID,
+      transactionId,
+    });
   }
   return jsonResponse({
     status: result?.reconciliation_status ?? "acknowledged",

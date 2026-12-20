@@ -30,8 +30,17 @@ export async function verifyAppleNotification(
   signedPayload: string,
 ): Promise<VerifiedAppleNotification> {
   const bundleId = Deno.env.get("APP_STORE_BUNDLE_ID");
-  const configuredEnvironment = Deno.env.get("APP_STORE_ENVIRONMENT") ??
-    "Production";
+  const rawEnvironment = Deno.env.get("APP_STORE_ENVIRONMENT");
+  const configuredEnvironment = rawEnvironment === undefined
+    ? "Production"
+    : rawEnvironment.trim().toLowerCase() === "sandbox"
+    ? "Sandbox"
+    : rawEnvironment.trim().toLowerCase() === "production"
+    ? "Production"
+    : null;
+  if (!configuredEnvironment) {
+    throw new Error("APP_STORE_ENVIRONMENT must be Sandbox or Production");
+  }
   if (!bundleId) throw new Error("APP_STORE_BUNDLE_ID is not configured");
 
   const environment = configuredEnvironment === "Sandbox"

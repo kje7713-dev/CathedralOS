@@ -14,11 +14,11 @@ export function isSandboxFallbackEligible(
 
 const appleRootCertificates = [
   new URL(
-    "../app-store-server-notification/certs/AppleRootCA-G2.cer",
+    "./certs-AppleRootCA-G2.cer",
     import.meta.url,
   ),
   new URL(
-    "../app-store-server-notification/certs/AppleRootCA-G3.cer",
+    "./certs-AppleRootCA-G3.cer",
     import.meta.url,
   ),
 ];
