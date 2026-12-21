@@ -46,7 +46,14 @@ async function removeObjects(
 async function collectOwnedArtifacts(
   adminClient: SupabaseClient,
   userId: string,
-): Promise<{ exports: string[]; covers: string[]; sharedImages: string[] }> {
+): Promise<
+  {
+    exports: string[];
+    covers: string[];
+    sharedImages: string[];
+    tempExports: string[];
+  }
+> {
   const { data: exportRows, error: exportError } = await adminClient
     .from("export_metadata")
     .select("epub_storage_path, cover_image_url")
@@ -58,6 +65,12 @@ async function collectOwnedArtifacts(
     .select("cover_image_path")
     .eq("owner_user_id", userId);
   if (sharedError) throw new Error("shared_outputs_lookup_failed");
+
+  const { data: exportJobRows, error: exportJobError } = await adminClient
+    .from("export_jobs")
+    .select("epub_temp_path")
+    .eq("user_id", userId);
+  if (exportJobError) throw new Error("export_jobs_lookup_failed");
 
   // Cover uploads historically used exports/<project-id>/... before export
   // metadata existed. Enumerate every owned project prefix so failed or
@@ -81,18 +94,18 @@ async function collectOwnedArtifacts(
         orphanedCovers,
       ]] as const
     ) {
-      const { data, error } = await adminClient.storage.from(bucket).list(
-        prefix,
-        {
-          limit: 1000,
-          offset: 0,
-        },
-      );
-      if (error) throw new Error(`storage_list_failed:${bucket}`);
-      for (const object of data ?? []) {
-        if (typeof object.name === "string" && object.name) {
-          destination.push(`${prefix}/${object.name}`);
+      for (let offset = 0;; offset += 1000) {
+        const { data, error } = await adminClient.storage.from(bucket).list(
+          prefix,
+          { limit: 1000, offset },
+        );
+        if (error) throw new Error(`storage_list_failed:${bucket}`);
+        for (const object of data ?? []) {
+          if (typeof object.name === "string" && object.name) {
+            destination.push(`${prefix}/${object.name}`);
+          }
         }
+        if (!data || data.length < 1000) break;
       }
     }
   }
@@ -111,6 +124,9 @@ async function collectOwnedArtifacts(
       ...orphanedCovers,
     ],
     sharedImages: (sharedRows ?? []).map((row) => row.cover_image_path).filter(
+      isStoragePath,
+    ),
+    tempExports: (exportJobRows ?? []).map((row) => row.epub_temp_path).filter(
       isStoragePath,
     ),
   };
@@ -188,6 +204,7 @@ export async function deleteOwnedAccount(
     "shared-output-images",
     artifacts.sharedImages,
   );
+  await removeObjects(adminClient, "export-tmp", artifacts.tempExports);
 
   // These two tables have historical foreign keys without ON DELETE CASCADE;
   // remove them explicitly before deleting the auth user. All other user-owned

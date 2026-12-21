@@ -10,6 +10,7 @@ function fakeAdmin(
   listedObjects: Record<string, unknown[]> = {},
   identities: unknown[] = [],
   appleToken: unknown = null,
+  exportJobRows: unknown[] = [],
 ) {
   const calls: string[] = [];
   const client = {
@@ -42,6 +43,9 @@ function fakeAdmin(
           }
           if (table === "shared_outputs") {
             return resolve({ data: [], error: null });
+          }
+          if (table === "export_jobs") {
+            return resolve({ data: exportJobRows, error: null });
           }
           if (table === "project_snapshots") {
             return resolve({ data: projectRows, error: null });
@@ -130,6 +134,19 @@ Deno.test("deleteOwnedAccount removes project-scoped orphan exports and covers",
     "update:credit_grants",
     "auth:user-1",
   ]);
+});
+
+Deno.test("deleteOwnedAccount removes abandoned temporary EPUBs", async () => {
+  const client = fakeAdmin({}, [], {}, [], null, [{
+    epub_temp_path: "export-tmp/job-1.epub",
+  }]);
+  await deleteOwnedAccount(client, "user-1");
+  assertEquals(
+    (client.calls as string[]).includes(
+      "storage:remove:export-tmp:export-tmp/job-1.epub",
+    ),
+    true,
+  );
 });
 
 Deno.test("Apple account without a stored token requests reauthentication", async () => {
