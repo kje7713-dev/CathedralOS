@@ -1,6 +1,8 @@
 import { assert, assertEquals, assertRejects } from "jsr:@std/assert@1";
+import { X509Certificate } from "node:crypto";
 import {
   embeddedAppleRootCertificates,
+  ensureAppleX509CertificateToStringCompatibility,
   isSandboxFallbackEligible,
   verifySandboxSignedTransaction,
 } from "./_apple_signed_data_verifier.ts";
@@ -57,4 +59,36 @@ Deno.test("Apple root certificates are present beside the deployed function", as
     g2Notification,
     "checked-in deployment roots must remain identical",
   );
+});
+
+
+Deno.test("Apple verifier restores PEM conversion when Deno X509 toString is unavailable", async () => {
+  const root = embeddedAppleRootCertificates()[0];
+  const prototype = X509Certificate.prototype as X509Certificate & {
+    toString: (this: X509Certificate) => string;
+    __cathedralosAppleToStringShim?: boolean;
+  };
+  const descriptor = Object.getOwnPropertyDescriptor(prototype, "toString");
+  const marker = prototype.__cathedralosAppleToStringShim;
+  try {
+    prototype.__cathedralosAppleToStringShim = undefined;
+    Object.defineProperty(prototype, "toString", {
+      configurable: true,
+      writable: true,
+      value() {
+        throw new Error("Not implemented: crypto.X509Certificate.prototype.toString");
+      },
+    });
+    ensureAppleX509CertificateToStringCompatibility(root);
+    const pem = new X509Certificate(root).toString();
+    assert(pem.startsWith("-----BEGIN CERTIFICATE-----\n"));
+    assert(pem.endsWith("\n-----END CERTIFICATE-----\n"));
+  } finally {
+    if (descriptor) Object.defineProperty(prototype, "toString", descriptor);
+    if (marker === undefined) {
+      delete prototype.__cathedralosAppleToStringShim;
+    } else {
+      prototype.__cathedralosAppleToStringShim = marker;
+    }
+  }
 });
