@@ -1,5 +1,5 @@
 begin;
-select plan(31);
+select plan(37);
 
 -- Refund/reversal fixtures prove notification UUID idempotency and bounded
 -- purchased-credit reconciliation without touching a production account.
@@ -31,7 +31,7 @@ select is(
 select is(
   (select purchased_credit_balance from public.user_entitlements
    where user_id = '00000000-0000-4000-8000-000000009701'),
-  0::numeric, 'refund cannot make the purchased balance negative'
+  0::integer, 'refund cannot make the purchased balance negative'
 );
 select is(
   (select reconciliation_status from public.reconcile_app_store_notification(
@@ -54,7 +54,7 @@ select is(
 select is(
   (select purchased_credit_balance from public.user_entitlements
    where user_id = '00000000-0000-4000-8000-000000009701'),
-  60::numeric, 'refund reversal restores purchased credits'
+  60::integer, 'refund reversal restores purchased credits'
 );
 select is(
   (select applied_credit_delta from public.reconcile_app_store_notification(
@@ -190,7 +190,7 @@ select is(
 select is(
   (select purchased_credit_balance from public.user_entitlements
    where user_id = '00000000-0000-4000-8000-000000009701'),
-  60::numeric, 'out-of-order reversal leaves the newest refund state unchanged'
+  60::integer, 'out-of-order reversal leaves the newest refund state unchanged'
 );
 
 -- Same transaction IDs are isolated by environment for notification blocking.
@@ -225,7 +225,7 @@ select is(
 select is(
   (select purchased_credit_balance from public.user_entitlements
    where user_id = '00000000-0000-4000-8000-000000009701'),
-  60::numeric, 'newer reversal restores the prior refund exactly once'
+  60::integer, 'newer reversal restores the prior refund exactly once'
 );
 
 select is(
@@ -237,7 +237,7 @@ select is(
 select is(
   (select purchased_credit_balance from public.user_entitlements
    where user_id = '00000000-0000-4000-8000-000000009701'),
-  60::numeric, 'older refund after reversal leaves the restored balance intact'
+  60::integer, 'older refund after reversal leaves the restored balance intact'
 );
 
 -- A notification UUID is immutable idempotency identity, even if a replay
@@ -254,6 +254,63 @@ select is(
      and transaction_id = 'notif-credit-tx'
      and environment = 'Sandbox'),
   1::bigint, 'same UUID retains its original transaction and environment'
+);
+
+
+-- Partial clawback must not make a later unrelated purchase pay for a
+-- duplicate historical refund notification.
+insert into auth.users (id, aud, role, email)
+values ('00000000-0000-4000-8000-000000009703', 'authenticated', 'authenticated', 'pr977-partial-refund@example.invalid')
+on conflict (id) do nothing;
+insert into public.user_entitlements (
+  user_id, plan_name, is_pro, monthly_credit_allowance,
+  purchased_credit_balance, entitlement_source
+) values (
+  '00000000-0000-4000-8000-000000009703', 'free', false, 3, 20,
+  'storekit_receipt'
+);
+insert into public.app_store_transactions (
+  user_id, transaction_id, original_transaction_id, product_id,
+  environment, type, credited_amount
+) values (
+  '00000000-0000-4000-8000-000000009703', 'partial-refund-tx',
+  'partial-refund-tx', 'cathedralos.credits.medium', 'Sandbox',
+  'Consumable', 60
+);
+select is(
+  (select applied_credit_delta from public.reconcile_app_store_notification(
+    'notif-partial-refund-1', 'REFUND', null,
+    'partial-refund-tx', 'Sandbox', 100
+  )), -20::numeric, 'partial refund claws back only the available balance'
+);
+select is(
+  (select purchased_credit_balance from public.user_entitlements
+   where user_id = '00000000-0000-4000-8000-000000009703'),
+  0::integer, 'partial refund leaves no balance to claw back twice'
+);
+select is(
+  (select reconciliation_status from public.reconcile_app_store_notification(
+    'notif-partial-refund-2', 'REFUND', null,
+    'partial-refund-tx', 'Sandbox', 101
+  )), 'already_applied', 'duplicate refund after partial clawback is idempotent'
+);
+select is(
+  (select fulfillment_status from public.apply_consumable_purchase(
+    '00000000-0000-4000-8000-000000009703', 'unrelated-new-purchase',
+    'unrelated-new-purchase', 'cathedralos.credits.small', 'Sandbox',
+    20, null, '{}'::jsonb
+  )), 'applied', 'unrelated purchase fulfills normally after partial refund'
+);
+select is(
+  (select reconciliation_status from public.reconcile_app_store_notification(
+    'notif-partial-refund-3', 'REFUND', null,
+    'partial-refund-tx', 'Sandbox', 102
+  )), 'already_applied', 'historical duplicate cannot debit the new purchase'
+);
+select is(
+  (select purchased_credit_balance from public.user_entitlements
+   where user_id = '00000000-0000-4000-8000-000000009703'),
+  20::integer, 'new purchase balance is preserved after duplicate refund replay'
 );
 
 select * from finish();

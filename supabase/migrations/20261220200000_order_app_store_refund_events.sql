@@ -32,6 +32,7 @@ as $$
      where ane.transaction_id = p_transaction_id
        and ane.environment = p_environment
        and ane.notification_type in ('REFUND', 'REVOKE', 'REFUND_REVERSED')
+       and ane.reconciliation_status <> 'environment_mismatch'
      order by ane.signed_date desc nulls last,
               ane.created_at desc,
               ane.notification_uuid desc
@@ -63,6 +64,7 @@ declare
   entitlement public.user_entitlements%rowtype;
   existing_event public.app_store_notification_events%rowtype;
   latest_event public.app_store_notification_events%rowtype;
+  prior_event public.app_store_notification_events%rowtype;
   prior_net numeric(18,6) := 0;
   desired_net numeric(18,6) := 0;
   requested_delta numeric(18,6) := 0;
@@ -96,6 +98,7 @@ begin
     ) on conflict (notification_uuid) do nothing;
     if found then
       return query select 'acknowledged'::text, null::uuid, 0::numeric;
+      return;
     end if;
     return query select 'already_applied'::text, null::uuid, 0::numeric;
     return;
@@ -169,6 +172,30 @@ begin
     return;
   end if;
 
+  -- A refund/revoke is a state transition, not a consumable debit per
+  -- notification UUID. If the immediately prior Apple event has the same
+  -- refund meaning, this is a duplicate replay even when the first clawback
+  -- was partial because the user had already spent some credits.
+  select * into prior_event
+    from public.app_store_notification_events as ane
+   where ane.transaction_id = p_transaction_id
+     and ane.environment = p_environment
+     and ane.notification_type in ('REFUND', 'REVOKE', 'REFUND_REVERSED')
+     and ane.notification_uuid <> p_notification_uuid
+   order by ane.signed_date desc nulls last,
+            ane.created_at desc,
+            ane.notification_uuid desc
+   limit 1;
+
+  if latest_event.notification_type in ('REFUND', 'REVOKE')
+     and prior_event.notification_type in ('REFUND', 'REVOKE') then
+    update public.app_store_notification_events as ane
+       set reconciliation_status = 'already_applied'
+     where ane.notification_uuid = p_notification_uuid;
+    return query select 'already_applied'::text, tx.user_id, 0::numeric;
+    return;
+  end if;
+
   select coalesce(sum(ane.applied_credit_delta), 0)
     into prior_net
     from public.app_store_notification_events as ane
@@ -236,8 +263,8 @@ begin
 end;
 $$;
 
-revoke all on function public.reconcile_app_store_notification(text, text, text, text, bigint) from public;
-grant execute on function public.reconcile_app_store_notification(text, text, text, text, bigint) to service_role;
+revoke all on function public.reconcile_app_store_notification(text, text, text, text, text, bigint) from public;
+grant execute on function public.reconcile_app_store_notification(text, text, text, text, text, bigint) to service_role;
 
 create or replace function public.apply_consumable_purchase(
   p_user_id uuid,
