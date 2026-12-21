@@ -235,7 +235,7 @@ export function loadAppleApiConfig(): AppleApiConfig | null {
   const rawEnvironment = Deno.env.get("APP_STORE_ENVIRONMENT");
   const configuredEnvironment = rawEnvironment?.trim().toLowerCase();
   const environment = rawEnvironment === undefined
-    ? "Sandbox"
+    ? null
     : configuredEnvironment === "production"
     ? "Production"
     : configuredEnvironment === "sandbox"

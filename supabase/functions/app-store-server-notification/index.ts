@@ -18,7 +18,8 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 function notificationEnvironment(notification: VerifiedNotification): string {
-  const configured = Deno.env.get("APP_STORE_ENVIRONMENT")?.trim().toLowerCase();
+  const configured = Deno.env.get("APP_STORE_ENVIRONMENT")?.trim()
+    .toLowerCase();
   const fallback = configured === "sandbox"
     ? "Sandbox"
     : configured === "production"
@@ -85,6 +86,7 @@ Deno.serve(async (req: Request) => {
       p_subtype: notification.subtype ?? null,
       p_transaction_id: transactionId,
       p_environment: notificationEnvironment(notification),
+      p_signed_date: notification.signedDate ?? null,
     },
   );
   if (error) {

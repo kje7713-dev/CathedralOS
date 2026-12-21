@@ -23,6 +23,8 @@ Deno.test("Apple environment accepts normalized Sandbox and Production values", 
     assertEquals(loadAppleApiConfig()?.environment, "Production");
     Deno.env.set("APP_STORE_ENVIRONMENT", "staging");
     assertEquals(loadAppleApiConfig(), null);
+    Deno.env.delete("APP_STORE_ENVIRONMENT");
+    assertEquals(loadAppleApiConfig(), null);
   } finally {
     for (const [name, value] of previous) {
       if (value === undefined) Deno.env.delete(name);

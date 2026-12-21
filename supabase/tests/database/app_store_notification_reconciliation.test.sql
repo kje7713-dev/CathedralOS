@@ -1,5 +1,5 @@
 begin;
-select plan(20);
+select plan(27);
 
 -- Refund/reversal fixtures prove notification UUID idempotency and bounded
 -- purchased-credit reconciliation without touching a production account.
@@ -24,7 +24,7 @@ insert into public.app_store_transactions (
 
 select is(
   (select reconciliation_status from public.reconcile_app_store_notification(
-    'notif-refund-1', 'REFUND', null, 'notif-credit-tx', 'Sandbox'
+    'notif-refund-1', 'REFUND', null, 'notif-credit-tx', 'Sandbox', 200
   )),
   'applied', 'refund applies once'
 );
@@ -35,19 +35,19 @@ select is(
 );
 select is(
   (select reconciliation_status from public.reconcile_app_store_notification(
-    'notif-refund-1', 'REFUND', null, 'notif-credit-tx', 'Sandbox'
+    'notif-refund-1', 'REFUND', null, 'notif-credit-tx', 'Sandbox', 200
   )),
   'already_applied', 'same notification UUID is idempotent'
 );
 select is(
   (select reconciliation_status from public.reconcile_app_store_notification(
-    'notif-refund-2', 'REFUND', null, 'notif-credit-tx', 'Sandbox'
+    'notif-refund-2', 'REFUND', null, 'notif-credit-tx', 'Sandbox', 201
   )),
   'already_applied', 'duplicate refund meaning is idempotent across UUIDs'
 );
 select is(
   (select reconciliation_status from public.reconcile_app_store_notification(
-    'notif-reversal-1', 'REFUND_REVERSED', null, 'notif-credit-tx', 'Sandbox'
+    'notif-reversal-1', 'REFUND_REVERSED', null, 'notif-credit-tx', 'Sandbox', 300
   )),
   'applied', 'refund reversal restores the amount actually clawed back'
 );
@@ -178,6 +178,54 @@ select is(
   (select count(*) from public.user_credit_ledger
    where related_transaction_id = 'before-fulfillment-tx'),
   0::bigint, 'blocked fulfillment grants no credits'
+);
+
+
+-- Apple signed chronology, not delivery order, determines the current state.
+select is(
+  (select reconciliation_status from public.reconcile_app_store_notification(
+    'notif-reversal-old', 'REFUND_REVERSED', null, 'notif-credit-tx', 'Sandbox', 250
+  )), 'superseded', 'an older reversal cannot undo a newer refund state'
+);
+select is(
+  (select purchased_credit_balance from public.user_entitlements
+   where user_id = '00000000-0000-4000-8000-000000009701'),
+  60::numeric, 'out-of-order reversal leaves the newest refund state unchanged'
+);
+
+-- Same transaction IDs are isolated by environment for notification blocking.
+insert into public.app_store_transactions (
+  user_id, transaction_id, original_transaction_id, product_id,
+  environment, type, credited_amount
+) values (
+  '00000000-0000-4000-8000-000000009701', 'cross-environment-tx',
+  'cross-environment-tx', 'cathedralos.credits.small', 'Production',
+  'Consumable', 10
+);
+select is(
+  (select reconciliation_status from public.reconcile_app_store_notification(
+    'notif-cross-env', 'REFUND', null, 'cross-environment-tx', 'Sandbox', 400
+  )), 'environment_mismatch', 'cross-environment notifications do not reconcile another purchase'
+);
+select is(
+  public.app_store_transaction_is_blocked('cross-environment-tx', 'Sandbox'),
+  false, 'cross-environment refund cannot block the production transaction'
+);
+select is(
+  public.app_store_transaction_is_blocked('cross-environment-tx', 'Production'),
+  false, 'environment mismatch is not a refund for the production transaction'
+);
+
+-- A newer verified reversal restores the amount actually clawed back.
+select is(
+  (select reconciliation_status from public.reconcile_app_store_notification(
+    'notif-reversal-new', 'REFUND_REVERSED', null, 'notif-credit-tx', 'Sandbox', 500
+  )), 'applied', 'newer reversal is applied from signed chronology'
+);
+select is(
+  (select purchased_credit_balance from public.user_entitlements
+   where user_id = '00000000-0000-4000-8000-000000009701'),
+  60::numeric, 'newer reversal restores the prior refund exactly once'
 );
 
 select * from finish();

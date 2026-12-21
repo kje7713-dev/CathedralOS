@@ -1,4 +1,4 @@
-import { assert, assertRejects } from "jsr:@std/assert@1";
+import { assert, assertEquals, assertRejects } from "jsr:@std/assert@1";
 import {
   isSandboxFallbackEligible,
   verifySandboxSignedTransaction,
@@ -28,4 +28,18 @@ Deno.test("Apple root certificates are present beside the deployed function", as
     );
     assert(bytes.byteLength > 0);
   }
+  const g2 = await Deno.readFile(
+    new URL("./certs-AppleRootCA-G2.cer", import.meta.url),
+  );
+  const g2Notification = await Deno.readFile(
+    new URL(
+      "../app-store-server-notification/certs/AppleRootCA-G2.cer",
+      import.meta.url,
+    ),
+  );
+  assertEquals(
+    g2,
+    g2Notification,
+    "deployed functions must use the same Apple G2 root",
+  );
 });

@@ -13,6 +13,7 @@ export interface VerifiedNotification {
   notificationUUID?: string;
   notificationType?: string;
   subtype?: string;
+  signedDate?: number;
   data?: {
     bundleId?: string;
     environment?: string;
@@ -32,7 +33,7 @@ export async function verifyAppleNotification(
   const bundleId = Deno.env.get("APP_STORE_BUNDLE_ID");
   const rawEnvironment = Deno.env.get("APP_STORE_ENVIRONMENT");
   const configuredEnvironment = rawEnvironment === undefined
-    ? "Production"
+    ? null
     : rawEnvironment.trim().toLowerCase() === "sandbox"
     ? "Sandbox"
     : rawEnvironment.trim().toLowerCase() === "production"
