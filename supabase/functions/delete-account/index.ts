@@ -3,6 +3,7 @@ import {
   createClient,
   type SupabaseClient,
 } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { createAppleClientSecret } from "../_shared/apple_client_secret.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
@@ -173,10 +174,8 @@ export async function revokeAppleCredential(
     return;
   }
   const clientId = Deno.env.get("APPLE_CLIENT_ID");
-  const clientSecret = Deno.env.get("APPLE_CLIENT_SECRET");
-  if (!clientId || !clientSecret) {
-    throw new Error("apple_revocation_not_configured");
-  }
+  if (!clientId) throw new Error("apple_revocation_not_configured");
+  const clientSecret = await createAppleClientSecret();
   const body = new URLSearchParams({
     client_id: clientId,
     client_secret: clientSecret,

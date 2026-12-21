@@ -16,6 +16,8 @@ function fakeAdmin(
   const client = {
     calls,
     from(table: string) {
+      let rangeStart = 0;
+      let rangeEnd = Number.MAX_SAFE_INTEGER;
       return {
         select() {
           return this;
@@ -24,6 +26,11 @@ function fakeAdmin(
           return this;
         },
         eq() {
+          return this;
+        },
+        range(start: number, end: number) {
+          rangeStart = start;
+          rangeEnd = end;
           return this;
         },
         delete() {
@@ -45,10 +52,16 @@ function fakeAdmin(
             return resolve({ data: [], error: null });
           }
           if (table === "export_jobs") {
-            return resolve({ data: exportJobRows, error: null });
+            return resolve({
+              data: exportJobRows.slice(rangeStart, rangeEnd + 1),
+              error: null,
+            });
           }
           if (table === "project_snapshots") {
-            return resolve({ data: projectRows, error: null });
+            return resolve({
+              data: projectRows.slice(rangeStart, rangeEnd + 1),
+              error: null,
+            });
           }
           return resolve({ data: null, error: null });
         },
@@ -85,6 +98,40 @@ function fakeAdmin(
     },
   } as any;
   return client;
+}
+
+async function configureTestAppleSigning(): Promise<() => void> {
+  const keys = [
+    "APPLE_CLIENT_ID",
+    "APPLE_TEAM_ID",
+    "APPLE_KEY_ID",
+    "APPLE_PRIVATE_KEY",
+  ];
+  const previous = new Map(keys.map((key) => [key, Deno.env.get(key)]));
+  const generated = await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const bytes = new Uint8Array(
+    await crypto.subtle.exportKey("pkcs8", generated.privateKey),
+  );
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  const base64 = btoa(binary).match(/.{1,64}/g)?.join("\n");
+  Deno.env.set("APPLE_CLIENT_ID", "client-id");
+  Deno.env.set("APPLE_TEAM_ID", "team-id");
+  Deno.env.set("APPLE_KEY_ID", "key-id");
+  Deno.env.set(
+    "APPLE_PRIVATE_KEY",
+    `-----BEGIN PRIVATE KEY-----\n${base64}\n-----END PRIVATE KEY-----`,
+  );
+  return () => {
+    for (const [key, value] of previous) {
+      if (value) Deno.env.set(key, value);
+      else Deno.env.delete(key);
+    }
+  };
 }
 
 Deno.test("deleteOwnedAccount deletes explicit non-cascade rows before auth user", async () => {
@@ -149,6 +196,21 @@ Deno.test("deleteOwnedAccount removes abandoned temporary EPUBs", async () => {
   );
 });
 
+Deno.test("deleteOwnedAccount paginates large project ownership queries", async () => {
+  const projects = Array.from(
+    { length: 1001 },
+    (_, index) => ({ local_project_id: `project-${index}` }),
+  );
+  const client = fakeAdmin({}, projects);
+  await deleteOwnedAccount(client, "user-1");
+  assertEquals(
+    (client.calls as string[]).filter((call) =>
+      call.startsWith("storage:list:exports:")
+    ).length,
+    1001,
+  );
+});
+
 Deno.test("Apple account without a stored token requests reauthentication", async () => {
   const client = fakeAdmin({}, [], {}, [{ provider: "apple" }]);
   await assertRejects(
@@ -160,11 +222,8 @@ Deno.test("Apple account without a stored token requests reauthentication", asyn
 });
 
 Deno.test("revocation treats an already-invalid Apple token as non-blocking", async () => {
-  const previousClientId = Deno.env.get("APPLE_CLIENT_ID");
-  const previousSecret = Deno.env.get("APPLE_CLIENT_SECRET");
+  const restore = await configureTestAppleSigning();
   const originalFetch = globalThis.fetch;
-  Deno.env.set("APPLE_CLIENT_ID", "client-id");
-  Deno.env.set("APPLE_CLIENT_SECRET", "client-secret");
   globalThis.fetch = async () =>
     new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 });
   try {
@@ -174,18 +233,20 @@ Deno.test("revocation treats an already-invalid Apple token as non-blocking", as
     );
   } finally {
     globalThis.fetch = originalFetch;
-    if (previousClientId) Deno.env.set("APPLE_CLIENT_ID", previousClientId);
-    else Deno.env.delete("APPLE_CLIENT_ID");
-    if (previousSecret) Deno.env.set("APPLE_CLIENT_SECRET", previousSecret);
-    else Deno.env.delete("APPLE_CLIENT_SECRET");
+    restore();
   }
 });
 
 Deno.test("stored Apple credentials require configured revocation", async () => {
-  const previousClientId = Deno.env.get("APPLE_CLIENT_ID");
-  const previousSecret = Deno.env.get("APPLE_CLIENT_SECRET");
-  Deno.env.delete("APPLE_CLIENT_ID");
-  Deno.env.delete("APPLE_CLIENT_SECRET");
+  const restore = await configureTestAppleSigning();
+  for (
+    const key of [
+      "APPLE_CLIENT_ID",
+      "APPLE_TEAM_ID",
+      "APPLE_KEY_ID",
+      "APPLE_PRIVATE_KEY",
+    ]
+  ) Deno.env.delete(key);
   try {
     await assertRejects(
       () =>
@@ -197,19 +258,13 @@ Deno.test("stored Apple credentials require configured revocation", async () => 
       "apple_revocation_not_configured",
     );
   } finally {
-    if (previousClientId) Deno.env.set("APPLE_CLIENT_ID", previousClientId);
-    else Deno.env.delete("APPLE_CLIENT_ID");
-    if (previousSecret) Deno.env.set("APPLE_CLIENT_SECRET", previousSecret);
-    else Deno.env.delete("APPLE_CLIENT_SECRET");
+    restore();
   }
 });
 
 Deno.test("revocation keeps transient Apple failures retryable", async () => {
-  const previousClientId = Deno.env.get("APPLE_CLIENT_ID");
-  const previousSecret = Deno.env.get("APPLE_CLIENT_SECRET");
+  const restore = await configureTestAppleSigning();
   const originalFetch = globalThis.fetch;
-  Deno.env.set("APPLE_CLIENT_ID", "client-id");
-  Deno.env.set("APPLE_CLIENT_SECRET", "client-secret");
   globalThis.fetch = async () => new Response("", { status: 503 });
   try {
     await assertRejects(
@@ -223,10 +278,7 @@ Deno.test("revocation keeps transient Apple failures retryable", async () => {
     );
   } finally {
     globalThis.fetch = originalFetch;
-    if (previousClientId) Deno.env.set("APPLE_CLIENT_ID", previousClientId);
-    else Deno.env.delete("APPLE_CLIENT_ID");
-    if (previousSecret) Deno.env.set("APPLE_CLIENT_SECRET", previousSecret);
-    else Deno.env.delete("APPLE_CLIENT_SECRET");
+    restore();
   }
 });
 
