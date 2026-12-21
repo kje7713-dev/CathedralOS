@@ -120,7 +120,9 @@ begin
      for update;
     if existing_event.transaction_id is distinct from p_transaction_id
        or existing_event.environment is distinct from p_environment
-       or existing_event.notification_type is distinct from p_notification_type then
+       or existing_event.notification_type is distinct from p_notification_type
+       or existing_event.subtype is distinct from p_subtype
+       or existing_event.signed_date is distinct from p_signed_date then
       -- A notification UUID is immutable even while it is waiting for its
       -- transaction or entitlement. Never let a replay rebind the row.
       return query select 'already_applied'::text, null::uuid, 0::numeric;

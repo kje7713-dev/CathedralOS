@@ -337,6 +337,17 @@ select is(
    where notification_uuid = 'notif-unknown'),
   'missing-transaction', 'pending UUID retains its original transaction'
 );
+select is(
+  (select reconciliation_status from public.reconcile_app_store_notification(
+    'notif-unknown', 'REFUND', null,
+    'missing-transaction', 'Sandbox', 999
+  )), 'already_applied', 'pending UUID cannot be rebound to a different signed date'
+);
+select is(
+  (select signed_date from public.app_store_notification_events
+   where notification_uuid = 'notif-unknown'),
+  null::bigint, 'pending UUID retains its original signed date'
+);
 
 select * from finish();
 rollback;
