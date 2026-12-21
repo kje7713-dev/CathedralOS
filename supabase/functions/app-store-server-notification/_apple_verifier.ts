@@ -1,9 +1,6 @@
-import {
-  Environment,
-  SignedDataVerifier,
-} from "npm:@apple/app-store-server-library@3.1.0";
+import { Environment } from "npm:@apple/app-store-server-library@3.1.0";
+import { AppleWebCryptoVerifier } from "../_shared/apple_webcrypto_verifier.ts";
 import { Buffer } from "node:buffer";
-import { X509Certificate } from "node:crypto";
 
 // Embedded DER roots make the deployed notification verifier self-contained.
 // The checked-in .cer files remain auditable source copies and are compared in tests.
@@ -16,104 +13,6 @@ export function embeddedAppleRootCertificates(): Buffer[] {
   return APPLE_ROOT_CERTIFICATE_BASE64.map((certificate) =>
     Buffer.from(certificate, "base64")
   );
-}
-
-const APPLE_CERTIFICATE_DER_BY_FINGERPRINT = new Map<string, Buffer>();
-
-function registerAppleCertificateDer(certificate: Buffer): void {
-  const fingerprint = new X509Certificate(certificate).fingerprint256;
-  APPLE_CERTIFICATE_DER_BY_FINGERPRINT.set(fingerprint.toUpperCase(), certificate);
-}
-
-function registerAppleCertificateChainFromJws(jws: string): void {
-  const encodedHeader = jws.split(".")[0];
-  if (!encodedHeader) return;
-  const base64 = encodedHeader.replace(/-/g, "+").replace(/_/g, "/")
-    .padEnd(Math.ceil(encodedHeader.length / 4) * 4, "=");
-  const header = JSON.parse(
-    new TextDecoder().decode(Buffer.from(base64, "base64")),
-  ) as { x5c?: string[] };
-  for (const certificate of header.x5c ?? []) {
-    registerAppleCertificateDer(Buffer.from(certificate, "base64"));
-  }
-}
-
-function certificateDerBytes(certificate: X509Certificate): Buffer {
-  const der = APPLE_CERTIFICATE_DER_BY_FINGERPRINT.get(
-    certificate.fingerprint256.toUpperCase(),
-  );
-  if (!der) {
-    throw new Error(
-      "Unable to recover X509 certificate DER bytes from the verified JWS chain",
-    );
-  }
-  return der;
-}
-
-/**
- * Supabase's Deno runtime currently exposes X509Certificate.raw and all of the
- * certificate primitives used by Apple's verifier, but its inherited
- * X509Certificate.prototype.toString throws ERR_NOT_IMPLEMENTED. The official
- * library uses toString only for PEM/cache/OCSP inputs. Restore the documented
- * Node-compatible PEM representation without changing certificate validation.
- */
-export function ensureAppleX509CertificateToStringCompatibility(
-  rootCertificate: Buffer,
-): void {
-  const prototype = X509Certificate.prototype as X509Certificate & {
-    raw: Buffer;
-    toJSON: () => string;
-    toString: (this: X509Certificate) => string;
-    __cathedralosAppleX509Shim?: boolean;
-  };
-  registerAppleCertificateDer(rootCertificate);
-  if (prototype.__cathedralosAppleX509Shim) return;
-
-  let rawUnsupported = false;
-  try {
-    void new X509Certificate(rootCertificate).raw;
-  } catch (error) {
-    if (!(error instanceof Error) ||
-      !error.message.includes("X509Certificate.prototype.raw")) {
-      throw error;
-    }
-    rawUnsupported = true;
-  }
-  if (rawUnsupported) {
-    Object.defineProperty(prototype, "raw", {
-      configurable: true,
-      get(this: X509Certificate): Buffer {
-        return certificateDerBytes(this);
-      },
-    });
-  }
-
-  let toStringUnsupported = false;
-  try {
-    new X509Certificate(rootCertificate).toString();
-  } catch (error) {
-    if (!(error instanceof Error) ||
-      !error.message.includes("X509Certificate.prototype.toString")) {
-      throw error;
-    }
-    toStringUnsupported = true;
-  }
-  if (toStringUnsupported) {
-    Object.defineProperty(prototype, "toString", {
-      configurable: true,
-      writable: true,
-      value(this: X509Certificate): string {
-        const base64 = certificateDerBytes(this).toString("base64");
-        const body = base64.match(/.{1,64}/g)?.join("\n") ?? "";
-        return `-----BEGIN CERTIFICATE-----\n${body}\n-----END CERTIFICATE-----\n`;
-      },
-    });
-  }
-  Object.defineProperty(prototype, "__cathedralosAppleX509Shim", {
-    configurable: true,
-    writable: true,
-    value: rawUnsupported || toStringUnsupported,
-  });
 }
 
 export interface VerifiedNotification {
@@ -166,11 +65,8 @@ export async function verifyAppleNotification(
   }
 
   const roots = embeddedAppleRootCertificates();
-  registerAppleCertificateChainFromJws(signedPayload);
-  ensureAppleX509CertificateToStringCompatibility(roots[0]);
-  const verifier = new SignedDataVerifier(
+  const verifier = new AppleWebCryptoVerifier(
     roots,
-    true,
     environment,
     bundleId,
     appAppleId,
@@ -181,7 +77,6 @@ export async function verifyAppleNotification(
   const signedTransactionInfo = notification.data?.signedTransactionInfo;
   let transaction: VerifiedAppleNotification["transaction"];
   if (signedTransactionInfo) {
-    registerAppleCertificateChainFromJws(signedTransactionInfo);
     transaction = await verifier.verifyAndDecodeTransaction(
       signedTransactionInfo,
     );
