@@ -1,5 +1,5 @@
 begin;
-select plan(49);
+select plan(46);
 
 -- Refund/reversal fixtures prove notification UUID idempotency and bounded
 -- purchased-credit reconciliation without touching a production account.
@@ -78,43 +78,6 @@ select is(
   'pending_transaction', 'unknown refund is durably persisted as pending'
 );
 
--- A pending event is also replayed when its transaction arrives later, as
--- long as the entitlement already exists.
-insert into auth.users (id, aud, role, email)
-values ('00000000-0000-4000-8000-000000009704', 'authenticated', 'authenticated', 'pr970-missing-transaction@example.invalid')
-on conflict (id) do nothing;
-insert into public.user_entitlements (
-  user_id, plan_name, is_pro, monthly_credit_allowance,
-  purchased_credit_balance, entitlement_source
-) values (
-  '00000000-0000-4000-8000-000000009704', 'free', false, 3, 60,
-  'storekit_receipt'
-);
-select is(
-  (select reconciliation_status from public.reconcile_app_store_notification(
-    'notif-missing-transaction', 'REFUND', null,
-    'notif-missing-transaction-tx', 'Sandbox'
-  )),
-  'transaction_not_found', 'missing transaction remains durably pending'
-);
-insert into public.app_store_transactions (
-  user_id, transaction_id, original_transaction_id, product_id,
-  environment, type, credited_amount
-) values (
-  '00000000-0000-4000-8000-000000009704', 'notif-missing-transaction-tx',
-  'notif-missing-transaction-tx', 'cathedralos.credits.medium', 'Sandbox',
-  'Consumable', 60
-);
-select is(
-  (select reconciliation_status from public.app_store_notification_events
-   where notification_uuid = 'notif-missing-transaction'),
-  'applied', 'pending refund is replayed when transaction becomes available'
-);
-select is(
-  (select purchased_credit_balance from public.user_entitlements
-   where user_id = '00000000-0000-4000-8000-000000009704'),
-  0::integer, 'transaction recovery claws back the existing entitlement'
-);
 select is(
   (select reconciliation_status from public.reconcile_app_store_notification(
     'notif-test-1', 'TEST', null, null, 'Sandbox'

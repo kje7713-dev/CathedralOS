@@ -337,12 +337,6 @@ create trigger reconcile_pending_app_store_notifications_on_entitlement
 after insert on public.user_entitlements
 for each row execute function public.reconcile_pending_app_store_notifications();
 
-drop trigger if exists reconcile_pending_app_store_notifications_on_transaction
-  on public.app_store_transactions;
-create trigger reconcile_pending_app_store_notifications_on_transaction
-after insert on public.app_store_transactions
-for each row execute function public.reconcile_pending_app_store_notifications();
-
 create or replace function public.apply_consumable_purchase(
   p_user_id uuid,
   p_transaction_id text,
