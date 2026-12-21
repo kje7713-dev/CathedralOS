@@ -18,8 +18,14 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 function notificationEnvironment(notification: VerifiedNotification): string {
+  const configured = Deno.env.get("APP_STORE_ENVIRONMENT")?.trim().toLowerCase();
+  const fallback = configured === "sandbox"
+    ? "Sandbox"
+    : configured === "production"
+    ? "Production"
+    : "invalid";
   return notification.data?.environment ?? notification.summary?.environment ??
-    Deno.env.get("APP_STORE_ENVIRONMENT") ?? "Production";
+    fallback;
 }
 
 Deno.serve(async (req: Request) => {

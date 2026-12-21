@@ -63,6 +63,12 @@ begin
     raise exception 'notification identity required';
   end if;
 
+  if p_transaction_id is not null then
+    -- Serialize notification reconciliation and fulfillment for this exact
+    -- transaction, including the refund-before-purchase race.
+    perform pg_advisory_xact_lock(hashtextextended(p_transaction_id, 0));
+  end if;
+
   -- Summary/TEST notifications have no transaction to reconcile, but their
   -- UUID still needs durable idempotency.
   if p_transaction_id is null then
@@ -237,6 +243,10 @@ begin
   if p_credits is null or p_credits <= 0 or p_credits <> trunc(p_credits) then
     raise exception 'consumable credit amount must be a positive whole number';
   end if;
+
+  -- Use the same transaction-scoped lock as notification reconciliation so a
+  -- pending refund cannot interleave between the block check and the grant.
+  perform pg_advisory_xact_lock(hashtextextended(p_transaction_id, 0));
 
   -- Serialize entitlement creation and balance mutation. Existing rows are
   -- never rewritten to remove balances or historical plan metadata.
