@@ -8,7 +8,11 @@ import {
   VerificationStatus,
 } from "npm:@apple/app-store-server-library@3.1.0";
 import { Buffer } from "node:buffer";
-import { decodeProtectedHeader } from "npm:jose@6.3.1";
+import {
+  compactVerify,
+  decodeProtectedHeader,
+  importX509,
+} from "npm:jose@6.3.1";
 import {
   BasicConstraints,
   BasicOCSPResponse,
@@ -440,24 +444,10 @@ export class AppleWebCryptoVerifier extends SignedDataVerifier {
         "Invalid Apple certificate chain",
       );
       // Authenticate the JWS before making any revocation network requests.
-      const parts = jws.split(".");
-      requireValid(parts.length === 3, "Invalid Apple JWS format");
-      const signedBytes = Buffer.from(`${parts[0]}.${parts[1]}`);
-      const signature = Buffer.from(parts[2], "base64url");
-      requireValid(
-        verifySignedBytes(
-          signedBytes,
-          signature,
-          leaf,
-          "1.2.840.10045.4.3.2",
-          "ieee-p1363",
-        ),
-        "Invalid Apple JWS signature",
-      );
+      const key = await importX509(pem(leafDer), "ES256");
+      const verified = await compactVerify(jws, key, { algorithms: ["ES256"] });
       const decoded: unknown = JSON.parse(
-        new TextDecoder("utf-8", { fatal: true }).decode(
-          Buffer.from(parts[1], "base64url"),
-        ),
+        new TextDecoder("utf-8", { fatal: true }).decode(verified.payload),
       );
       requireValid(validator.validate(decoded), "Invalid Apple payload schema");
       await Promise.all([
