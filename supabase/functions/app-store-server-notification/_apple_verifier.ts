@@ -3,6 +3,7 @@ import {
   SignedDataVerifier,
 } from "npm:@apple/app-store-server-library@3.1.0";
 import { Buffer } from "node:buffer";
+import { X509Certificate } from "node:crypto";
 
 // Embedded DER roots make the deployed notification verifier self-contained.
 // The checked-in .cer files remain auditable source copies and are compared in tests.
@@ -15,6 +16,48 @@ export function embeddedAppleRootCertificates(): Buffer[] {
   return APPLE_ROOT_CERTIFICATE_BASE64.map((certificate) =>
     Buffer.from(certificate, "base64")
   );
+}
+
+/**
+ * Supabase's Deno runtime currently exposes X509Certificate.raw and all of the
+ * certificate primitives used by Apple's verifier, but its inherited
+ * X509Certificate.prototype.toString throws ERR_NOT_IMPLEMENTED. The official
+ * library uses toString only for PEM/cache/OCSP inputs. Restore the documented
+ * Node-compatible PEM representation without changing certificate validation.
+ */
+export function ensureAppleX509CertificateToStringCompatibility(
+  rootCertificate: Buffer,
+): void {
+  const prototype = X509Certificate.prototype as X509Certificate & {
+    toString: (this: X509Certificate) => string;
+    __cathedralosAppleToStringShim?: boolean;
+  };
+  if (prototype.__cathedralosAppleToStringShim) return;
+
+  try {
+    new X509Certificate(rootCertificate).toString();
+    return;
+  } catch (error) {
+    if (!(error instanceof Error) ||
+      !error.message.includes("X509Certificate.prototype.toString")) {
+      throw error;
+    }
+  }
+
+  Object.defineProperty(prototype, "toString", {
+    configurable: true,
+    writable: true,
+    value(this: X509Certificate): string {
+      const base64 = Buffer.from(this.raw).toString("base64");
+      const body = base64.match(/.{1,64}/g)?.join("\n") ?? "";
+      return `-----BEGIN CERTIFICATE-----\n${body}\n-----END CERTIFICATE-----\n`;
+    },
+  });
+  Object.defineProperty(prototype, "__cathedralosAppleToStringShim", {
+    configurable: true,
+    writable: true,
+    value: true,
+  });
 }
 
 export interface VerifiedNotification {
@@ -67,6 +110,7 @@ export async function verifyAppleNotification(
   }
 
   const roots = embeddedAppleRootCertificates();
+  ensureAppleX509CertificateToStringCompatibility(roots[0]);
   const verifier = new SignedDataVerifier(
     roots,
     true,
