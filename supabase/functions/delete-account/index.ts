@@ -173,8 +173,16 @@ export async function revokeAppleCredential(
     if (hasAppleIdentity) throw new Error("apple_credential_missing");
     return;
   }
+  // A stored refresh token must never be treated as revocable when any
+  // credential needed to authenticate the revocation request is absent.
+  // Validate the complete configuration before contacting Apple.
   const clientId = Deno.env.get("APPLE_CLIENT_ID");
-  if (!clientId) throw new Error("apple_revocation_not_configured");
+  const teamId = Deno.env.get("APPLE_TEAM_ID");
+  const keyId = Deno.env.get("APPLE_KEY_ID");
+  const privateKey = Deno.env.get("APPLE_PRIVATE_KEY");
+  if (!clientId || !teamId || !keyId || !privateKey) {
+    throw new Error("apple_revocation_not_configured");
+  }
   const clientSecret = await createAppleClientSecret();
   const body = new URLSearchParams({
     client_id: clientId,

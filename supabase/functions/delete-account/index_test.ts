@@ -221,6 +221,56 @@ Deno.test("Apple account without a stored token requests reauthentication", asyn
   assertEquals(client.calls, []);
 });
 
+Deno.test("revocation rejects provider auth and transient failures", async () => {
+  const restore = await configureTestAppleSigning();
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const status of [401, 403, 429, 500]) {
+      globalThis.fetch = async () =>
+        new Response(JSON.stringify({ error: "provider_failure" }), { status });
+      await assertRejects(
+        () => revokeAppleCredential(
+          fakeAdmin({}, [], {}, [], { refresh_token: "refresh-token" }),
+          "user-1",
+        ),
+        Error,
+        status === 429 || status >= 500
+          ? "apple_revocation_unavailable"
+          : "apple_revocation_failed",
+      );
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    restore();
+  }
+});
+
+Deno.test("stored Apple credentials fail closed when any signing secret is missing", async () => {
+  const restore = await configureTestAppleSigning();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw new Error("fetch must not run");
+  };
+  try {
+    for (const key of ["APPLE_CLIENT_ID", "APPLE_TEAM_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY"]) {
+      const value = Deno.env.get(key);
+      Deno.env.delete(key);
+      await assertRejects(
+        () => revokeAppleCredential(
+          fakeAdmin({}, [], {}, [], { refresh_token: "refresh-token" }),
+          "user-1",
+        ),
+        Error,
+        "apple_revocation_not_configured",
+      );
+      if (value) Deno.env.set(key, value);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    restore();
+  }
+});
+
 Deno.test("revocation treats an already-invalid Apple token as non-blocking", async () => {
   const restore = await configureTestAppleSigning();
   const originalFetch = globalThis.fetch;
