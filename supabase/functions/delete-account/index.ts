@@ -53,6 +53,7 @@ async function collectOwnedArtifacts(
     covers: string[];
     sharedImages: string[];
     tempExports: string[];
+    outlineIds: string[];
   }
 > {
   const fetchOwnedRows = async (
@@ -103,6 +104,12 @@ async function collectOwnedArtifacts(
     "user_id",
     "project_snapshots_lookup_failed",
   );
+  const outlineRows = await fetchOwnedRows(
+    "outlines",
+    "id",
+    "user_id",
+    "outlines_lookup_failed",
+  );
 
   const orphanedExports: string[] = [];
   const orphanedCovers: string[] = [];
@@ -151,6 +158,9 @@ async function collectOwnedArtifacts(
     ),
     tempExports: (exportJobRows ?? []).map((row) => row.epub_temp_path).filter(
       isStoragePath,
+    ),
+    outlineIds: (outlineRows ?? []).map((row) => row.id).filter(
+      (id): id is string => typeof id === "string" && id.length > 0,
     ),
   };
 }
@@ -253,9 +263,18 @@ export async function deleteOwnedAccount(
 
   // Historical foreign keys without ON DELETE CASCADE. These operations are
   // idempotent, so a retry after a partial deletion is safe.
+  // chapter_runs belongs to an outline, not directly to a user. Resolve the
+  // user's outline IDs first instead of querying the non-existent user_id
+  // column. Chunk the IN filters so large accounts remain deletable.
+  for (let offset = 0; offset < artifacts.outlineIds.length; offset += 1000) {
+    const { error } = await adminClient
+      .from("chapter_runs")
+      .delete()
+      .in("outline_id", artifacts.outlineIds.slice(offset, offset + 1000));
+    if (error) throw new Error("chapter_runs_delete_failed");
+  }
   for (
     const [table, column, errorCode] of [
-      ["chapter_runs", "user_id", "chapter_runs_delete_failed"],
       [
         "generation_request_logs",
         "user_id",

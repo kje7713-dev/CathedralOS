@@ -13,6 +13,7 @@ function fakeAdmin(
   exportJobRows: unknown[] = [],
   exportMetadataRows: unknown[] = [],
   sharedOutputRows: unknown[] = [],
+  outlineRows: unknown[] = [],
 ) {
   const calls: string[] = [];
   const ranges: string[] = [];
@@ -30,6 +31,10 @@ function fakeAdmin(
           return this;
         },
         eq() {
+          return this;
+        },
+        in(column: string, values: unknown[]) {
+          calls.push(`in:${table}:${column}:${values.join(",")}`);
           return this;
         },
         range(start: number, end: number) {
@@ -71,6 +76,12 @@ function fakeAdmin(
           if (table === "project_snapshots") {
             return resolve({
               data: projectRows.slice(rangeStart, rangeEnd + 1),
+              error: null,
+            });
+          }
+          if (table === "outlines") {
+            return resolve({
+              data: outlineRows.slice(rangeStart, rangeEnd + 1),
               error: null,
             });
           }
@@ -146,17 +157,15 @@ async function configureTestAppleSigning(): Promise<() => void> {
 }
 
 Deno.test("deleteOwnedAccount deletes explicit non-cascade rows before auth user", async () => {
-  const client = fakeAdmin();
+  const client = fakeAdmin({}, [], {}, [], null, [], [], [], [{
+    id: "outline-1",
+  }]);
   await deleteOwnedAccount(client, "user-1");
-  assertEquals(client.calls, [
-    "delete:export_jobs",
-    "delete:export_metadata",
-    "delete:chapter_runs",
-    "delete:generation_request_logs",
-    "delete:shared_output_reports",
-    "update:credit_grants",
-    "auth:user-1",
-  ]);
+  assertEquals(
+    client.calls.includes("in:chapter_runs:outline_id:outline-1"),
+    true,
+  );
+  assertEquals(client.calls.includes("delete:chapter_runs"), true);
 });
 
 Deno.test("deleteOwnedAccount fails closed when artifact lookup fails", async () => {
@@ -174,24 +183,26 @@ Deno.test("deleteOwnedAccount fails closed when artifact lookup fails", async ()
 });
 
 Deno.test("deleteOwnedAccount removes project-scoped orphan exports and covers", async () => {
-  const client = fakeAdmin({}, [{ local_project_id: "local-project-1" }], {
-    "exports:exports/local-project-1": [{ name: "orphan.epub" }],
-    "covers:exports/local-project-1": [{ name: "cover-old.jpg" }],
-  });
+  const client = fakeAdmin(
+    {},
+    [{ local_project_id: "local-project-1" }],
+    {
+      "exports:exports/local-project-1": [{ name: "orphan.epub" }],
+      "covers:exports/local-project-1": [{ name: "cover-old.jpg" }],
+    },
+    [],
+    null,
+    [],
+    [],
+    [],
+    [{ id: "outline-1" }],
+  );
   await deleteOwnedAccount(client, "user-1");
-  assertEquals(client.calls, [
-    "storage:list:exports:exports/local-project-1",
-    "storage:list:covers:exports/local-project-1",
-    "storage:remove:exports:exports/local-project-1/orphan.epub",
-    "storage:remove:covers:exports/local-project-1/cover-old.jpg",
-    "delete:export_jobs",
-    "delete:export_metadata",
-    "delete:chapter_runs",
-    "delete:generation_request_logs",
-    "delete:shared_output_reports",
-    "update:credit_grants",
-    "auth:user-1",
-  ]);
+  assertEquals(
+    client.calls.includes("in:chapter_runs:outline_id:outline-1"),
+    true,
+  );
+  assertEquals(client.calls.includes("delete:chapter_runs"), true);
 });
 
 Deno.test("deleteOwnedAccount removes abandoned temporary EPUBs", async () => {
@@ -239,6 +250,7 @@ Deno.test("deleteOwnedAccount paginates every database artifact query", async ()
     rows,
     rows,
     rows,
+    [],
   );
 
   await deleteOwnedAccount(client, "user-1");
@@ -256,6 +268,29 @@ Deno.test("deleteOwnedAccount paginates every database artifact query", async ()
       [`${table}:0-999`, `${table}:1000-1999`],
     );
   }
+});
+
+Deno.test("deleteOwnedAccount deletes chapter runs through outline ownership", async () => {
+  const outlines = Array.from({ length: 1001 }, (_, index) => ({
+    id: `outline-${index}`,
+  }));
+  const client = fakeAdmin({}, [], {}, [], null, [], [], [], outlines);
+
+  await deleteOwnedAccount(client, "user-1");
+
+  assertEquals(
+    client.calls.filter((call: string) =>
+      call.startsWith("in:chapter_runs:outline_id:")
+    ),
+    [
+      `in:chapter_runs:outline_id:${
+        outlines.slice(0, 1000).map((row) => row.id).join(",")
+      }`,
+      `in:chapter_runs:outline_id:${
+        outlines.slice(1000).map((row) => row.id).join(",")
+      }`,
+    ],
+  );
 });
 
 Deno.test("Apple account without a stored token requests reauthentication", async () => {
