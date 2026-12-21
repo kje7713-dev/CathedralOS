@@ -34,12 +34,15 @@ Deno.test("notification verifier restores PEM conversion when Deno X509 toString
   const root = embeddedAppleRootCertificates()[0];
   const prototype = X509Certificate.prototype as InstanceType<typeof X509Certificate> & {
     toString: (this: InstanceType<typeof X509Certificate>) => string;
-    __cathedralosAppleToStringShim?: boolean;
+    __cathedralosAppleX509Shim?: boolean;
+    raw: Buffer;
+    toLegacyObject: () => { raw: Buffer };
   };
   const descriptor = Object.getOwnPropertyDescriptor(prototype, "toString");
-  const marker = prototype.__cathedralosAppleToStringShim;
+  const rawDescriptor = Object.getOwnPropertyDescriptor(prototype, "raw");
+  const marker = prototype.__cathedralosAppleX509Shim;
   try {
-    prototype.__cathedralosAppleToStringShim = undefined;
+    prototype.__cathedralosAppleX509Shim = undefined;
     Object.defineProperty(prototype, "toString", {
       configurable: true,
       writable: true,
@@ -47,13 +50,22 @@ Deno.test("notification verifier restores PEM conversion when Deno X509 toString
         throw new Error("Not implemented: crypto.X509Certificate.prototype.toString");
       },
     });
+    Object.defineProperty(prototype, "raw", {
+      configurable: true,
+      get() {
+        throw new Error("Not implemented: crypto.X509Certificate.prototype.raw");
+      },
+    });
     ensureAppleX509CertificateToStringCompatibility(root);
-    const pem = new X509Certificate(root).toString();
+    const certificate = new X509Certificate(root);
+    if (certificate.raw.length !== root.length) throw new Error("DER raw fallback missing");
+    const pem = certificate.toString();
     if (!pem.startsWith("-----BEGIN CERTIFICATE-----\n")) throw new Error("PEM header missing");
     if (!pem.endsWith("\n-----END CERTIFICATE-----\n")) throw new Error("PEM footer missing");
   } finally {
     if (descriptor) Object.defineProperty(prototype, "toString", descriptor);
-    if (marker === undefined) delete prototype.__cathedralosAppleToStringShim;
-    else prototype.__cathedralosAppleToStringShim = marker;
+    if (rawDescriptor) Object.defineProperty(prototype, "raw", rawDescriptor);
+    if (marker === undefined) delete prototype.__cathedralosAppleX509Shim;
+    else prototype.__cathedralosAppleX509Shim = marker;
   }
 });

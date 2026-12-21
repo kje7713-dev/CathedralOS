@@ -66,12 +66,15 @@ Deno.test("Apple verifier restores PEM conversion when Deno X509 toString is una
   const root = embeddedAppleRootCertificates()[0];
   const prototype = X509Certificate.prototype as X509Certificate & {
     toString: (this: X509Certificate) => string;
-    __cathedralosAppleToStringShim?: boolean;
+    __cathedralosAppleX509Shim?: boolean;
+    raw: Buffer;
+    toLegacyObject: () => { raw: Buffer };
   };
   const descriptor = Object.getOwnPropertyDescriptor(prototype, "toString");
-  const marker = prototype.__cathedralosAppleToStringShim;
+  const rawDescriptor = Object.getOwnPropertyDescriptor(prototype, "raw");
+  const marker = prototype.__cathedralosAppleX509Shim;
   try {
-    prototype.__cathedralosAppleToStringShim = undefined;
+    prototype.__cathedralosAppleX509Shim = undefined;
     Object.defineProperty(prototype, "toString", {
       configurable: true,
       writable: true,
@@ -79,16 +82,25 @@ Deno.test("Apple verifier restores PEM conversion when Deno X509 toString is una
         throw new Error("Not implemented: crypto.X509Certificate.prototype.toString");
       },
     });
+    Object.defineProperty(prototype, "raw", {
+      configurable: true,
+      get() {
+        throw new Error("Not implemented: crypto.X509Certificate.prototype.raw");
+      },
+    });
     ensureAppleX509CertificateToStringCompatibility(root);
-    const pem = new X509Certificate(root).toString();
+    const certificate = new X509Certificate(root);
+    assertEquals(Array.from(certificate.raw), Array.from(root));
+    const pem = certificate.toString();
     assert(pem.startsWith("-----BEGIN CERTIFICATE-----\n"));
     assert(pem.endsWith("\n-----END CERTIFICATE-----\n"));
   } finally {
     if (descriptor) Object.defineProperty(prototype, "toString", descriptor);
+    if (rawDescriptor) Object.defineProperty(prototype, "raw", rawDescriptor);
     if (marker === undefined) {
-      delete prototype.__cathedralosAppleToStringShim;
+      delete prototype.__cathedralosAppleX509Shim;
     } else {
-      prototype.__cathedralosAppleToStringShim = marker;
+      prototype.__cathedralosAppleX509Shim = marker;
     }
   }
 });
