@@ -521,7 +521,16 @@ struct AccountView: View {
         profileBootstrapWarning = nil
         defer { isWorking = false }
         do {
-            try await accountDeletionService.deleteAccount()
+            do {
+                try await accountDeletionService.deleteAccount()
+            } catch AccountDeletionError.appleCredentialReauthRequired {
+                // Existing Apple accounts may predate server-side refresh-token
+                // persistence. Reauthenticate once, link the fresh code, then
+                // retry the same deletion request. No deletion is reported
+                // until the backend returns deleted=true.
+                try await authService.reauthorizeAppleCredential()
+                try await accountDeletionService.deleteAccount()
+            }
             // The server deletion is authoritative. Purge every local store,
             // backup, cache, resume state, and secret before allowing a future
             // account to sign in on this device.

@@ -8,6 +8,7 @@ enum AccountDeletionError: Error, LocalizedError {
     case notAuthenticated
     case notConfigured
     case rejected(String)
+    case appleCredentialReauthRequired
     case invalidResponse
 
     var errorDescription: String? {
@@ -15,6 +16,8 @@ enum AccountDeletionError: Error, LocalizedError {
         case .notAuthenticated: return "Your session has expired. Please sign in again."
         case .notConfigured: return "Account deletion is unavailable until the backend is configured."
         case .rejected(let reason): return reason
+        case .appleCredentialReauthRequired:
+            return "For security, sign in with Apple again to finish deleting your account."
         case .invalidResponse: return "Account deletion returned an invalid response."
         }
     }
@@ -61,6 +64,9 @@ final class BackendAccountDeletionService: AccountDeletionServiceProtocol {
         }
         guard (200..<300).contains(httpResponse.statusCode) else {
             let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            if httpResponse.statusCode == 409, message == "apple_credential_reauth_required" {
+                throw AccountDeletionError.appleCredentialReauthRequired
+            }
             throw AccountDeletionError.rejected(message ?? "Account deletion failed. Your account was not deleted.")
         }
         guard (try? JSONDecoder().decode(AccountDeletionResponse.self, from: data))?.deleted == true else {

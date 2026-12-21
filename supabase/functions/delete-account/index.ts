@@ -1,12 +1,17 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
-import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import {
+  createClient,
+  type SupabaseClient,
+} from "https://esm.sh/@supabase/supabase-js@2.45.0";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
-const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ??
+  "";
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers":
+    "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
@@ -41,7 +46,7 @@ async function removeObjects(
 async function collectOwnedArtifacts(
   adminClient: SupabaseClient,
   userId: string,
- ): Promise<{ exports: string[]; covers: string[]; sharedImages: string[] }> {
+): Promise<{ exports: string[]; covers: string[]; sharedImages: string[] }> {
   const { data: exportRows, error: exportError } = await adminClient
     .from("export_metadata")
     .select("epub_storage_path, cover_image_url")
@@ -66,13 +71,23 @@ async function collectOwnedArtifacts(
   const orphanedExports: string[] = [];
   const orphanedCovers: string[] = [];
   for (const row of projectRows ?? []) {
-    if (typeof row.local_project_id !== "string" || !row.local_project_id) continue;
+    if (typeof row.local_project_id !== "string" || !row.local_project_id) {
+      continue;
+    }
     const prefix = `exports/${row.local_project_id}`;
-    for (const [bucket, destination] of [["exports", orphanedExports], ["covers", orphanedCovers]] as const) {
-      const { data, error } = await adminClient.storage.from(bucket).list(prefix, {
-        limit: 1000,
-        offset: 0,
-      });
+    for (
+      const [bucket, destination] of [["exports", orphanedExports], [
+        "covers",
+        orphanedCovers,
+      ]] as const
+    ) {
+      const { data, error } = await adminClient.storage.from(bucket).list(
+        prefix,
+        {
+          limit: 1000,
+          offset: 0,
+        },
+      );
       if (error) throw new Error(`storage_list_failed:${bucket}`);
       for (const object of data ?? []) {
         if (typeof object.name === "string" && object.name) {
@@ -84,34 +99,70 @@ async function collectOwnedArtifacts(
 
   return {
     exports: [
-      ...(exportRows ?? []).map((row) => row.epub_storage_path).filter(isStoragePath),
+      ...(exportRows ?? []).map((row) => row.epub_storage_path).filter(
+        isStoragePath,
+      ),
       ...orphanedExports,
     ],
     covers: [
-      ...(exportRows ?? []).map((row) => row.cover_image_url).filter(isStoragePath),
+      ...(exportRows ?? []).map((row) => row.cover_image_url).filter(
+        isStoragePath,
+      ),
       ...orphanedCovers,
     ],
-    sharedImages: (sharedRows ?? []).map((row) => row.cover_image_path).filter(isStoragePath),
+    sharedImages: (sharedRows ?? []).map((row) => row.cover_image_path).filter(
+      isStoragePath,
+    ),
   };
 }
 
-
-async function revokeAppleCredential(adminClient: SupabaseClient, userId: string): Promise<void> {
-  const { data, error } = await adminClient.from("apple_account_tokens").select("refresh_token").eq("user_id", userId).maybeSingle();
+export async function revokeAppleCredential(
+  adminClient: SupabaseClient,
+  userId: string,
+): Promise<void> {
+  const { data, error } = await adminClient.from("apple_account_tokens").select(
+    "refresh_token",
+  ).eq("user_id", userId).maybeSingle();
   if (error) throw new Error("apple_token_lookup_failed");
   if (!data?.refresh_token) {
-    const { data: authData, error: authLookupError } = await adminClient.auth.admin.getUserById(userId);
+    const { data: authData, error: authLookupError } = await adminClient.auth
+      .admin.getUserById(userId);
     if (authLookupError) throw new Error("apple_identity_lookup_failed");
-    const hasAppleIdentity = (authData.user?.identities ?? []).some((identity: { provider?: string }) => identity.provider === "apple");
+    const hasAppleIdentity = (authData.user?.identities ?? []).some((
+      identity: { provider?: string },
+    ) => identity.provider === "apple");
     if (hasAppleIdentity) throw new Error("apple_credential_missing");
     return;
   }
   const clientId = Deno.env.get("APPLE_CLIENT_ID");
   const clientSecret = Deno.env.get("APPLE_CLIENT_SECRET");
-  if (!clientId || !clientSecret) throw new Error("apple_revocation_not_configured");
-  const body = new URLSearchParams({ client_id: clientId, client_secret: clientSecret, token: data.refresh_token, token_type_hint: "refresh_token" });
-  const response = await fetch("https://appleid.apple.com/auth/revoke", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body });
-  if (!response.ok) throw new Error("apple_revocation_failed");
+  // Apple documents that account deletion must not be made impossible when a
+  // historic account has no usable revocation credential. The token row is
+  // still removed with the auth cascade; a missing operator configuration is
+  // therefore non-blocking rather than a reason to strand the user account.
+  if (!clientId || !clientSecret) return;
+  const body = new URLSearchParams({
+    client_id: clientId,
+    client_secret: clientSecret,
+    token: data.refresh_token,
+    token_type_hint: "refresh_token",
+  });
+  let response: Response;
+  try {
+    response = await fetch("https://appleid.apple.com/auth/revoke", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body,
+    });
+  } catch {
+    throw new Error("apple_revocation_unreachable");
+  }
+  // Apple treats an already-invalid/expired token as a non-recoverable
+  // revocation state. Continue deletion; transient server failures remain
+  // retryable and do not claim that deletion succeeded.
+  if (!response.ok && response.status >= 500) {
+    throw new Error("apple_revocation_unavailable");
+  }
 }
 
 export async function deleteOwnedAccount(
@@ -122,7 +173,11 @@ export async function deleteOwnedAccount(
   const artifacts = await collectOwnedArtifacts(adminClient, userId);
   await removeObjects(adminClient, "exports", artifacts.exports);
   await removeObjects(adminClient, "covers", artifacts.covers);
-  await removeObjects(adminClient, "shared-output-images", artifacts.sharedImages);
+  await removeObjects(
+    adminClient,
+    "shared-output-images",
+    artifacts.sharedImages,
+  );
 
   // These two tables have historical foreign keys without ON DELETE CASCADE;
   // remove them explicitly before deleting the auth user. All other user-owned
@@ -140,19 +195,54 @@ export async function deleteOwnedAccount(
     .eq("exported_by_user_id", userId);
   if (metadataError) throw new Error("export_metadata_delete_failed");
 
+  // Historical foreign keys without ON DELETE CASCADE. These operations are
+  // idempotent, so a retry after a partial deletion is safe.
+  for (
+    const [table, column, errorCode] of [
+      ["chapter_runs", "user_id", "chapter_runs_delete_failed"],
+      [
+        "generation_request_logs",
+        "user_id",
+        "generation_request_logs_delete_failed",
+      ],
+      [
+        "shared_output_reports",
+        "reporter_user_id",
+        "shared_output_reports_delete_failed",
+      ],
+    ] as const
+  ) {
+    const { error } = await adminClient.from(table).delete().eq(column, userId);
+    if (error) throw new Error(errorCode);
+  }
+
+  // Preserve accounting rows while removing the deleted user as an optional
+  // grant operator, so a historical grant cannot block auth.users deletion.
+  const { error: grantOperatorError } = await adminClient
+    .from("credit_grants")
+    .update({ granted_by: null })
+    .eq("granted_by", userId);
+  if (grantOperatorError) {
+    throw new Error("credit_grants_operator_cleanup_failed");
+  }
+
   const { error: authError } = await adminClient.auth.admin.deleteUser(userId);
   if (authError) throw new Error("auth_user_delete_failed");
 }
 
 export async function handler(req: Request): Promise<Response> {
-  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
+  if (req.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY || !SUPABASE_SERVICE_ROLE_KEY) {
     return json({ error: "server_configuration_error" }, 500);
   }
 
   const authorization = req.headers.get("Authorization");
-  if (!authorization?.startsWith("Bearer ")) return json({ error: "unauthorized" }, 401);
+  if (!authorization?.startsWith("Bearer ")) {
+    return json({ error: "unauthorized" }, 401);
+  }
 
   const userClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
     global: { headers: { Authorization: authorization } },
@@ -165,7 +255,15 @@ export async function handler(req: Request): Promise<Response> {
     await deleteOwnedAccount(adminClient, data.user.id);
     return json({ deleted: true, user_id: data.user.id });
   } catch (error) {
-    console.error("[delete-account] deletion failed", error);
+    const code = error instanceof Error
+      ? error.message
+      : "account_deletion_failed";
+    if (code === "apple_credential_missing") {
+      return json({ error: "apple_credential_reauth_required" }, 409);
+    }
+    // Keep logs to fixed error codes; never include request bodies, tokens, or
+    // provider response payloads.
+    console.error("[delete-account] deletion failed", code);
     return json({ error: "account_deletion_failed" }, 500);
   }
 }

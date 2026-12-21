@@ -1,37 +1,84 @@
-import { assertEquals, assertRejects } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { deleteOwnedAccount } from "./index.ts";
+import {
+  assertEquals,
+  assertRejects,
+} from "https://deno.land/std@0.224.0/assert/mod.ts";
+import { deleteOwnedAccount, revokeAppleCredential } from "./index.ts";
 
-function fakeAdmin(overrides: Record<string, unknown> = {}, projectRows: unknown[] = [], listedObjects: Record<string, unknown[]> = {}) {
+function fakeAdmin(
+  overrides: Record<string, unknown> = {},
+  projectRows: unknown[] = [],
+  listedObjects: Record<string, unknown[]> = {},
+  identities: unknown[] = [],
+  appleToken: unknown = null,
+) {
   const calls: string[] = [];
   const client = {
     calls,
     from(table: string) {
       return {
-        select() { return this; },
-        maybeSingle() { return this; },
-        eq() { return this; },
-        delete() { calls.push(`delete:${table}`); return this; },
+        select() {
+          return this;
+        },
+        maybeSingle() {
+          return this;
+        },
+        eq() {
+          return this;
+        },
+        delete() {
+          calls.push(`delete:${table}`);
+          return this;
+        },
+        update() {
+          calls.push(`update:${table}`);
+          return this;
+        },
         async then(resolve: (value: unknown) => unknown) {
-          if (table === "apple_account_tokens") return resolve({ data: null, error: null });
-          if (table === "export_metadata") return resolve({ data: [], error: null });
-          if (table === "shared_outputs") return resolve({ data: [], error: null });
-          if (table === "project_snapshots") return resolve({ data: projectRows, error: null });
+          if (table === "apple_account_tokens") {
+            return resolve({ data: appleToken, error: null });
+          }
+          if (table === "export_metadata") {
+            return resolve({ data: [], error: null });
+          }
+          if (table === "shared_outputs") {
+            return resolve({ data: [], error: null });
+          }
+          if (table === "project_snapshots") {
+            return resolve({ data: projectRows, error: null });
+          }
           return resolve({ data: null, error: null });
         },
         ...(table === "apple_account_tokens" ? {} : overrides),
       };
     },
-    storage: { from(bucket: string) { return {
-      async list(path: string) {
-        calls.push(`storage:list:${bucket}:${path}`);
-        return { data: listedObjects[`${bucket}:${path}`] ?? [], error: null };
+    storage: {
+      from(bucket: string) {
+        return {
+          async list(path: string) {
+            calls.push(`storage:list:${bucket}:${path}`);
+            return {
+              data: listedObjects[`${bucket}:${path}`] ?? [],
+              error: null,
+            };
+          },
+          async remove(paths: string[]) {
+            calls.push(`storage:remove:${bucket}:${paths.join(",")}`);
+            return { error: null };
+          },
+        };
       },
-      async remove(paths: string[]) { calls.push(`storage:remove:${bucket}:${paths.join(",")}`); return { error: null }; },
-    }; } },
-    auth: { admin: {
-      async getUserById() { return { data: { user: { identities: [] } }, error: null }; },
-      async deleteUser(id: string) { calls.push(`auth:${id}`); return { error: null }; }
-    } },
+    },
+    auth: {
+      admin: {
+        async getUserById() {
+          return { data: { user: { identities } }, error: null };
+        },
+        async deleteUser(id: string) {
+          calls.push(`auth:${id}`);
+          return { error: null };
+        },
+      },
+    },
   } as any;
   return client;
 }
@@ -39,7 +86,15 @@ function fakeAdmin(overrides: Record<string, unknown> = {}, projectRows: unknown
 Deno.test("deleteOwnedAccount deletes explicit non-cascade rows before auth user", async () => {
   const client = fakeAdmin();
   await deleteOwnedAccount(client, "user-1");
-  assertEquals(client.calls, ["delete:export_jobs", "delete:export_metadata", "auth:user-1"]);
+  assertEquals(client.calls, [
+    "delete:export_jobs",
+    "delete:export_metadata",
+    "delete:chapter_runs",
+    "delete:generation_request_logs",
+    "delete:shared_output_reports",
+    "update:credit_grants",
+    "auth:user-1",
+  ]);
 });
 
 Deno.test("deleteOwnedAccount fails closed when artifact lookup fails", async () => {
@@ -48,10 +103,13 @@ Deno.test("deleteOwnedAccount fails closed when artifact lookup fails", async ()
       return resolve({ data: null, error: { message: "db down" } });
     },
   });
-  await assertRejects(() => deleteOwnedAccount(client, "user-1"), Error, "export_metadata_lookup_failed");
+  await assertRejects(
+    () => deleteOwnedAccount(client, "user-1"),
+    Error,
+    "export_metadata_lookup_failed",
+  );
   assertEquals(client.calls, []);
 });
-
 
 Deno.test("deleteOwnedAccount removes project-scoped orphan exports and covers", async () => {
   const client = fakeAdmin({}, [{ local_project_id: "local-project-1" }], {
@@ -66,15 +124,96 @@ Deno.test("deleteOwnedAccount removes project-scoped orphan exports and covers",
     "storage:remove:covers:exports/local-project-1/cover-old.jpg",
     "delete:export_jobs",
     "delete:export_metadata",
+    "delete:chapter_runs",
+    "delete:generation_request_logs",
+    "delete:shared_output_reports",
+    "update:credit_grants",
     "auth:user-1",
   ]);
 });
 
+Deno.test("Apple account without a stored token requests reauthentication", async () => {
+  const client = fakeAdmin({}, [], {}, [{ provider: "apple" }]);
+  await assertRejects(
+    () => deleteOwnedAccount(client, "user-1"),
+    Error,
+    "apple_credential_missing",
+  );
+  assertEquals(client.calls, []);
+});
+
+Deno.test("revocation treats an already-invalid Apple token as non-blocking", async () => {
+  const previousClientId = Deno.env.get("APPLE_CLIENT_ID");
+  const previousSecret = Deno.env.get("APPLE_CLIENT_SECRET");
+  const originalFetch = globalThis.fetch;
+  Deno.env.set("APPLE_CLIENT_ID", "client-id");
+  Deno.env.set("APPLE_CLIENT_SECRET", "client-secret");
+  globalThis.fetch = async () => new Response("", { status: 400 });
+  try {
+    await revokeAppleCredential(
+      fakeAdmin({}, [], {}, [], { refresh_token: "expired-token" }),
+      "user-1",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousClientId) Deno.env.set("APPLE_CLIENT_ID", previousClientId);
+    else Deno.env.delete("APPLE_CLIENT_ID");
+    if (previousSecret) Deno.env.set("APPLE_CLIENT_SECRET", previousSecret);
+    else Deno.env.delete("APPLE_CLIENT_SECRET");
+  }
+});
+
+Deno.test("revocation keeps transient Apple failures retryable", async () => {
+  const previousClientId = Deno.env.get("APPLE_CLIENT_ID");
+  const previousSecret = Deno.env.get("APPLE_CLIENT_SECRET");
+  const originalFetch = globalThis.fetch;
+  Deno.env.set("APPLE_CLIENT_ID", "client-id");
+  Deno.env.set("APPLE_CLIENT_SECRET", "client-secret");
+  globalThis.fetch = async () => new Response("", { status: 503 });
+  try {
+    await assertRejects(
+      () =>
+        revokeAppleCredential(
+          fakeAdmin({}, [], {}, [], { refresh_token: "refresh-token" }),
+          "user-1",
+        ),
+      Error,
+      "apple_revocation_unavailable",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousClientId) Deno.env.set("APPLE_CLIENT_ID", previousClientId);
+    else Deno.env.delete("APPLE_CLIENT_ID");
+    if (previousSecret) Deno.env.set("APPLE_CLIENT_SECRET", previousSecret);
+    else Deno.env.delete("APPLE_CLIENT_SECRET");
+  }
+});
+
+Deno.test("repeated deletion cleanup remains idempotent after a partial retry", async () => {
+  const client = fakeAdmin();
+  await deleteOwnedAccount(client, "user-1");
+  await deleteOwnedAccount(client, "user-1");
+  assertEquals(
+    (client.calls as string[]).filter((call: string) => call === "auth:user-1")
+      .length,
+    2,
+  );
+});
 
 Deno.test("user block relationships cascade with auth account deletion", async () => {
   const migration = await Deno.readTextFile(
     "supabase/migrations/20261001091000_add_user_blocks.sql",
   );
-  assertEquals(migration.includes("blocker_user_id uuid not null references auth.users(id) on delete cascade"), true);
-  assertEquals(migration.includes("blocked_user_id uuid not null references auth.users(id) on delete cascade"), true);
+  assertEquals(
+    migration.includes(
+      "blocker_user_id uuid not null references auth.users(id) on delete cascade",
+    ),
+    true,
+  );
+  assertEquals(
+    migration.includes(
+      "blocked_user_id uuid not null references auth.users(id) on delete cascade",
+    ),
+    true,
+  );
 });
