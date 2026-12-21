@@ -1,6 +1,6 @@
 // Apple 3.1.0's native X509 methods are not implemented in older Edge Runtime.
 // Keep Apple's public transaction/notification and schema checks; override
-// only its protected JWS verification hook with Web Crypto primitives.
+// only its protected JWS verification hook with Node-compatible primitives.
 import {
   Environment,
   SignedDataVerifier,
@@ -8,11 +8,7 @@ import {
   VerificationStatus,
 } from "npm:@apple/app-store-server-library@3.1.0";
 import { Buffer } from "node:buffer";
-import {
-  compactVerify,
-  decodeProtectedHeader,
-  importX509,
-} from "npm:jose@6.3.1";
+import { decodeProtectedHeader } from "npm:jose@6.3.1";
 import {
   BasicConstraints,
   BasicOCSPResponse,
@@ -25,6 +21,7 @@ import {
   RelativeDistinguishedNames,
 } from "npm:pkijs@4.0.1";
 import { fromBER, OctetString } from "npm:asn1js@4.1.0";
+import { createPublicKey, verify as nodeVerify } from "node:crypto";
 
 const MAX_JWS_LENGTH = 256 * 1024;
 const MAX_CERT_LENGTH = 16 * 1024;
@@ -84,6 +81,84 @@ function checkDate(cert: Certificate, now: number): void {
 function sameCertificate(left: Certificate, right: Certificate): boolean {
   return Buffer.from(left.toSchema(true).toBER(false)).equals(
     Buffer.from(right.toSchema(true).toBER(false)),
+  );
+}
+
+type SignatureEncoding = "der" | "ieee-p1363";
+
+function toNodeBuffer(value: ArrayBuffer | ArrayLike<number>): Buffer {
+  return value instanceof ArrayBuffer
+    ? Buffer.from(new Uint8Array(value))
+    : Buffer.from(value);
+}
+
+function signatureParameters(algorithmId: string): {
+  hash: "sha256" | "sha384" | "sha512";
+  encoding: SignatureEncoding;
+} | undefined {
+  switch (algorithmId) {
+    case "1.2.840.10045.4.3.2": // ecdsa-with-SHA256
+      return { hash: "sha256", encoding: "der" };
+    case "1.2.840.10045.4.3.3": // ecdsa-with-SHA384
+      return { hash: "sha384", encoding: "der" };
+    case "1.2.840.10045.4.3.4": // ecdsa-with-SHA512
+      return { hash: "sha512", encoding: "der" };
+    case "1.2.840.113549.1.1.11": // sha256WithRSAEncryption
+      return { hash: "sha256", encoding: "der" };
+    case "1.2.840.113549.1.1.12": // sha384WithRSAEncryption
+      return { hash: "sha384", encoding: "der" };
+    case "1.2.840.113549.1.1.13": // sha512WithRSAEncryption
+      return { hash: "sha512", encoding: "der" };
+    default:
+      return undefined;
+  }
+}
+
+function verifySignedBytes(
+  data: ArrayBuffer | ArrayLike<number>,
+  signature: ArrayBuffer | ArrayLike<number>,
+  signer: Certificate,
+  algorithmId: string,
+  encodingOverride?: SignatureEncoding,
+): boolean {
+  const parameters = signatureParameters(algorithmId);
+  requireValid(parameters, `Unsupported signature algorithm: ${algorithmId}`);
+  try {
+    const key = createPublicKey(pem(
+      Buffer.from(signer.toSchema(true).toBER(false)),
+    ));
+    return nodeVerify(
+      parameters.hash,
+      toNodeBuffer(data),
+      { key, dsaEncoding: encodingOverride ?? parameters.encoding },
+      toNodeBuffer(signature),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function verifyCertificateSignature(
+  subject: Certificate,
+  issuer: Certificate,
+): boolean {
+  return verifySignedBytes(
+    subject.tbsView,
+    subject.signatureValue.valueBlock.valueHex,
+    issuer,
+    subject.signatureAlgorithm.algorithmId,
+  );
+}
+
+function verifyOcspResponseSignature(
+  response: BasicOCSPResponse,
+  signer: Certificate,
+): boolean {
+  return verifySignedBytes(
+    response.tbsResponseData.tbsView,
+    response.signature.valueBlock.valueHex,
+    signer,
+    response.signatureAlgorithm.algorithmId,
   );
 }
 
@@ -170,16 +245,12 @@ async function verifyOcspResponder(
         "OCSP responder is not authorized: lacks digital-signature usage",
       );
       requireValid(
-        await candidate.verify(issuer),
+        verifyCertificateSignature(candidate, issuer),
         "OCSP responder is not authorized: issuer signature is invalid",
       );
     }
-    // PKI.js's normal path builder rejects the responder in Supabase Deno even
-    // when the responder is the verified issuer or a directly issued, authorized
-    // OCSP signer. We have performed that narrow authorization above; use PKI.js
-    // only for the response signature and SingleResponse authorization.
     requireValid(
-      await basic.verify({ trustedResponders: [candidate] }),
+      verifyOcspResponseSignature(basic, candidate),
       "Invalid OCSP response signature or responder",
     );
     return;
@@ -364,14 +435,29 @@ export class AppleWebCryptoVerifier extends SignedDataVerifier {
       requireValid(
         intermediate.issuer.isEqual(root.subject) &&
           leaf.issuer.isEqual(intermediate.subject) &&
-          await intermediate.verify(root) && await leaf.verify(intermediate),
+          verifyCertificateSignature(intermediate, root) &&
+          verifyCertificateSignature(leaf, intermediate),
         "Invalid Apple certificate chain",
       );
       // Authenticate the JWS before making any revocation network requests.
-      const key = await importX509(pem(leafDer), "ES256");
-      const verified = await compactVerify(jws, key, { algorithms: ["ES256"] });
+      const parts = jws.split(".");
+      requireValid(parts.length === 3, "Invalid Apple JWS format");
+      const signedBytes = Buffer.from(`${parts[0]}.${parts[1]}`);
+      const signature = Buffer.from(parts[2], "base64url");
+      requireValid(
+        verifySignedBytes(
+          signedBytes,
+          signature,
+          leaf,
+          "1.2.840.10045.4.3.2",
+          "ieee-p1363",
+        ),
+        "Invalid Apple JWS signature",
+      );
       const decoded: unknown = JSON.parse(
-        new TextDecoder("utf-8", { fatal: true }).decode(verified.payload),
+        new TextDecoder("utf-8", { fatal: true }).decode(
+          Buffer.from(parts[1], "base64url"),
+        ),
       );
       requireValid(validator.validate(decoded), "Invalid Apple payload schema");
       await Promise.all([

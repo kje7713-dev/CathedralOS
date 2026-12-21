@@ -84,6 +84,7 @@ async function identity(
   digitalSignature = true,
   notBefore = new Date(now - 86_400_000),
   notAfter = new Date(now + 86_400_000),
+  signatureHash?: "SHA-256" | "SHA-384" | "SHA-512",
 ): Promise<Identity> {
   const keys = await crypto.subtle.generateKey(
     { name: "ECDSA", namedCurve: issuer ? "P-256" : "P-384" },
@@ -143,11 +144,11 @@ async function identity(
   await cert.subjectPublicKeyInfo.importKey(keys.publicKey);
   await cert.sign(
     signer?.keys.privateKey ?? keys.privateKey,
-    !signer ||
-      (signer.keys.privateKey.algorithm as EcKeyAlgorithm).namedCurve ===
-        "P-384"
+    signatureHash ?? (!signer ||
+        (signer.keys.privateKey.algorithm as EcKeyAlgorithm).namedCurve ===
+          "P-384"
       ? "SHA-384"
-      : "SHA-256",
+      : "SHA-256"),
   );
   const der = Buffer.from(cert.toSchema(true).toBER(false));
   return { cert, keys, der };
@@ -229,12 +230,24 @@ Deno.test("Web Crypto Apple verifier: positive transaction, notification, and fa
     true,
     root,
     "1.2.840.113635.100.6.2.1",
+    false,
+    root,
+    true,
+    new Date(now - 86_400_000),
+    new Date(now + 86_400_000),
+    "SHA-256",
   );
   const leaf = await identity(
     "Leaf",
     false,
     inter,
     "1.2.840.113635.100.6.11.1",
+    false,
+    inter,
+    true,
+    new Date(now - 86_400_000),
+    new Date(now + 86_400_000),
+    "SHA-384",
   );
   const delegate = await identity("Responder", false, inter, undefined, true);
   const noEkuDelegate = await identity("No EKU Responder", false, inter);
