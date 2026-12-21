@@ -232,14 +232,17 @@ export function loadAppleApiConfig(): AppleApiConfig | null {
   const issuerId = Deno.env.get("APP_STORE_ISSUER_ID");
   const privateKeyPem = Deno.env.get("APP_STORE_PRIVATE_KEY");
   const bundleId = Deno.env.get("APP_STORE_BUNDLE_ID");
-  const configuredEnvironment = Deno.env.get("APP_STORE_ENVIRONMENT")
-    ?.trim()
-    .toLowerCase();
-  const environment = configuredEnvironment === "production"
+  const rawEnvironment = Deno.env.get("APP_STORE_ENVIRONMENT");
+  const configuredEnvironment = rawEnvironment?.trim().toLowerCase();
+  const environment = rawEnvironment === undefined
+    ? null
+    : configuredEnvironment === "production"
     ? "Production"
-    : "Sandbox";
+    : configuredEnvironment === "sandbox"
+    ? "Sandbox"
+    : null;
 
-  if (!keyId || !issuerId || !privateKeyPem || !bundleId) {
+  if (!keyId || !issuerId || !privateKeyPem || !bundleId || !environment) {
     return null;
   }
 
