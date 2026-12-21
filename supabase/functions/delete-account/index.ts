@@ -136,11 +136,9 @@ export async function revokeAppleCredential(
   }
   const clientId = Deno.env.get("APPLE_CLIENT_ID");
   const clientSecret = Deno.env.get("APPLE_CLIENT_SECRET");
-  // Apple documents that account deletion must not be made impossible when a
-  // historic account has no usable revocation credential. The token row is
-  // still removed with the auth cascade; a missing operator configuration is
-  // therefore non-blocking rather than a reason to strand the user account.
-  if (!clientId || !clientSecret) return;
+  if (!clientId || !clientSecret) {
+    throw new Error("apple_revocation_not_configured");
+  }
   const body = new URLSearchParams({
     client_id: clientId,
     client_secret: clientSecret,
@@ -157,12 +155,24 @@ export async function revokeAppleCredential(
   } catch {
     throw new Error("apple_revocation_unreachable");
   }
-  // Apple treats an already-invalid/expired token as a non-recoverable
-  // revocation state. Continue deletion; transient server failures remain
-  // retryable and do not claim that deletion succeeded.
-  if (!response.ok && response.status >= 500) {
+  if (response.ok) return;
+  if (response.status >= 500 || response.status === 429) {
     throw new Error("apple_revocation_unavailable");
   }
+  let providerError: unknown;
+  try {
+    providerError = await response.json();
+  } catch {
+    providerError = null;
+  }
+  // Apple reports an expired/already-revoked refresh token as invalid_grant.
+  // That is the only non-success response safe to treat as already revoked;
+  // invalid client credentials and authorization failures remain blocking.
+  if (
+    typeof providerError === "object" && providerError !== null &&
+    (providerError as { error?: unknown }).error === "invalid_grant"
+  ) return;
+  throw new Error("apple_revocation_failed");
 }
 
 export async function deleteOwnedAccount(

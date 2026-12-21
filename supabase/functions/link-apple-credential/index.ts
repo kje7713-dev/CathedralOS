@@ -78,7 +78,27 @@ export async function createAppleClientSecret(): Promise<string> {
   return `${input}.${base64url(new Uint8Array(signature))}`;
 }
 
-export async function exchangeAuthorizationCode(code: string): Promise<string> {
+interface AppleTokenExchange {
+  refreshToken: string;
+  subject: string;
+}
+
+function decodeJwtSubject(idToken: string): string | null {
+  const parts = idToken.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const encoded = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = encoded + "=".repeat((4 - encoded.length % 4) % 4);
+    const payload = JSON.parse(atob(padded)) as { sub?: unknown };
+    return typeof payload.sub === "string" && payload.sub ? payload.sub : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function exchangeAuthorizationCode(
+  code: string,
+): Promise<AppleTokenExchange> {
   const clientId = Deno.env.get("APPLE_CLIENT_ID");
   if (!clientId) throw new Error("apple_revocation_not_configured");
   const clientSecret = await createAppleClientSecret();
@@ -96,9 +116,11 @@ export async function exchangeAuthorizationCode(code: string): Promise<string> {
   const data = await response.json().catch(() => ({}));
   if (
     !response.ok || typeof data.refresh_token !== "string" ||
-    !data.refresh_token
+    !data.refresh_token || typeof data.id_token !== "string"
   ) throw new Error("apple_token_exchange_failed");
-  return data.refresh_token;
+  const subject = decodeJwtSubject(data.id_token);
+  if (!subject) throw new Error("apple_token_exchange_failed");
+  return { refreshToken: data.refresh_token, subject };
 }
 
 export async function linkAppleCredential(
@@ -107,10 +129,23 @@ export async function linkAppleCredential(
   code: string,
 ): Promise<void> {
   if (!code.trim()) throw new Error("apple_authorization_code_required");
-  const refreshToken = await exchangeAuthorizationCode(code);
+  const exchange = await exchangeAuthorizationCode(code);
+  const { data: authData, error: authError } = await adminClient.auth.admin
+    .getUserById(userId);
+  if (authError) throw new Error("apple_identity_lookup_failed");
+  const appleIdentity = (authData.user?.identities ?? []).find(
+    (identity: { provider?: string }) => identity.provider === "apple",
+  ) as { identity_data?: { sub?: unknown; user_id?: unknown } } | undefined;
+  const existingSubject = appleIdentity?.identity_data?.sub ??
+    appleIdentity?.identity_data?.user_id;
+  if (
+    typeof existingSubject !== "string" || existingSubject !== exchange.subject
+  ) {
+    throw new Error("apple_identity_mismatch");
+  }
   const { error } = await adminClient.from("apple_account_tokens").upsert({
     user_id: userId,
-    refresh_token: refreshToken,
+    refresh_token: exchange.refreshToken,
     updated_at: new Date().toISOString(),
   });
   if (error) throw new Error("apple_token_store_failed");

@@ -148,7 +148,8 @@ Deno.test("revocation treats an already-invalid Apple token as non-blocking", as
   const originalFetch = globalThis.fetch;
   Deno.env.set("APPLE_CLIENT_ID", "client-id");
   Deno.env.set("APPLE_CLIENT_SECRET", "client-secret");
-  globalThis.fetch = async () => new Response("", { status: 400 });
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 });
   try {
     await revokeAppleCredential(
       fakeAdmin({}, [], {}, [], { refresh_token: "expired-token" }),
@@ -156,6 +157,29 @@ Deno.test("revocation treats an already-invalid Apple token as non-blocking", as
     );
   } finally {
     globalThis.fetch = originalFetch;
+    if (previousClientId) Deno.env.set("APPLE_CLIENT_ID", previousClientId);
+    else Deno.env.delete("APPLE_CLIENT_ID");
+    if (previousSecret) Deno.env.set("APPLE_CLIENT_SECRET", previousSecret);
+    else Deno.env.delete("APPLE_CLIENT_SECRET");
+  }
+});
+
+Deno.test("stored Apple credentials require configured revocation", async () => {
+  const previousClientId = Deno.env.get("APPLE_CLIENT_ID");
+  const previousSecret = Deno.env.get("APPLE_CLIENT_SECRET");
+  Deno.env.delete("APPLE_CLIENT_ID");
+  Deno.env.delete("APPLE_CLIENT_SECRET");
+  try {
+    await assertRejects(
+      () =>
+        revokeAppleCredential(
+          fakeAdmin({}, [], {}, [], { refresh_token: "refresh-token" }),
+          "user-1",
+        ),
+      Error,
+      "apple_revocation_not_configured",
+    );
+  } finally {
     if (previousClientId) Deno.env.set("APPLE_CLIENT_ID", previousClientId);
     else Deno.env.delete("APPLE_CLIENT_ID");
     if (previousSecret) Deno.env.set("APPLE_CLIENT_SECRET", previousSecret);
