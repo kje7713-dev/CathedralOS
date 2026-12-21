@@ -54,32 +54,54 @@ async function collectOwnedArtifacts(
     tempExports: string[];
   }
 > {
-  const { data: exportRows, error: exportError } = await adminClient
-    .from("export_metadata")
-    .select("epub_storage_path, cover_image_url")
-    .eq("exported_by_user_id", userId);
-  if (exportError) throw new Error("export_metadata_lookup_failed");
+  const fetchOwnedRows = async (
+    table: string,
+    columns: string,
+    ownerColumn: string,
+    errorCode: string,
+  ): Promise<Record<string, unknown>[]> => {
+    const rows: Record<string, unknown>[] = [];
+    for (let offset = 0;; offset += 1000) {
+      const { data, error } = await adminClient
+        .from(table)
+        .select(columns)
+        .eq(ownerColumn, userId)
+        .range(offset, offset + 999);
+      if (error) throw new Error(errorCode);
+      rows.push(...((data ?? []) as unknown as Record<string, unknown>[]));
+      if (!data || data.length < 1000) break;
+    }
+    return rows;
+  };
 
-  const { data: sharedRows, error: sharedError } = await adminClient
-    .from("shared_outputs")
-    .select("cover_image_path")
-    .eq("owner_user_id", userId);
-  if (sharedError) throw new Error("shared_outputs_lookup_failed");
-
-  const { data: exportJobRows, error: exportJobError } = await adminClient
-    .from("export_jobs")
-    .select("epub_temp_path")
-    .eq("user_id", userId);
-  if (exportJobError) throw new Error("export_jobs_lookup_failed");
+  const exportRows = await fetchOwnedRows(
+    "export_metadata",
+    "epub_storage_path, cover_image_url",
+    "exported_by_user_id",
+    "export_metadata_lookup_failed",
+  );
+  const sharedRows = await fetchOwnedRows(
+    "shared_outputs",
+    "cover_image_path",
+    "owner_user_id",
+    "shared_outputs_lookup_failed",
+  );
+  const exportJobRows = await fetchOwnedRows(
+    "export_jobs",
+    "epub_temp_path",
+    "user_id",
+    "export_jobs_lookup_failed",
+  );
 
   // Cover uploads historically used exports/<project-id>/... before export
   // metadata existed. Enumerate every owned project prefix so failed or
   // abandoned exports cannot leave user-owned objects behind.
-  const { data: projectRows, error: projectError } = await adminClient
-    .from("project_snapshots")
-    .select("local_project_id")
-    .eq("user_id", userId);
-  if (projectError) throw new Error("project_snapshots_lookup_failed");
+  const projectRows = await fetchOwnedRows(
+    "project_snapshots",
+    "local_project_id",
+    "user_id",
+    "project_snapshots_lookup_failed",
+  );
 
   const orphanedExports: string[] = [];
   const orphanedCovers: string[] = [];
