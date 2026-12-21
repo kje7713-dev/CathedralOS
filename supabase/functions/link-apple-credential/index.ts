@@ -96,6 +96,21 @@ function decodeJwtSubject(idToken: string): string | null {
   }
 }
 
+export function appleIdentityMatches(
+  identities: Array<{
+    provider?: string;
+    identity_data?: { sub?: unknown; user_id?: unknown };
+  }>,
+  subject: string,
+): boolean {
+  const appleIdentity = identities.find((identity) =>
+    identity.provider === "apple"
+  );
+  const existingSubject = appleIdentity?.identity_data?.sub ??
+    appleIdentity?.identity_data?.user_id;
+  return typeof existingSubject === "string" && existingSubject === subject;
+}
+
 export async function exchangeAuthorizationCode(
   code: string,
 ): Promise<AppleTokenExchange> {
@@ -133,13 +148,8 @@ export async function linkAppleCredential(
   const { data: authData, error: authError } = await adminClient.auth.admin
     .getUserById(userId);
   if (authError) throw new Error("apple_identity_lookup_failed");
-  const appleIdentity = (authData.user?.identities ?? []).find(
-    (identity: { provider?: string }) => identity.provider === "apple",
-  ) as { identity_data?: { sub?: unknown; user_id?: unknown } } | undefined;
-  const existingSubject = appleIdentity?.identity_data?.sub ??
-    appleIdentity?.identity_data?.user_id;
   if (
-    typeof existingSubject !== "string" || existingSubject !== exchange.subject
+    !appleIdentityMatches(authData.user?.identities ?? [], exchange.subject)
   ) {
     throw new Error("apple_identity_mismatch");
   }

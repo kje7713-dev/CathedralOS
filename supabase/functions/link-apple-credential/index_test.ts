@@ -2,7 +2,11 @@ import {
   assertEquals,
   assertRejects,
 } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { exchangeAuthorizationCode, linkAppleCredential } from "./index.ts";
+import {
+  appleIdentityMatches,
+  exchangeAuthorizationCode,
+  linkAppleCredential,
+} from "./index.ts";
 
 Deno.test("linkAppleCredential stores the exchanged refresh token", async () => {
   const originalFetch = globalThis.fetch;
@@ -86,4 +90,25 @@ Deno.test("authorization-code exchange maps provider rejection to a safe error",
       else Deno.env.delete(key);
     }
   }
+});
+
+Deno.test("Apple credential linking requires the authenticated Apple subject", () => {
+  assertEquals(
+    appleIdentityMatches([
+      { provider: "apple", identity_data: { sub: "apple-user-1" } },
+    ], "apple-user-1"),
+    true,
+  );
+  assertEquals(
+    appleIdentityMatches([
+      { provider: "apple", identity_data: { sub: "apple-user-1" } },
+    ], "other-user"),
+    false,
+  );
+  assertEquals(
+    appleIdentityMatches([
+      { provider: "google", identity_data: { sub: "apple-user-1" } },
+    ], "apple-user-1"),
+    false,
+  );
 });
