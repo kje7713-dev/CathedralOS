@@ -37,34 +37,57 @@ export function ensureAppleX509CertificateToStringCompatibility(
   rootCertificate: Buffer,
 ): void {
   const prototype = X509Certificate.prototype as X509Certificate & {
+    raw: Buffer;
+    toLegacyObject: () => { raw: Buffer };
     toString: (this: X509Certificate) => string;
-    __cathedralosAppleToStringShim?: boolean;
+    __cathedralosAppleX509Shim?: boolean;
   };
-  if (prototype.__cathedralosAppleToStringShim) return;
+  if (prototype.__cathedralosAppleX509Shim) return;
 
+  let rawUnsupported = false;
+  try {
+    void new X509Certificate(rootCertificate).raw;
+  } catch (error) {
+    if (!(error instanceof Error) ||
+      !error.message.includes("X509Certificate.prototype.raw")) {
+      throw error;
+    }
+    rawUnsupported = true;
+  }
+  if (rawUnsupported) {
+    Object.defineProperty(prototype, "raw", {
+      configurable: true,
+      get(this: X509Certificate): Buffer {
+        return Buffer.from(this.toLegacyObject().raw);
+      },
+    });
+  }
+
+  let toStringUnsupported = false;
   try {
     new X509Certificate(rootCertificate).toString();
-    return;
   } catch (error) {
     if (!(error instanceof Error) ||
       !error.message.includes("X509Certificate.prototype.toString")) {
       throw error;
     }
+    toStringUnsupported = true;
   }
-
-  Object.defineProperty(prototype, "toString", {
+  if (toStringUnsupported) {
+    Object.defineProperty(prototype, "toString", {
+      configurable: true,
+      writable: true,
+      value(this: X509Certificate): string {
+        const base64 = Buffer.from(this.toLegacyObject().raw).toString("base64");
+        const body = base64.match(/.{1,64}/g)?.join("\n") ?? "";
+        return `-----BEGIN CERTIFICATE-----\n${body}\n-----END CERTIFICATE-----\n`;
+      },
+    });
+  }
+  Object.defineProperty(prototype, "__cathedralosAppleX509Shim", {
     configurable: true,
     writable: true,
-    value(this: X509Certificate): string {
-      const base64 = Buffer.from(this.raw).toString("base64");
-      const body = base64.match(/.{1,64}/g)?.join("\n") ?? "";
-      return `-----BEGIN CERTIFICATE-----\n${body}\n-----END CERTIFICATE-----\n`;
-    },
-  });
-  Object.defineProperty(prototype, "__cathedralosAppleToStringShim", {
-    configurable: true,
-    writable: true,
-    value: true,
+    value: rawUnsupported || toStringUnsupported,
   });
 }
 
