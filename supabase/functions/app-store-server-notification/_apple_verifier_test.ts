@@ -36,10 +36,11 @@ Deno.test("notification verifier restores PEM conversion when Deno X509 toString
     toString: (this: InstanceType<typeof X509Certificate>) => string;
     __cathedralosAppleX509Shim?: boolean;
     raw: Buffer;
-    toLegacyObject: () => { raw: Buffer };
+    toJSON: () => string;
   };
   const descriptor = Object.getOwnPropertyDescriptor(prototype, "toString");
   const rawDescriptor = Object.getOwnPropertyDescriptor(prototype, "raw");
+  const jsonDescriptor = Object.getOwnPropertyDescriptor(prototype, "toJSON");
   const marker = prototype.__cathedralosAppleX509Shim;
   try {
     prototype.__cathedralosAppleX509Shim = undefined;
@@ -65,6 +66,7 @@ Deno.test("notification verifier restores PEM conversion when Deno X509 toString
   } finally {
     if (descriptor) Object.defineProperty(prototype, "toString", descriptor);
     if (rawDescriptor) Object.defineProperty(prototype, "raw", rawDescriptor);
+    if (jsonDescriptor) Object.defineProperty(prototype, "toJSON", jsonDescriptor);
     if (marker === undefined) delete prototype.__cathedralosAppleX509Shim;
     else prototype.__cathedralosAppleX509Shim = marker;
   }

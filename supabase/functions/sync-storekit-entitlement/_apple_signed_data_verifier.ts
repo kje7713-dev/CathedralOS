@@ -26,6 +26,38 @@ export function embeddedAppleRootCertificates(): Buffer[] {
   );
 }
 
+const APPLE_CERTIFICATE_DER_BY_FINGERPRINT = new Map<string, Buffer>();
+
+function registerAppleCertificateDer(certificate: Buffer): void {
+  const fingerprint = new X509Certificate(certificate).fingerprint256;
+  APPLE_CERTIFICATE_DER_BY_FINGERPRINT.set(fingerprint.toUpperCase(), certificate);
+}
+
+function registerAppleCertificateChainFromJws(jws: string): void {
+  const encodedHeader = jws.split(".")[0];
+  if (!encodedHeader) return;
+  const base64 = encodedHeader.replace(/-/g, "+").replace(/_/g, "/")
+    .padEnd(Math.ceil(encodedHeader.length / 4) * 4, "=");
+  const header = JSON.parse(
+    new TextDecoder().decode(Buffer.from(base64, "base64")),
+  ) as { x5c?: string[] };
+  for (const certificate of header.x5c ?? []) {
+    registerAppleCertificateDer(Buffer.from(certificate, "base64"));
+  }
+}
+
+function certificateDerBytes(certificate: X509Certificate): Buffer {
+  const der = APPLE_CERTIFICATE_DER_BY_FINGERPRINT.get(
+    certificate.fingerprint256.toUpperCase(),
+  );
+  if (!der) {
+    throw new Error(
+      "Unable to recover X509 certificate DER bytes from the verified JWS chain",
+    );
+  }
+  return der;
+}
+
 /**
  * Supabase's Deno runtime currently exposes X509Certificate.raw and all of the
  * certificate primitives used by Apple's verifier, but its inherited
@@ -38,10 +70,11 @@ export function ensureAppleX509CertificateToStringCompatibility(
 ): void {
   const prototype = X509Certificate.prototype as X509Certificate & {
     raw: Buffer;
-    toLegacyObject: () => { raw: Buffer };
+    toJSON: () => string;
     toString: (this: X509Certificate) => string;
     __cathedralosAppleX509Shim?: boolean;
   };
+  registerAppleCertificateDer(rootCertificate);
   if (prototype.__cathedralosAppleX509Shim) return;
 
   let rawUnsupported = false;
@@ -58,7 +91,7 @@ export function ensureAppleX509CertificateToStringCompatibility(
     Object.defineProperty(prototype, "raw", {
       configurable: true,
       get(this: X509Certificate): Buffer {
-        return Buffer.from(this.toLegacyObject().raw);
+        return certificateDerBytes(this);
       },
     });
   }
@@ -78,7 +111,7 @@ export function ensureAppleX509CertificateToStringCompatibility(
       configurable: true,
       writable: true,
       value(this: X509Certificate): string {
-        const base64 = Buffer.from(this.toLegacyObject().raw).toString("base64");
+        const base64 = certificateDerBytes(this).toString("base64");
         const body = base64.match(/.{1,64}/g)?.join("\n") ?? "";
         return `-----BEGIN CERTIFICATE-----\n${body}\n-----END CERTIFICATE-----\n`;
       },
@@ -100,6 +133,7 @@ export async function verifySandboxSignedTransaction(
   bundleId: string,
 ): Promise<AppleTransactionPayload> {
   const roots = embeddedAppleRootCertificates();
+  registerAppleCertificateChainFromJws(signedTransactionInfo);
   ensureAppleX509CertificateToStringCompatibility(roots[0]);
   const verifier = new SignedDataVerifier(
     roots,
