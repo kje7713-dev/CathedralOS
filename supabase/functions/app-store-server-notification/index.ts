@@ -18,8 +18,15 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 function notificationEnvironment(notification: VerifiedNotification): string {
+  const configured = Deno.env.get("APP_STORE_ENVIRONMENT")?.trim()
+    .toLowerCase();
+  const fallback = configured === "sandbox"
+    ? "Sandbox"
+    : configured === "production"
+    ? "Production"
+    : "invalid";
   return notification.data?.environment ?? notification.summary?.environment ??
-    Deno.env.get("APP_STORE_ENVIRONMENT") ?? "Production";
+    fallback;
 }
 
 Deno.serve(async (req: Request) => {
@@ -60,6 +67,16 @@ Deno.serve(async (req: Request) => {
   }
 
   const transactionId = verifiedTransaction?.transactionId ?? null;
+  if (
+    notification.signedDate !== undefined &&
+    (!Number.isSafeInteger(notification.signedDate) ||
+      notification.signedDate < 0)
+  ) {
+    return jsonResponse(
+      { error: "Invalid Apple notification chronology" },
+      400,
+    );
+  }
 
   const supabaseURL = Deno.env.get("SUPABASE_URL");
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -79,6 +96,7 @@ Deno.serve(async (req: Request) => {
       p_subtype: notification.subtype ?? null,
       p_transaction_id: transactionId,
       p_environment: notificationEnvironment(notification),
+      p_signed_date: notification.signedDate ?? null,
     },
   );
   if (error) {
@@ -91,8 +109,13 @@ Deno.serve(async (req: Request) => {
     result?.reconciliation_status === "transaction_not_found" ||
     result?.reconciliation_status === "entitlement_not_found"
   ) {
-    // Returning non-2xx makes Apple retry while purchase sync catches up.
-    return jsonResponse({ error: "Transaction is not known yet" }, 409);
+    // The verified event is already durably persisted as pending. A 2xx
+    // acknowledges it without relying on Apple Sandbox retry delivery.
+    return jsonResponse({
+      status: "pending_reconciliation",
+      notificationUUID,
+      transactionId,
+    });
   }
   return jsonResponse({
     status: result?.reconciliation_status ?? "acknowledged",
