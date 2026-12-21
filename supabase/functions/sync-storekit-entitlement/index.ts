@@ -301,8 +301,9 @@ async function handleValidateTransaction(
       ) {
         try {
           // The fallback still requires Apple's signed JWS and verifies it
-          // with Apple's official certificate-chain verifier. No decoded
-          // client payload is accepted for fulfillment.
+          // with Web Crypto certificate-chain and signature verification,
+          // retaining Apple's payload checks. No decoded client payload is
+          // accepted for fulfillment.
           applePayload = await verifySandboxSignedTransaction(
             body.signedTransactionInfo,
             appleConfig.bundleId,
