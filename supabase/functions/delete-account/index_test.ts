@@ -11,10 +11,14 @@ function fakeAdmin(
   identities: unknown[] = [],
   appleToken: unknown = null,
   exportJobRows: unknown[] = [],
+  exportMetadataRows: unknown[] = [],
+  sharedOutputRows: unknown[] = [],
 ) {
   const calls: string[] = [];
+  const ranges: string[] = [];
   const client = {
     calls,
+    ranges,
     from(table: string) {
       let rangeStart = 0;
       let rangeEnd = Number.MAX_SAFE_INTEGER;
@@ -31,6 +35,7 @@ function fakeAdmin(
         range(start: number, end: number) {
           rangeStart = start;
           rangeEnd = end;
+          ranges.push(`${table}:${start}-${end}`);
           return this;
         },
         delete() {
@@ -46,10 +51,16 @@ function fakeAdmin(
             return resolve({ data: appleToken, error: null });
           }
           if (table === "export_metadata") {
-            return resolve({ data: [], error: null });
+            return resolve({
+              data: exportMetadataRows.slice(rangeStart, rangeEnd + 1),
+              error: null,
+            });
           }
           if (table === "shared_outputs") {
-            return resolve({ data: [], error: null });
+            return resolve({
+              data: sharedOutputRows.slice(rangeStart, rangeEnd + 1),
+              error: null,
+            });
           }
           if (table === "export_jobs") {
             return resolve({
@@ -211,6 +222,42 @@ Deno.test("deleteOwnedAccount paginates large project ownership queries", async 
   );
 });
 
+Deno.test("deleteOwnedAccount paginates every database artifact query", async () => {
+  const rows = Array.from({ length: 1001 }, (_, index) => ({
+    epub_storage_path: `exports/export-${index}.epub`,
+    cover_image_url: `covers/cover-${index}.jpg`,
+    cover_image_path: `shared/${index}.jpg`,
+    epub_temp_path: `export-tmp/${index}.epub`,
+    local_project_id: `project-${index}`,
+  }));
+  const client = fakeAdmin(
+    {},
+    rows,
+    {},
+    [],
+    null,
+    rows,
+    rows,
+    rows,
+  );
+
+  await deleteOwnedAccount(client, "user-1");
+
+  for (
+    const table of [
+      "export_metadata",
+      "shared_outputs",
+      "export_jobs",
+      "project_snapshots",
+    ]
+  ) {
+    assertEquals(
+      client.ranges.filter((range: string) => range.startsWith(`${table}:`)),
+      [`${table}:0-999`, `${table}:1000-1999`],
+    );
+  }
+});
+
 Deno.test("Apple account without a stored token requests reauthentication", async () => {
   const client = fakeAdmin({}, [], {}, [{ provider: "apple" }]);
   await assertRejects(
@@ -229,10 +276,11 @@ Deno.test("revocation rejects provider auth and transient failures", async () =>
       globalThis.fetch = async () =>
         new Response(JSON.stringify({ error: "provider_failure" }), { status });
       await assertRejects(
-        () => revokeAppleCredential(
-          fakeAdmin({}, [], {}, [], { refresh_token: "refresh-token" }),
-          "user-1",
-        ),
+        () =>
+          revokeAppleCredential(
+            fakeAdmin({}, [], {}, [], { refresh_token: "refresh-token" }),
+            "user-1",
+          ),
         Error,
         status === 429 || status >= 500
           ? "apple_revocation_unavailable"
@@ -252,14 +300,22 @@ Deno.test("stored Apple credentials fail closed when any signing secret is missi
     throw new Error("fetch must not run");
   };
   try {
-    for (const key of ["APPLE_CLIENT_ID", "APPLE_TEAM_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY"]) {
+    for (
+      const key of [
+        "APPLE_CLIENT_ID",
+        "APPLE_TEAM_ID",
+        "APPLE_KEY_ID",
+        "APPLE_PRIVATE_KEY",
+      ]
+    ) {
       const value = Deno.env.get(key);
       Deno.env.delete(key);
       await assertRejects(
-        () => revokeAppleCredential(
-          fakeAdmin({}, [], {}, [], { refresh_token: "refresh-token" }),
-          "user-1",
-        ),
+        () =>
+          revokeAppleCredential(
+            fakeAdmin({}, [], {}, [], { refresh_token: "refresh-token" }),
+            "user-1",
+          ),
         Error,
         "apple_revocation_not_configured",
       );
