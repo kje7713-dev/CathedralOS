@@ -289,6 +289,60 @@ $$;
 revoke all on function public.reconcile_app_store_notification(text, text, text, text, text, bigint) from public;
 grant execute on function public.reconcile_app_store_notification(text, text, text, text, text, bigint) to service_role;
 
+-- Apple acknowledges notifications even when the transaction's entitlement is
+-- not present yet. Re-run those durable events automatically when either
+-- dependency arrives; this does not rely on Apple retrying Sandbox events.
+create or replace function public.reconcile_pending_app_store_notifications()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  pending public.app_store_notification_events%rowtype;
+  tx_user uuid := new.user_id;
+begin
+  for pending in
+    select ane.*
+      from public.app_store_notification_events as ane
+      join public.app_store_transactions as ast
+        on ast.transaction_id = ane.transaction_id
+       and ast.environment = ane.environment
+     where ast.user_id = tx_user
+       and ane.reconciliation_status in
+         ('pending', 'pending_transaction', 'pending_entitlement')
+     order by ane.signed_date desc nulls last,
+              ane.created_at desc,
+              ane.notification_uuid desc
+  loop
+    perform public.reconcile_app_store_notification(
+      pending.notification_uuid,
+      pending.notification_type,
+      pending.subtype,
+      pending.transaction_id,
+      pending.environment,
+      pending.signed_date
+    );
+  end loop;
+  return new;
+end;
+$$;
+
+revoke all on function public.reconcile_pending_app_store_notifications() from public;
+grant execute on function public.reconcile_pending_app_store_notifications() to service_role;
+
+drop trigger if exists reconcile_pending_app_store_notifications_on_entitlement
+  on public.user_entitlements;
+create trigger reconcile_pending_app_store_notifications_on_entitlement
+after insert on public.user_entitlements
+for each row execute function public.reconcile_pending_app_store_notifications();
+
+drop trigger if exists reconcile_pending_app_store_notifications_on_transaction
+  on public.app_store_transactions;
+create trigger reconcile_pending_app_store_notifications_on_transaction
+after insert on public.app_store_transactions
+for each row execute function public.reconcile_pending_app_store_notifications();
+
 create or replace function public.apply_consumable_purchase(
   p_user_id uuid,
   p_transaction_id text,
