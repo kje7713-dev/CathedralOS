@@ -18,11 +18,13 @@ import {
   BasicOCSPResponse,
   CertID,
   Certificate,
+  ExtKeyUsage,
   InfoAccess,
   OCSPRequest,
   OCSPResponse,
+  RelativeDistinguishedNames,
 } from "npm:pkijs@4.0.1";
-import { fromBER } from "npm:asn1js@4.1.0";
+import { fromBER, OctetString } from "npm:asn1js@4.1.0";
 
 const MAX_JWS_LENGTH = 256 * 1024;
 const MAX_CERT_LENGTH = 16 * 1024;
@@ -77,6 +79,112 @@ function checkDate(cert: Certificate, now: number): void {
       start <= now + CLOCK_SKEW_MS && end >= now - CLOCK_SKEW_MS,
     "Certificate outside validity period",
   );
+}
+
+function sameCertificate(left: Certificate, right: Certificate): boolean {
+  return Buffer.from(left.toSchema(true).toBER(false)).equals(
+    Buffer.from(right.toSchema(true).toBER(false)),
+  );
+}
+
+function hasDigitalSignatureUsage(cert: Certificate): boolean {
+  const extension = cert.extensions?.find((item) =>
+    item.extnID === "2.5.29.15"
+  );
+  if (!extension) return true;
+  const parsed = fromBER(extension.extnValue.valueBlock.valueHexView);
+  requireValid(parsed.offset !== -1, "Invalid responder key usage");
+  const value = parsed.result as { valueBlock?: { valueHex?: ArrayBuffer } };
+  const bytes = new Uint8Array(
+    value.valueBlock?.valueHex ?? new ArrayBuffer(0),
+  );
+  return bytes.length > 0 && (bytes[0] & 0x80) !== 0;
+}
+
+function hasOcspSigningUsage(cert: Certificate): boolean {
+  const extension = cert.extensions?.find((item) =>
+    item.extnID === "2.5.29.37"
+  );
+  if (!extension) return false;
+  if (extension.parsedValue instanceof ExtKeyUsage) {
+    return extension.parsedValue.keyPurposes.includes("1.3.6.1.5.5.7.3.9");
+  }
+  const parsed = fromBER(extension.extnValue.valueBlock.valueHexView);
+  requireValid(parsed.offset !== -1, "Invalid responder extended key usage");
+  const value = parsed.result as {
+    valueBlock?: { value?: Array<{ valueBlock?: { value?: string } }> };
+  };
+  return value.valueBlock?.value?.some((item) =>
+    item.valueBlock?.value === "1.3.6.1.5.5.7.3.9"
+  ) === true;
+}
+
+async function matchesResponderId(
+  cert: Certificate,
+  responderId: unknown,
+): Promise<boolean> {
+  if (responderId instanceof RelativeDistinguishedNames) {
+    return cert.subject.isEqual(responderId);
+  }
+  if (responderId instanceof OctetString) {
+    const key =
+      cert.subjectPublicKeyInfo.subjectPublicKey.valueBlock.valueHexView;
+    const digest = await crypto.subtle.digest("SHA-1", Buffer.from(key));
+    return Buffer.from(digest).equals(
+      Buffer.from(responderId.valueBlock.valueHex),
+    );
+  }
+  return false;
+}
+
+async function verifyOcspResponder(
+  basic: BasicOCSPResponse,
+  issuer: Certificate,
+  requestedId: CertID,
+): Promise<void> {
+  requireValid(
+    basic.tbsResponseData.responses.length === 1 &&
+      basic.tbsResponseData.responses[0].certID.isEqual(requestedId),
+    "OCSP response contains an unexpected certificate identity",
+  );
+  basic.certs = [...(basic.certs ?? []), issuer];
+  const candidates = basic.certs;
+  for (const candidate of candidates) {
+    if (
+      !await matchesResponderId(candidate, basic.tbsResponseData.responderID)
+    ) {
+      continue;
+    }
+    if (!sameCertificate(candidate, issuer)) {
+      checkDate(candidate, Date.now());
+      requireValid(
+        candidate.issuer.isEqual(issuer.subject),
+        "OCSP responder is not authorized: not directly issued by the certificate issuer",
+      );
+      requireValid(
+        hasOcspSigningUsage(candidate),
+        "OCSP responder is not authorized: lacks OCSP signing usage",
+      );
+      requireValid(
+        hasDigitalSignatureUsage(candidate),
+        "OCSP responder is not authorized: lacks digital-signature usage",
+      );
+      requireValid(
+        await candidate.verify(issuer),
+        "OCSP responder is not authorized: issuer signature is invalid",
+      );
+    }
+    // PKI.js's normal path builder rejects the responder in Supabase Deno even
+    // when the responder is the verified issuer or a directly issued, authorized
+    // OCSP signer. We have performed that narrow authorization above; use PKI.js
+    // only for the response signature and SingleResponse authorization.
+    requireValid(
+      await basic.verify({ trustedResponders: [candidate] }),
+      "Invalid OCSP response signature or responder",
+    );
+    return;
+  }
+  throw new Error("OCSP response signer identity is not authorized");
 }
 
 function hasExtension(cert: Certificate, oid: string): boolean {
@@ -144,7 +252,6 @@ async function limitedResponse(response: Response): Promise<ArrayBuffer> {
 async function checkOCSP(
   cert: Certificate,
   issuer: Certificate,
-  root: Certificate,
   fetcher: Fetcher,
 ): Promise<void> {
   const id = await CertID.create(cert, {
@@ -181,11 +288,9 @@ async function checkOCSP(
     "OCSP response does not uniquely identify certificate",
   );
   // OCSP responses may omit the issuer certificate when the issuer is the signer.
-  basic.certs = [...(basic.certs ?? []), issuer];
-  requireValid(
-    await basic.verify({ trustedCerts: [root], issuerCerts: [issuer, root] }),
-    "Invalid OCSP response signature or responder",
-  );
+  // Authorize only that verified issuer or a directly issued OCSP-signing
+  // responder; do not let PKI.js rebuild a broader responder path in Deno.
+  await verifyOcspResponder(basic, issuer, id);
   const entry = matching[0];
   const status = await basic.getCertificateStatus(cert, issuer);
   requireValid(
@@ -270,8 +375,8 @@ export class AppleWebCryptoVerifier extends SignedDataVerifier {
       );
       requireValid(validator.validate(decoded), "Invalid Apple payload schema");
       await Promise.all([
-        checkOCSP(leaf, intermediate, root, this.ocspFetch),
-        checkOCSP(intermediate, root, root, this.ocspFetch),
+        checkOCSP(leaf, intermediate, this.ocspFetch),
+        checkOCSP(intermediate, root, this.ocspFetch),
       ]);
       return decoded;
     } catch (error) {

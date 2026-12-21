@@ -80,6 +80,10 @@ async function identity(
   issuer?: Identity,
   marker?: string,
   ocspSigner = false,
+  signer = issuer,
+  digitalSignature = true,
+  notBefore = new Date(now - 86_400_000),
+  notAfter = new Date(now + 86_400_000),
 ): Promise<Identity> {
   const keys = await crypto.subtle.generateKey(
     { name: "ECDSA", namedCurve: issuer ? "P-256" : "P-384" },
@@ -96,15 +100,17 @@ async function identity(
     }),
   );
   cert.issuer = issuer?.cert.subject ?? cert.subject;
-  cert.notBefore.value = new Date(now - 86_400_000);
-  cert.notAfter.value = new Date(now + 86_400_000);
+  cert.notBefore.value = notBefore;
+  cert.notAfter.value = notAfter;
   cert.extensions = [
     extension("2.5.29.19", new BasicConstraints({ cA: ca }).toSchema(), true),
     extension(
       "2.5.29.15",
       new BitString({
         unusedBits: ca ? 1 : 7,
-        valueHex: new Uint8Array([ca ? 0x86 : 0x80]).buffer,
+        valueHex: new Uint8Array([
+          ca ? 0x86 : digitalSignature ? 0x80 : 0x40,
+        ]).buffer,
       }),
       true,
     ),
@@ -136,15 +142,15 @@ async function identity(
   }
   await cert.subjectPublicKeyInfo.importKey(keys.publicKey);
   await cert.sign(
-    issuer?.keys.privateKey ?? keys.privateKey,
-    !issuer ||
-      (issuer.keys.privateKey.algorithm as EcKeyAlgorithm).namedCurve ===
+    signer?.keys.privateKey ?? keys.privateKey,
+    !signer ||
+      (signer.keys.privateKey.algorithm as EcKeyAlgorithm).namedCurve ===
         "P-384"
       ? "SHA-384"
       : "SHA-256",
   );
   const der = Buffer.from(cert.toSchema(true).toBER(false));
-  return { cert: Certificate.fromBER(der), keys, der };
+  return { cert, keys, der };
 }
 
 async function ocsp(
@@ -153,13 +159,22 @@ async function ocsp(
   status = 0,
   signer = issuer,
   stale = false,
+  responderByKey = false,
 ): Promise<Response> {
   const id = await CertID.create(subject.cert, {
     hashAlgorithm: "SHA-256",
     issuerCertificate: issuer.cert,
   });
   const basic = new BasicOCSPResponse();
-  basic.tbsResponseData.responderID = signer.cert.subject;
+  basic.tbsResponseData.responderID = responderByKey
+    ? new OctetString({
+      valueHex: await crypto.subtle.digest(
+        "SHA-1",
+        signer.cert.subjectPublicKeyInfo.subjectPublicKey.valueBlock
+          .valueHexView as BufferSource,
+      ),
+    })
+    : signer.cert.subject;
   basic.tbsResponseData.producedAt = new Date();
   basic.tbsResponseData.responses.push(
     new SingleResponse({
@@ -222,6 +237,35 @@ Deno.test("Web Crypto Apple verifier: positive transaction, notification, and fa
     "1.2.840.113635.100.6.11.1",
   );
   const delegate = await identity("Responder", false, inter, undefined, true);
+  const noEkuDelegate = await identity("No EKU Responder", false, inter);
+  const noDigitalDelegate = await identity(
+    "No Digital Signature Responder",
+    false,
+    inter,
+    undefined,
+    true,
+    inter,
+    false,
+  );
+  const expiredDelegate = await identity(
+    "Expired Responder",
+    false,
+    inter,
+    undefined,
+    true,
+    inter,
+    true,
+    new Date(now - 172_800_000),
+    new Date(now - 86_400_000),
+  );
+  const badSignatureDelegate = await identity(
+    "Bad Signature Responder",
+    false,
+    inter,
+    undefined,
+    true,
+    root,
+  );
   const impostor = await identity("Impostor", false, root, undefined, true);
   const tx = {
     bundleId: bundle,
@@ -255,6 +299,19 @@ Deno.test("Web Crypto Apple verifier: positive transaction, notification, and fa
       if (mode === "revoked") return await ocsp(leaf, inter, 1);
       if (mode === "stale") return await ocsp(leaf, inter, 0, inter, true);
       if (mode === "impostor") return await ocsp(leaf, inter, 0, impostor);
+      if (mode === "no-eku") return await ocsp(leaf, inter, 0, noEkuDelegate);
+      if (mode === "no-digital") {
+        return await ocsp(leaf, inter, 0, noDigitalDelegate);
+      }
+      if (mode === "expired") {
+        return await ocsp(leaf, inter, 0, expiredDelegate);
+      }
+      if (mode === "bad-signature") {
+        return await ocsp(leaf, inter, 0, badSignatureDelegate);
+      }
+      if (mode === "key-hash") {
+        return await ocsp(leaf, inter, 0, delegate, false, true);
+      }
       return await ocsp(
         leaf,
         inter,
@@ -277,7 +334,14 @@ Deno.test("Web Crypto Apple verifier: positive transaction, notification, and fa
     (await verifier().verifyAndDecodeTransaction(jws)).transactionId === "123",
   );
   assert(calls === 2, "Both certificates must receive revocation checks");
+  // This delegated responder is directly signed by the verified issuer but is
+  // not itself a trusted root. It reproduces the Supabase-Deno path-builder
+  // failure and must be accepted only through narrow responder authorization.
   mode = "delegated";
+  assert(
+    (await verifier().verifyAndDecodeTransaction(jws)).transactionId === "123",
+  );
+  mode = "key-hash";
   assert(
     (await verifier().verifyAndDecodeTransaction(jws)).transactionId === "123",
   );
@@ -303,6 +367,10 @@ Deno.test("Web Crypto Apple verifier: positive transaction, notification, and fa
       ["revoked", "revoked or unknown"],
       ["stale", "Stale or invalid"],
       ["impostor", "not authorized"],
+      ["no-eku", "not authorized"],
+      ["no-digital", "not authorized"],
+      ["expired", ""],
+      ["bad-signature", ""],
       ["network", "network failure"],
       ["wrong-cert", "does not uniquely identify"],
     ]
