@@ -67,6 +67,16 @@ Deno.serve(async (req: Request) => {
   }
 
   const transactionId = verifiedTransaction?.transactionId ?? null;
+  if (
+    notification.signedDate !== undefined &&
+    (!Number.isSafeInteger(notification.signedDate) ||
+      notification.signedDate < 0)
+  ) {
+    return jsonResponse(
+      { error: "Invalid Apple notification chronology" },
+      400,
+    );
+  }
 
   const supabaseURL = Deno.env.get("SUPABASE_URL");
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");

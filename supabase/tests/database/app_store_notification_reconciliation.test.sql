@@ -1,5 +1,5 @@
 begin;
-select plan(27);
+select plan(31);
 
 -- Refund/reversal fixtures prove notification UUID idempotency and bounded
 -- purchased-credit reconciliation without touching a production account.
@@ -226,6 +226,34 @@ select is(
   (select purchased_credit_balance from public.user_entitlements
    where user_id = '00000000-0000-4000-8000-000000009701'),
   60::numeric, 'newer reversal restores the prior refund exactly once'
+);
+
+select is(
+  (select reconciliation_status from public.reconcile_app_store_notification(
+    'notif-refund-after-reversal', 'REFUND', null,
+    'notif-credit-tx', 'Sandbox', 450
+  )), 'superseded', 'an older refund cannot override a newer reversal'
+);
+select is(
+  (select purchased_credit_balance from public.user_entitlements
+   where user_id = '00000000-0000-4000-8000-000000009701'),
+  60::numeric, 'older refund after reversal leaves the restored balance intact'
+);
+
+-- A notification UUID is immutable idempotency identity, even if a replay
+-- attempts to attach different transaction or environment fields.
+select is(
+  (select reconciliation_status from public.reconcile_app_store_notification(
+    'notif-refund-1', 'REFUND', null,
+    'cross-environment-tx', 'Production', 999
+  )), 'already_applied', 'same notification UUID cannot be rebound'
+);
+select is(
+  (select count(*) from public.app_store_notification_events
+   where notification_uuid = 'notif-refund-1'
+     and transaction_id = 'notif-credit-tx'
+     and environment = 'Sandbox'),
+  1::bigint, 'same UUID retains its original transaction and environment'
 );
 
 select * from finish();

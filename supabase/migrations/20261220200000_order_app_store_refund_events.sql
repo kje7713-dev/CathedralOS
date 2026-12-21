@@ -74,6 +74,9 @@ begin
   if p_environment not in ('Sandbox', 'Production') then
     raise exception 'notification environment must be Sandbox or Production';
   end if;
+  if p_signed_date is not null and p_signed_date < 0 then
+    raise exception 'notification signed date must be non-negative';
+  end if;
 
   if p_transaction_id is not null then
     -- The lock key includes the environment so a malformed cross-environment
