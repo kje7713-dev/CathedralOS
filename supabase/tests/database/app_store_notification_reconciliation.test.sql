@@ -1,5 +1,5 @@
 begin;
-select plan(37);
+select plan(41);
 
 -- Refund/reversal fixtures prove notification UUID idempotency and bounded
 -- purchased-credit reconciliation without touching a production account.
@@ -311,6 +311,31 @@ select is(
   (select purchased_credit_balance from public.user_entitlements
    where user_id = '00000000-0000-4000-8000-000000009703'),
   20::integer, 'new purchase balance is preserved after duplicate refund replay'
+);
+
+select is(
+  (select reconciliation_status from public.reconcile_app_store_notification(
+    'notif-partial-unrelated', 'CONSUMPTION_REQUEST', null,
+    'partial-refund-tx', 'Sandbox', 103
+  )), 'superseded', 'unrelated notification cannot restore a partial refund'
+);
+select is(
+  (select purchased_credit_balance from public.user_entitlements
+   where user_id = '00000000-0000-4000-8000-000000009703'),
+  20::integer, 'unrelated notification leaves the new purchase intact'
+);
+
+-- A pending UUID cannot be rebound to another transaction or environment.
+select is(
+  (select reconciliation_status from public.reconcile_app_store_notification(
+    'notif-unknown', 'REFUND', null,
+    'different-pending-tx', 'Production', 999
+  )), 'already_applied', 'pending notification UUID cannot be rebound'
+);
+select is(
+  (select transaction_id from public.app_store_notification_events
+   where notification_uuid = 'notif-unknown'),
+  'missing-transaction', 'pending UUID retains its original transaction'
 );
 
 select * from finish();

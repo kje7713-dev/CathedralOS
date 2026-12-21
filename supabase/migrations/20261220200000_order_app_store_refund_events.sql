@@ -118,6 +118,14 @@ begin
       from public.app_store_notification_events as ane
      where ane.notification_uuid = p_notification_uuid
      for update;
+    if existing_event.transaction_id is distinct from p_transaction_id
+       or existing_event.environment is distinct from p_environment
+       or existing_event.notification_type is distinct from p_notification_type then
+      -- A notification UUID is immutable even while it is waiting for its
+      -- transaction or entitlement. Never let a replay rebind the row.
+      return query select 'already_applied'::text, null::uuid, 0::numeric;
+      return;
+    end if;
     if existing_event.reconciliation_status in
       ('applied', 'acknowledged', 'already_applied', 'superseded') then
       return query select 'already_applied'::text, null::uuid, 0::numeric;
@@ -193,6 +201,19 @@ begin
        set reconciliation_status = 'already_applied'
      where ane.notification_uuid = p_notification_uuid;
     return query select 'already_applied'::text, tx.user_id, 0::numeric;
+    return;
+  end if;
+
+  -- Only REFUND/REVOKE and REFUND_REVERSED change balances. Other verified
+  -- transaction-bearing notification types are audit-only and must not restore
+  -- a prior partial clawback.
+  if latest_event.notification_type is null
+     or latest_event.notification_type not in
+       ('REFUND', 'REVOKE', 'REFUND_REVERSED') then
+    update public.app_store_notification_events as ane
+       set reconciliation_status = 'acknowledged'
+     where ane.notification_uuid = p_notification_uuid;
+    return query select 'acknowledged'::text, tx.user_id, 0::numeric;
     return;
   end if;
 
