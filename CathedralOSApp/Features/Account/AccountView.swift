@@ -58,6 +58,7 @@ struct AccountView: View {
     @State private var authState: AuthState = .unknown
     @State private var isWorking = false
     @State private var actionError: String?
+    @State private var deletionNotice: String?
     @State private var profileBootstrapWarning: String?
 
     // MARK: Entitlement state
@@ -149,6 +150,11 @@ struct AccountView: View {
                 Text(actionError)
                     .font(.caption)
                     .foregroundStyle(.red)
+            }
+            if let deletionNotice {
+                Text(deletionNotice)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
             }
             if let profileBootstrapWarning {
                 Text(profileBootstrapWarning)
@@ -518,18 +524,20 @@ struct AccountView: View {
     private func attemptDeleteAccount() async {
         isWorking = true
         actionError = nil
+        deletionNotice = nil
         profileBootstrapWarning = nil
         defer { isWorking = false }
         do {
+            var deletionOutcome: AccountDeletionOutcome
             do {
-                try await accountDeletionService.deleteAccount()
+                deletionOutcome = try await accountDeletionService.deleteAccount()
             } catch AccountDeletionError.appleCredentialReauthRequired {
                 // Existing Apple accounts may predate server-side refresh-token
                 // persistence. Reauthenticate once, link the fresh code, then
                 // retry the same deletion request. No deletion is reported
                 // until the backend returns deleted=true.
                 try await authService.reauthorizeAppleCredential()
-                try await accountDeletionService.deleteAccount()
+                deletionOutcome = try await accountDeletionService.deleteAccount()
             }
             // The server deletion is authoritative. Purge every local store,
             // backup, cache, resume state, and secret before allowing a future
@@ -555,6 +563,10 @@ struct AccountView: View {
             durabilityCoordinator.performSignOut(context: modelContext)
             authState = authService.authState
             backendCreditState = nil
+            if let url = deletionOutcome.manualAppleRevocationURL {
+                deletionNotice = "Account deleted. To revoke StoryDonkey's Sign in with Apple access, open Apple Support."
+                openURL(url)
+            }
             if let postDeletionError { throw postDeletionError }
         } catch {
             actionError = (error as? AccountDeletionError)?.errorDescription ?? error.localizedDescription

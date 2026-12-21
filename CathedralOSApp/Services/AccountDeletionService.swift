@@ -1,7 +1,11 @@
 import Foundation
 
 protocol AccountDeletionServiceProtocol {
-    func deleteAccount() async throws
+    func deleteAccount() async throws -> AccountDeletionOutcome
+}
+
+struct AccountDeletionOutcome {
+    let manualAppleRevocationURL: URL?
 }
 
 enum AccountDeletionError: Error, LocalizedError {
@@ -25,6 +29,12 @@ enum AccountDeletionError: Error, LocalizedError {
 
 private struct AccountDeletionResponse: Decodable {
     let deleted: Bool
+    let manualRevocationURL: String?
+
+    enum CodingKeys: String, CodingKey {
+        case deleted
+        case manualRevocationURL = "manual_revocation_url"
+    }
 }
 
 final class BackendAccountDeletionService: AccountDeletionServiceProtocol {
@@ -39,7 +49,7 @@ final class BackendAccountDeletionService: AccountDeletionServiceProtocol {
         self.session = session
     }
 
-    func deleteAccount() async throws {
+    func deleteAccount() async throws -> AccountDeletionOutcome {
         guard let accessToken = authService.currentAccessToken else {
             throw AccountDeletionError.notAuthenticated
         }
@@ -69,8 +79,12 @@ final class BackendAccountDeletionService: AccountDeletionServiceProtocol {
             }
             throw AccountDeletionError.rejected(message ?? "Account deletion failed. Your account was not deleted.")
         }
-        guard (try? JSONDecoder().decode(AccountDeletionResponse.self, from: data))?.deleted == true else {
+        guard let result = try? JSONDecoder().decode(AccountDeletionResponse.self, from: data),
+              result.deleted == true else {
             throw AccountDeletionError.invalidResponse
         }
+        return AccountDeletionOutcome(
+            manualAppleRevocationURL: result.manualRevocationURL.flatMap(URL.init(string:))
+        )
     }
 }

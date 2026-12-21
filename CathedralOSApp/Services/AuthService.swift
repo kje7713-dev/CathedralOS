@@ -335,13 +335,20 @@ final class BackendAuthService: AuthService {
         }
 
         if let appleAuthorizationCode {
-            // Complete server-side credential linking before persisting a local
-            // session. A failed exchange must not leave a seemingly usable
-            // account that cannot satisfy Apple's deletion requirements.
-            try await Self.linkAppleCredential(
-                authorizationCode: appleAuthorizationCode,
-                accessToken: response.accessToken,
-            )
+            // Credential persistence is best-effort. The Apple identity-token
+            // exchange above is the authentication operation; a provider or
+            // configuration outage while exchanging the one-time code must not
+            // prevent a legitimate user from signing in. Account deletion can
+            // reauthenticate and retry this link, or use TN3194's manual
+            // revocation path when Apple no longer provides a usable token.
+            do {
+                try await Self.linkAppleCredential(
+                    authorizationCode: appleAuthorizationCode,
+                    accessToken: response.accessToken,
+                )
+            } catch {
+                // Do not log the authorization code or provider response.
+            }
         }
 
         // Persist session to keychain.

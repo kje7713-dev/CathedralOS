@@ -51,6 +51,10 @@ function fakeAdmin(
           calls.push(`update:${table}`);
           return this;
         },
+        async upsert() {
+          calls.push(`upsert:${table}`);
+          return { error: null };
+        },
         async then(resolve: (value: unknown) => unknown) {
           if (table === "apple_account_tokens") {
             return resolve({ data: appleToken, error: null });
@@ -179,7 +183,7 @@ Deno.test("deleteOwnedAccount fails closed when artifact lookup fails", async ()
     Error,
     "export_metadata_lookup_failed",
   );
-  assertEquals(client.calls, []);
+  assertEquals(client.calls.includes("upsert:account_deletion_fences"), true);
 });
 
 Deno.test("deleteOwnedAccount removes project-scoped orphan exports and covers", async () => {
@@ -207,6 +211,7 @@ Deno.test("deleteOwnedAccount removes project-scoped orphan exports and covers",
 
 Deno.test("deleteOwnedAccount removes abandoned temporary EPUBs", async () => {
   const client = fakeAdmin({}, [], {}, [], null, [{
+    id: "job-1",
     epub_temp_path: "export-tmp/job-1.epub",
   }]);
   await deleteOwnedAccount(client, "user-1");
@@ -270,6 +275,35 @@ Deno.test("deleteOwnedAccount paginates every database artifact query", async ()
   }
 });
 
+Deno.test("deleteOwnedAccount never removes paths outside owned prefixes", async () => {
+  const client = fakeAdmin(
+    {},
+    [{ id: "owned-snapshot", local_project_id: "owned-project" }],
+    {},
+    [],
+    null,
+    [{ id: "owned-job", epub_temp_path: "export-tmp/other-job.epub" }],
+    [
+      { project_id: "owned-snapshot", epub_storage_path: "exports/owned-project/book.epub", cover_image_url: "exports/owned-project/cover.jpg" },
+      { project_id: "other-snapshot", epub_storage_path: "exports/other-user/book.epub", cover_image_url: "exports/other-user/cover.jpg" },
+    ],
+    [
+      { cover_image_path: "user-1/share-1/cover.jpg" },
+      { cover_image_path: "other-user/share-2/cover.jpg" },
+    ],
+    [],
+  );
+
+  await deleteOwnedAccount(client, "user-1");
+
+  const removals = client.calls.filter((call: string) =>
+    call.startsWith("storage:remove:")
+  );
+  assertEquals(removals.some((call: string) => call.includes("owned-project/book.epub")), true);
+  assertEquals(removals.some((call: string) => call.includes("other-user")), false);
+  assertEquals(removals.some((call: string) => call.includes("other-job")), false);
+});
+
 Deno.test("deleteOwnedAccount deletes chapter runs through outline ownership", async () => {
   const outlines = Array.from({ length: 1001 }, (_, index) => ({
     id: `outline-${index}`,
@@ -293,34 +327,25 @@ Deno.test("deleteOwnedAccount deletes chapter runs through outline ownership", a
   );
 });
 
-Deno.test("Apple account without a stored token requests reauthentication", async () => {
+Deno.test("Apple account without a stored token completes with manual revocation", async () => {
   const client = fakeAdmin({}, [], {}, [{ provider: "apple" }]);
-  await assertRejects(
-    () => deleteOwnedAccount(client, "user-1"),
-    Error,
-    "apple_credential_missing",
-  );
-  assertEquals(client.calls, []);
+  const result = await deleteOwnedAccount(client, "user-1");
+  assertEquals(result.appleRevocation, "manual_required");
+  assertEquals(client.calls.includes("auth:user-1"), true);
 });
 
-Deno.test("revocation rejects provider auth and transient failures", async () => {
+Deno.test("revocation classifies provider auth and transient failures", async () => {
   const restore = await configureTestAppleSigning();
   const originalFetch = globalThis.fetch;
   try {
     for (const status of [401, 403, 429, 500]) {
       globalThis.fetch = async () =>
         new Response(JSON.stringify({ error: "provider_failure" }), { status });
-      await assertRejects(
-        () =>
-          revokeAppleCredential(
-            fakeAdmin({}, [], {}, [], { refresh_token: "refresh-token" }),
-            "user-1",
-          ),
-        Error,
-        status === 429 || status >= 500
-          ? "apple_revocation_unavailable"
-          : "apple_revocation_failed",
+      const result = await revokeAppleCredential(
+        fakeAdmin({}, [], {}, [], { refresh_token: "refresh-token" }),
+        "user-1",
       );
+      assertEquals(result, "unavailable");
     }
   } finally {
     globalThis.fetch = originalFetch;
@@ -328,7 +353,7 @@ Deno.test("revocation rejects provider auth and transient failures", async () =>
   }
 });
 
-Deno.test("stored Apple credentials fail closed when any signing secret is missing", async () => {
+Deno.test("stored Apple credentials fall back to manual revocation when unconfigured", async () => {
   const restore = await configureTestAppleSigning();
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => {
@@ -345,14 +370,12 @@ Deno.test("stored Apple credentials fail closed when any signing secret is missi
     ) {
       const value = Deno.env.get(key);
       Deno.env.delete(key);
-      await assertRejects(
-        () =>
-          revokeAppleCredential(
-            fakeAdmin({}, [], {}, [], { refresh_token: "refresh-token" }),
-            "user-1",
-          ),
-        Error,
-        "apple_revocation_not_configured",
+      assertEquals(
+        await revokeAppleCredential(
+          fakeAdmin({}, [], {}, [], { refresh_token: "refresh-token" }),
+          "user-1",
+        ),
+        "manual_required",
       );
       if (value) Deno.env.set(key, value);
     }
@@ -362,23 +385,23 @@ Deno.test("stored Apple credentials fail closed when any signing secret is missi
   }
 });
 
-Deno.test("revocation treats an already-invalid Apple token as non-blocking", async () => {
+Deno.test("revocation treats an already-invalid Apple token as manual revocation", async () => {
   const restore = await configureTestAppleSigning();
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () =>
     new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 });
   try {
-    await revokeAppleCredential(
+    assertEquals(await revokeAppleCredential(
       fakeAdmin({}, [], {}, [], { refresh_token: "expired-token" }),
       "user-1",
-    );
+    ), "manual_required");
   } finally {
     globalThis.fetch = originalFetch;
     restore();
   }
 });
 
-Deno.test("stored Apple credentials require configured revocation", async () => {
+Deno.test("stored Apple credentials use manual revocation when configuration is absent", async () => {
   const restore = await configureTestAppleSigning();
   for (
     const key of [
@@ -389,33 +412,29 @@ Deno.test("stored Apple credentials require configured revocation", async () => 
     ]
   ) Deno.env.delete(key);
   try {
-    await assertRejects(
-      () =>
-        revokeAppleCredential(
-          fakeAdmin({}, [], {}, [], { refresh_token: "refresh-token" }),
-          "user-1",
-        ),
-      Error,
-      "apple_revocation_not_configured",
+    assertEquals(
+      await revokeAppleCredential(
+        fakeAdmin({}, [], {}, [], { refresh_token: "refresh-token" }),
+        "user-1",
+      ),
+      "manual_required",
     );
   } finally {
     restore();
   }
 });
 
-Deno.test("revocation keeps transient Apple failures retryable", async () => {
+Deno.test("revocation reports transient Apple failures as unavailable", async () => {
   const restore = await configureTestAppleSigning();
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response("", { status: 503 });
   try {
-    await assertRejects(
-      () =>
-        revokeAppleCredential(
-          fakeAdmin({}, [], {}, [], { refresh_token: "refresh-token" }),
-          "user-1",
-        ),
-      Error,
-      "apple_revocation_unavailable",
+    assertEquals(
+      await revokeAppleCredential(
+        fakeAdmin({}, [], {}, [], { refresh_token: "refresh-token" }),
+        "user-1",
+      ),
+      "unavailable",
     );
   } finally {
     globalThis.fetch = originalFetch;

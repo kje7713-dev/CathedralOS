@@ -81,6 +81,9 @@ serve(async (req: Request) => {
         authHeader.replace("Bearer ", ""),
       );
     if (authError || !user) return json({ error: "invalid_token" }, 401);
+    if (await accountDeletionRequested(user.id)) {
+      return json({ error: "account_deletion_in_progress" }, 410);
+    }
 
     if (req.method === "POST" && (path === "" || path === "/")) {
       return await handleExport(req, user.id);
@@ -102,6 +105,16 @@ function json(body: unknown, status = 200): Response {
     status,
     headers: { ...corsHeaders, "Content-Type": "application/json" },
   });
+}
+
+async function accountDeletionRequested(userId: string): Promise<boolean> {
+  const { data, error } = await supabaseAdmin
+    .from("account_deletion_fences")
+    .select("user_id")
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (error) throw new Error("account_deletion_fence_lookup_failed");
+  return !!data;
 }
 
 async function resolveExportOutline(
@@ -214,6 +227,7 @@ async function processJob(
   localProjectId: string,
   snapshotProjectId: string,
 ): Promise<void> {
+  if (await accountDeletionRequested(userId)) return;
   let attemptCount = 0;
   let aiCoverReserved = false;
   let coverReady = false;
@@ -271,6 +285,7 @@ async function processJob(
       let tempPath = `export-tmp/${jobId}.epub`;
 
       while (repairAttempts <= 1) {
+        if (await accountDeletionRequested(userId)) return;
         await updateJobStatus(supabaseAdmin, jobId, { status: "validating" });
 
         // Upload to export-tmp/
@@ -352,6 +367,8 @@ async function processJob(
 
       const finalPath = `exports/${localProjectId}/${jobId}.epub`;
 
+      if (await accountDeletionRequested(userId)) return;
+
       // Compute SHA-256 of the validated EPUB
       const sha256Hex = await sha256HexOf(epub);
 
@@ -366,6 +383,14 @@ async function processJob(
         throw new Error(
           `upload to exports failed: ${finalUploadError.message}`,
         );
+      }
+
+      // A deletion may have begun between the pre-upload check and this
+      // upload. Remove the just-created object rather than leaving a new
+      // artifact behind for a deleted account.
+      if (await accountDeletionRequested(userId)) {
+        await supabaseAdmin.storage.from("exports").remove([finalPath]);
+        return;
       }
 
       // Cleanup temp
