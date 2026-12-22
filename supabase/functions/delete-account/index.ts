@@ -33,9 +33,10 @@ function isOwnedStoragePath(
   value: unknown,
   prefixes: readonly string[],
 ): value is string {
-  return isStoragePath(value) && prefixes.some((prefix) =>
-    value === prefix || value.startsWith(`${prefix}/`)
-  );
+  return isStoragePath(value) &&
+    prefixes.some((prefix) =>
+      value === prefix || value.startsWith(`${prefix}/`)
+    );
 }
 
 async function removeObjects(
@@ -392,11 +393,10 @@ export async function handler(req: Request): Promise<Response> {
       deleted: true,
       user_id: data.user.id,
       apple_revocation: result.appleRevocation,
-      manual_revocation_url:
-        result.appleRevocation === "revoked" ||
-            result.appleRevocation === "not_applicable"
-          ? null
-          : "https://support.apple.com/en-us/102571",
+      manual_revocation_url: result.appleRevocation === "revoked" ||
+          result.appleRevocation === "not_applicable"
+        ? null
+        : "https://support.apple.com/en-us/102571",
     });
   } catch (error) {
     const code = error instanceof Error

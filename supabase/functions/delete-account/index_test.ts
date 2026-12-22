@@ -284,8 +284,16 @@ Deno.test("deleteOwnedAccount never removes paths outside owned prefixes", async
     null,
     [{ id: "owned-job", epub_temp_path: "export-tmp/other-job.epub" }],
     [
-      { project_id: "owned-snapshot", epub_storage_path: "exports/owned-project/book.epub", cover_image_url: "exports/owned-project/cover.jpg" },
-      { project_id: "other-snapshot", epub_storage_path: "exports/other-user/book.epub", cover_image_url: "exports/other-user/cover.jpg" },
+      {
+        project_id: "owned-snapshot",
+        epub_storage_path: "exports/owned-project/book.epub",
+        cover_image_url: "exports/owned-project/cover.jpg",
+      },
+      {
+        project_id: "other-snapshot",
+        epub_storage_path: "exports/other-user/book.epub",
+        cover_image_url: "exports/other-user/cover.jpg",
+      },
     ],
     [
       { cover_image_path: "user-1/share-1/cover.jpg" },
@@ -299,9 +307,18 @@ Deno.test("deleteOwnedAccount never removes paths outside owned prefixes", async
   const removals = client.calls.filter((call: string) =>
     call.startsWith("storage:remove:")
   );
-  assertEquals(removals.some((call: string) => call.includes("owned-project/book.epub")), true);
-  assertEquals(removals.some((call: string) => call.includes("other-user")), false);
-  assertEquals(removals.some((call: string) => call.includes("other-job")), false);
+  assertEquals(
+    removals.some((call: string) => call.includes("owned-project/book.epub")),
+    true,
+  );
+  assertEquals(
+    removals.some((call: string) => call.includes("other-user")),
+    false,
+  );
+  assertEquals(
+    removals.some((call: string) => call.includes("other-job")),
+    false,
+  );
 });
 
 Deno.test("deleteOwnedAccount deletes chapter runs through outline ownership", async () => {
@@ -391,10 +408,13 @@ Deno.test("revocation treats an already-invalid Apple token as manual revocation
   globalThis.fetch = async () =>
     new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 });
   try {
-    assertEquals(await revokeAppleCredential(
-      fakeAdmin({}, [], {}, [], { refresh_token: "expired-token" }),
-      "user-1",
-    ), "manual_required");
+    assertEquals(
+      await revokeAppleCredential(
+        fakeAdmin({}, [], {}, [], { refresh_token: "expired-token" }),
+        "user-1",
+      ),
+      "manual_required",
+    );
   } finally {
     globalThis.fetch = originalFetch;
     restore();
