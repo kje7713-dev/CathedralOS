@@ -1,13 +1,18 @@
 import Foundation
 
 protocol AccountDeletionServiceProtocol {
-    func deleteAccount() async throws
+    func deleteAccount() async throws -> AccountDeletionOutcome
+}
+
+struct AccountDeletionOutcome {
+    let manualAppleRevocationURL: URL?
 }
 
 enum AccountDeletionError: Error, LocalizedError {
     case notAuthenticated
     case notConfigured
     case rejected(String)
+    case appleCredentialReauthRequired
     case invalidResponse
 
     var errorDescription: String? {
@@ -15,6 +20,8 @@ enum AccountDeletionError: Error, LocalizedError {
         case .notAuthenticated: return "Your session has expired. Please sign in again."
         case .notConfigured: return "Account deletion is unavailable until the backend is configured."
         case .rejected(let reason): return reason
+        case .appleCredentialReauthRequired:
+            return "For security, sign in with Apple again to finish deleting your account."
         case .invalidResponse: return "Account deletion returned an invalid response."
         }
     }
@@ -22,6 +29,12 @@ enum AccountDeletionError: Error, LocalizedError {
 
 private struct AccountDeletionResponse: Decodable {
     let deleted: Bool
+    let manualRevocationURL: String?
+
+    enum CodingKeys: String, CodingKey {
+        case deleted
+        case manualRevocationURL = "manual_revocation_url"
+    }
 }
 
 final class BackendAccountDeletionService: AccountDeletionServiceProtocol {
@@ -36,7 +49,7 @@ final class BackendAccountDeletionService: AccountDeletionServiceProtocol {
         self.session = session
     }
 
-    func deleteAccount() async throws {
+    func deleteAccount() async throws -> AccountDeletionOutcome {
         guard let accessToken = authService.currentAccessToken else {
             throw AccountDeletionError.notAuthenticated
         }
@@ -61,10 +74,17 @@ final class BackendAccountDeletionService: AccountDeletionServiceProtocol {
         }
         guard (200..<300).contains(httpResponse.statusCode) else {
             let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            if httpResponse.statusCode == 409, message == "apple_credential_reauth_required" {
+                throw AccountDeletionError.appleCredentialReauthRequired
+            }
             throw AccountDeletionError.rejected(message ?? "Account deletion failed. Your account was not deleted.")
         }
-        guard (try? JSONDecoder().decode(AccountDeletionResponse.self, from: data))?.deleted == true else {
+        guard let result = try? JSONDecoder().decode(AccountDeletionResponse.self, from: data),
+              result.deleted == true else {
             throw AccountDeletionError.invalidResponse
         }
+        return AccountDeletionOutcome(
+            manualAppleRevocationURL: result.manualRevocationURL.flatMap(URL.init(string:))
+        )
     }
 }

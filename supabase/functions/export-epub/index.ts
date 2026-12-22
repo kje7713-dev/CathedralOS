@@ -16,7 +16,11 @@
 //   On invalid EPUB that can't be repaired: failed_validation
 // =============================================================================
 
-import { AI_CONSENT_MESSAGE, AIConsentRequiredError, requireAIConsent } from "../_shared/ai-consent.ts";
+import {
+  AI_CONSENT_MESSAGE,
+  AIConsentRequiredError,
+  requireAIConsent,
+} from "../_shared/ai-consent.ts";
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import {
@@ -81,6 +85,9 @@ serve(async (req: Request) => {
         authHeader.replace("Bearer ", ""),
       );
     if (authError || !user) return json({ error: "invalid_token" }, 401);
+    if (await accountDeletionRequested(user.id)) {
+      return json({ error: "account_deletion_in_progress" }, 410);
+    }
 
     if (req.method === "POST" && (path === "" || path === "/")) {
       return await handleExport(req, user.id);
@@ -91,7 +98,12 @@ serve(async (req: Request) => {
 
     return json({ error: "not_found" }, 404);
   } catch (err) {
-    if (err instanceof AIConsentRequiredError) return json({ error: "ai_consent_required", message: AI_CONSENT_MESSAGE }, 403);
+    if (err instanceof AIConsentRequiredError) {
+      return json(
+        { error: "ai_consent_required", message: AI_CONSENT_MESSAGE },
+        403,
+      );
+    }
     console.error("Unhandled error:", err);
     return json({ error: "internal_error", message: String(err) }, 500);
   }
@@ -102,6 +114,16 @@ function json(body: unknown, status = 200): Response {
     status,
     headers: { ...corsHeaders, "Content-Type": "application/json" },
   });
+}
+
+async function accountDeletionRequested(userId: string): Promise<boolean> {
+  const { data, error } = await supabaseAdmin
+    .from("account_deletion_fences")
+    .select("user_id")
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (error) throw new Error("account_deletion_fence_lookup_failed");
+  return !!data;
 }
 
 async function resolveExportOutline(
@@ -192,7 +214,9 @@ async function handleExport(req: Request, userId: string): Promise<Response> {
     });
   }
 
-  if (body.cover_image_ai_generate) await requireAIConsent(supabaseAdmin, userId);
+  if (body.cover_image_ai_generate) {
+    await requireAIConsent(supabaseAdmin, userId);
+  }
   const jobId = await createJob(supabaseAdmin, {
     project_id: snapshotProjectId,
     user_id: userId,
@@ -214,11 +238,14 @@ async function processJob(
   localProjectId: string,
   snapshotProjectId: string,
 ): Promise<void> {
+  if (await accountDeletionRequested(userId)) return;
   let attemptCount = 0;
   let aiCoverReserved = false;
   let coverReady = false;
   let cachedCover: CoverResult | null = null;
   let aiCoverBilling: ReturnType<typeof estimateAiCoverBilling> | null = null;
+  let finalPathForCleanup: string | null = null;
+  let metadataIDForCleanup: string | null = null;
 
   // Outer loop for VALIDATOR FAILURE retries (max 2 per job)
   while (true) {
@@ -256,7 +283,9 @@ async function processJob(
             return;
           }
         }
-        if (req.cover_image_ai_generate) await requireAIConsent(supabaseAdmin, userId);
+        if (req.cover_image_ai_generate) {
+          await requireAIConsent(supabaseAdmin, userId);
+        }
         cachedCover = await generateOrFetchCover(supabaseAdmin, req, outline);
         aiCoverBilling = cachedCover?.billing ?? null;
         coverReady = true;
@@ -271,6 +300,7 @@ async function processJob(
       let tempPath = `export-tmp/${jobId}.epub`;
 
       while (repairAttempts <= 1) {
+        if (await accountDeletionRequested(userId)) return;
         await updateJobStatus(supabaseAdmin, jobId, { status: "validating" });
 
         // Upload to export-tmp/
@@ -284,6 +314,10 @@ async function processJob(
           throw new Error(
             `upload to export-tmp failed: ${uploadError.message}`,
           );
+        }
+        if (await accountDeletionRequested(userId)) {
+          await supabaseAdmin.storage.from("export-tmp").remove([tempPath]);
+          return;
         }
 
         // Generate 5-min signed URL
@@ -351,6 +385,9 @@ async function processJob(
       await updateJobStatus(supabaseAdmin, jobId, { status: "validated" });
 
       const finalPath = `exports/${localProjectId}/${jobId}.epub`;
+      finalPathForCleanup = finalPath;
+
+      if (await accountDeletionRequested(userId)) return;
 
       // Compute SHA-256 of the validated EPUB
       const sha256Hex = await sha256HexOf(epub);
@@ -368,12 +405,21 @@ async function processJob(
         );
       }
 
+      // A deletion may have begun between the pre-upload check and this
+      // upload. Remove the just-created object rather than leaving a new
+      // artifact behind for a deleted account.
+      if (await accountDeletionRequested(userId)) {
+        await supabaseAdmin.storage.from("exports").remove([finalPath]);
+        return;
+      }
+
       // Cleanup temp
       await supabaseAdmin.storage.from("export-tmp").remove([tempPath]);
 
       // Replace the current/active metadata row inside one database transaction.
       // The partial unique indexes reject a new current/active row if the old one
       // is demoted afterward; the RPC keeps history while making replacement atomic.
+      if (await accountDeletionRequested(userId)) return;
       const metadataRpcArgs = {
         p_project_id: snapshotProjectId,
         p_book_title: metadata.book_title,
@@ -414,6 +460,13 @@ async function processJob(
           `Failed to create export_metadata: ${metaError?.message}`,
         );
       }
+      metadataIDForCleanup = metaId;
+
+      if (await accountDeletionRequested(userId)) {
+        await supabaseAdmin.storage.from("exports").remove([finalPath]);
+        await supabaseAdmin.from("export_metadata").delete().eq("id", metaId);
+        return;
+      }
 
       if (aiCoverReserved) {
         if (!aiCoverBilling) {
@@ -435,6 +488,32 @@ async function processJob(
 
       return;
     } catch (err) {
+      // A fence can be inserted between any two external calls. If so, clean
+      // up artifacts created by this worker and stop without attempting a
+      // status write that the fence trigger will reject.
+      let fenced = false;
+      try {
+        fenced = await accountDeletionRequested(userId);
+      } catch {
+        // Preserve the original failure if the fence lookup itself is down.
+      }
+      if (fenced) {
+        if (finalPathForCleanup) {
+          await supabaseAdmin.storage.from("exports").remove([
+            finalPathForCleanup,
+          ]);
+        }
+        if (metadataIDForCleanup) {
+          await supabaseAdmin.from("export_metadata").delete().eq(
+            "id",
+            metadataIDForCleanup,
+          );
+        }
+        if (aiCoverReserved) {
+          await refundAiCoverCredits(supabaseAdmin, userId, jobId);
+        }
+        return;
+      }
       if (err instanceof ValidatorFailureError) {
         // VALIDATOR FAILURE — retryable per job (max 2)
         const job = await getJob(supabaseAdmin, jobId);

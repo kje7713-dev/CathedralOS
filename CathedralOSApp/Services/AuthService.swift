@@ -96,6 +96,10 @@ protocol AuthService: AnyObject {
     /// Must be called from the main actor to present the system sign-in sheet.
     func signInWithApple() async throws
 
+    /// Re-authenticates with Apple and persists a fresh server-side refresh
+    /// token for account deletion. This does not replace the current session.
+    func reauthorizeAppleCredential() async throws
+
     /// Signs the user in via a generic mechanism (stub; throws `.notImplemented` unless overridden).
     func signIn() async throws
 
@@ -118,6 +122,10 @@ extension AuthService {
     }
 
     func signInWithApple() async throws {
+        throw AuthServiceError.notImplemented
+    }
+
+    func reauthorizeAppleCredential() async throws {
         throw AuthServiceError.notImplemented
     }
 
@@ -326,6 +334,23 @@ final class BackendAuthService: AuthService {
             throw AuthServiceError.signInFailed("Supabase returned an empty user ID.")
         }
 
+        if let appleAuthorizationCode {
+            // Credential persistence is best-effort. The Apple identity-token
+            // exchange above is the authentication operation; a provider or
+            // configuration outage while exchanging the one-time code must not
+            // prevent a legitimate user from signing in. Account deletion can
+            // reauthenticate and retry this link, or use TN3194's manual
+            // revocation path when Apple no longer provides a usable token.
+            do {
+                try await Self.linkAppleCredential(
+                    authorizationCode: appleAuthorizationCode,
+                    accessToken: response.accessToken,
+                )
+            } catch {
+                // Do not log the authorization code or provider response.
+            }
+        }
+
         // Persist session to keychain.
         try? credentialStore.saveString(key: Self.keychainUserID, value: userID)
         try? credentialStore.saveString(key: Self.keychainAccessToken, value: response.accessToken)
@@ -337,13 +362,31 @@ final class BackendAuthService: AuthService {
         }
 
         currentAccessToken = response.accessToken
-        if let appleAuthorizationCode {
-            // Best effort: the server exchanges and stores the Apple refresh token
-            // for later account-deletion revocation. Sign-in itself remains usable
-            // while operator-side Apple credentials are being configured.
-            try? await Self.linkAppleCredential(authorizationCode: appleAuthorizationCode, accessToken: response.accessToken)
-        }
         authState = .signedIn(AuthUser(id: userID, email: email))
+    }
+
+    /// Apple only issues a usable authorization code during an authorization
+    /// flow. Existing accounts created before credential linking was deployed
+    /// therefore need one explicit reauthentication before deletion.
+    func reauthorizeAppleCredential() async throws {
+        guard configurationPredicate() else { throw AuthServiceError.notConfigured }
+        guard let accessToken = currentAccessToken else { throw AuthServiceError.sessionExpired }
+        let rawNonce = Self.generateNonce()
+        let hashedNonce = Self.sha256(rawNonce)
+        let handler = await MainActor.run { AppleSignInHandler() }
+        let authorization: ASAuthorization = try await withCheckedThrowingContinuation { continuation in
+            Task { @MainActor [handler, hashedNonce] in
+                handler.continuation = continuation
+                handler.authorize(nonceHash: hashedNonce)
+            }
+        }
+        guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential,
+              let authorizationData = credential.authorizationCode,
+              let authorizationCode = String(data: authorizationData, encoding: .utf8),
+              !authorizationCode.isEmpty else {
+            throw AuthServiceError.signInFailed("Apple did not return an authorization code.")
+        }
+        try await Self.linkAppleCredential(authorizationCode: authorizationCode, accessToken: accessToken)
     }
 
     // MARK: - Refresh session
