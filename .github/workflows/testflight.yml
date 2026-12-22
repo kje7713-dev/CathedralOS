@@ -2,6 +2,15 @@ name: TestFlight Deploy
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Hosted macOS runner to use for this TestFlight deployment
+        required: true
+        default: macos-26
+        type: choice
+        options:
+          - macos-26
+          - macos-26-intel
 
 permissions:
   contents: read
@@ -9,7 +18,10 @@ permissions:
 jobs:
   testflight:
     name: Archive & Upload to TestFlight
-    runs-on: macos-26
+    # macos-26 is the default arm64 image. Select macos-26-intel only when
+    # the arm64 queue is capacity-constrained; both images provide Xcode 26.6
+    # and the iOS 26.5 SDK used by this workflow.
+    runs-on: ${{ inputs.runner }}
 
     steps:
       - name: Checkout
