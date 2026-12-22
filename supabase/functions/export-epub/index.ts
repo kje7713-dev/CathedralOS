@@ -244,6 +244,8 @@ async function processJob(
   let coverReady = false;
   let cachedCover: CoverResult | null = null;
   let aiCoverBilling: ReturnType<typeof estimateAiCoverBilling> | null = null;
+  let finalPathForCleanup: string | null = null;
+  let metadataIDForCleanup: string | null = null;
 
   // Outer loop for VALIDATOR FAILURE retries (max 2 per job)
   while (true) {
@@ -313,6 +315,10 @@ async function processJob(
             `upload to export-tmp failed: ${uploadError.message}`,
           );
         }
+        if (await accountDeletionRequested(userId)) {
+          await supabaseAdmin.storage.from("export-tmp").remove([tempPath]);
+          return;
+        }
 
         // Generate 5-min signed URL
         const { data: signedUrlData, error: signError } = await supabaseAdmin
@@ -379,6 +385,7 @@ async function processJob(
       await updateJobStatus(supabaseAdmin, jobId, { status: "validated" });
 
       const finalPath = `exports/${localProjectId}/${jobId}.epub`;
+      finalPathForCleanup = finalPath;
 
       if (await accountDeletionRequested(userId)) return;
 
@@ -453,6 +460,13 @@ async function processJob(
           `Failed to create export_metadata: ${metaError?.message}`,
         );
       }
+      metadataIDForCleanup = metaId;
+
+      if (await accountDeletionRequested(userId)) {
+        await supabaseAdmin.storage.from("exports").remove([finalPath]);
+        await supabaseAdmin.from("export_metadata").delete().eq("id", metaId);
+        return;
+      }
 
       if (aiCoverReserved) {
         if (!aiCoverBilling) {
@@ -474,6 +488,32 @@ async function processJob(
 
       return;
     } catch (err) {
+      // A fence can be inserted between any two external calls. If so, clean
+      // up artifacts created by this worker and stop without attempting a
+      // status write that the fence trigger will reject.
+      let fenced = false;
+      try {
+        fenced = await accountDeletionRequested(userId);
+      } catch {
+        // Preserve the original failure if the fence lookup itself is down.
+      }
+      if (fenced) {
+        if (finalPathForCleanup) {
+          await supabaseAdmin.storage.from("exports").remove([
+            finalPathForCleanup,
+          ]);
+        }
+        if (metadataIDForCleanup) {
+          await supabaseAdmin.from("export_metadata").delete().eq(
+            "id",
+            metadataIDForCleanup,
+          );
+        }
+        if (aiCoverReserved) {
+          await refundAiCoverCredits(supabaseAdmin, userId, jobId);
+        }
+        return;
+      }
       if (err instanceof ValidatorFailureError) {
         // VALIDATOR FAILURE — retryable per job (max 2)
         const job = await getJob(supabaseAdmin, jobId);

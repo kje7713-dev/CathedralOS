@@ -564,7 +564,7 @@ struct AccountView: View {
             authState = authService.authState
             backendCreditState = nil
             if let url = deletionOutcome.manualAppleRevocationURL {
-                deletionNotice = "Account deleted. To revoke StoryDonkey's Sign in with Apple access, open Apple Support."
+                deletionNotice = "Account deleted. To revoke StoryDonkey's Sign in with Apple access, open Settings > your name > Sign in with Apple > StoryDonkey > Stop Using Apple ID."
                 openURL(url)
             }
             if let postDeletionError { throw postDeletionError }
