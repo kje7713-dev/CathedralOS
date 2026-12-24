@@ -392,6 +392,17 @@ async function handleValidateTransaction(
     applePayload.environment !== appleConfig.environment ||
     applePayload.appAccountToken?.toLowerCase() !== userId.toLowerCase()
   )) {
+    // Record only booleans and the expected/verified environment, never a
+    // receipt, account token or user identifier. Preserve the fail-closed gate.
+    console.warn("StoreKit verified transaction rejected", {
+      transactionIdMatches: applePayload.transactionId === transactionId,
+      bundleIdMatches: applePayload.bundleId === appleConfig.bundleId,
+      expectedEnvironment: appleConfig.environment,
+      environmentMatches: applePayload.environment === appleConfig.environment,
+      accountTokenPresent: Boolean(applePayload.appAccountToken),
+      accountTokenMatches:
+        applePayload.appAccountToken?.toLowerCase() === userId.toLowerCase(),
+    });
     return corsResponse(JSON.stringify({
       error: "Transaction ownership or environment could not be verified.",
     }), { status: 403 });
