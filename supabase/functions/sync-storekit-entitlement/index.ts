@@ -123,6 +123,18 @@ type StoreKitVerificationDiagnostics = {
   transactionIdMatches: boolean;
   originalTransactionIdMatches: boolean;
   productIdMatches: boolean;
+  originalTransactionIdComparisonAvailable: boolean;
+  productIdComparisonAvailable: boolean;
+  serverTransactionIdMatches: boolean;
+  serverOriginalTransactionIdMatches: boolean;
+  serverProductIdMatches: boolean;
+  serverBundleIdMatches: boolean;
+  serverEnvironmentMatches: boolean;
+  deviceTransactionIdMatches: boolean;
+  deviceOriginalTransactionIdMatches: boolean;
+  deviceProductIdMatches: boolean;
+  deviceBundleIdMatches: boolean;
+  deviceEnvironmentMatches: boolean;
   bundleIdMatches: boolean;
   environmentMatches: boolean;
   finalRejectionReason: string | null;
@@ -343,6 +355,18 @@ async function handleValidateTransaction(
     transactionIdMatches: false,
     originalTransactionIdMatches: false,
     productIdMatches: false,
+    originalTransactionIdComparisonAvailable: false,
+    productIdComparisonAvailable: false,
+    serverTransactionIdMatches: false,
+    serverOriginalTransactionIdMatches: false,
+    serverProductIdMatches: false,
+    serverBundleIdMatches: false,
+    serverEnvironmentMatches: false,
+    deviceTransactionIdMatches: false,
+    deviceOriginalTransactionIdMatches: false,
+    deviceProductIdMatches: false,
+    deviceBundleIdMatches: false,
+    deviceEnvironmentMatches: false,
     bundleIdMatches: false,
     environmentMatches: false,
     finalRejectionReason: null,
@@ -362,12 +386,15 @@ async function handleValidateTransaction(
       );
       diagnostics.serverTokenMatchesAuthenticatedUser =
         applePayload.appAccountToken?.toLowerCase() === userId.toLowerCase();
-      diagnostics.transactionIdMatches =
+      diagnostics.serverTransactionIdMatches =
         applePayload.transactionId === transactionId;
-      diagnostics.bundleIdMatches =
+      diagnostics.serverBundleIdMatches =
         applePayload.bundleId === appleConfig.bundleId;
-      diagnostics.environmentMatches =
+      diagnostics.serverEnvironmentMatches =
         applePayload.environment === appleConfig.environment;
+      diagnostics.transactionIdMatches = diagnostics.serverTransactionIdMatches;
+      diagnostics.bundleIdMatches = diagnostics.serverBundleIdMatches;
+      diagnostics.environmentMatches = diagnostics.serverEnvironmentMatches;
 
       // Apple can omit the optional appAccountToken in its server response
       // even when it is present in the StoreKit transaction returned by the
@@ -389,11 +416,31 @@ async function handleValidateTransaction(
           diagnostics.deviceTokenMatchesAuthenticatedUser =
             storeKitPayload.appAccountToken?.toLowerCase() ===
               userId.toLowerCase();
-          diagnostics.originalTransactionIdMatches =
+          diagnostics.deviceTransactionIdMatches =
+            storeKitPayload.transactionId === transactionId;
+          diagnostics.deviceOriginalTransactionIdMatches =
             applePayload.originalTransactionId ===
               storeKitPayload.originalTransactionId;
-          diagnostics.productIdMatches =
+          diagnostics.deviceProductIdMatches =
             applePayload.productId === storeKitPayload.productId;
+          diagnostics.deviceBundleIdMatches =
+            storeKitPayload.bundleId === appleConfig.bundleId;
+          diagnostics.deviceEnvironmentMatches =
+            storeKitPayload.environment === appleConfig.environment;
+          diagnostics.originalTransactionIdComparisonAvailable = true;
+          diagnostics.productIdComparisonAvailable = true;
+          diagnostics.originalTransactionIdMatches =
+            diagnostics.deviceOriginalTransactionIdMatches;
+          diagnostics.productIdMatches = diagnostics.deviceProductIdMatches;
+          diagnostics.transactionIdMatches =
+            diagnostics.serverTransactionIdMatches &&
+            diagnostics.deviceTransactionIdMatches;
+          diagnostics.bundleIdMatches =
+            diagnostics.serverBundleIdMatches &&
+            diagnostics.deviceBundleIdMatches;
+          diagnostics.environmentMatches =
+            diagnostics.serverEnvironmentMatches &&
+            diagnostics.deviceEnvironmentMatches;
           diagnostics.bothTokensAgree = Boolean(
             applePayload.appAccountToken && storeKitPayload.appAccountToken &&
               applePayload.appAccountToken.toLowerCase() ===
@@ -463,6 +510,9 @@ async function handleValidateTransaction(
             applePayload.bundleId === appleConfig.bundleId;
           diagnostics.environmentMatches =
             applePayload.environment === appleConfig.environment;
+          diagnostics.deviceTransactionIdMatches = diagnostics.transactionIdMatches;
+          diagnostics.deviceBundleIdMatches = diagnostics.bundleIdMatches;
+          diagnostics.deviceEnvironmentMatches = diagnostics.environmentMatches;
         } catch (fallbackError) {
           diagnostics.finalRejectionReason =
             "sandbox_signed_jws_verification_failed";
