@@ -3,6 +3,7 @@ import {
   embeddedAppleRootCertificates,
   isSandboxFallbackEligible,
   verifySandboxSignedTransaction,
+  verifySignedTransaction,
 } from "./_apple_signed_data_verifier.ts";
 
 Deno.test("fallback is limited to Sandbox with a signed transaction", () => {
@@ -18,6 +19,17 @@ Deno.test("official verifier rejects an invalid transaction signature", async ()
       verifySandboxSignedTransaction(
         "eyJhbGciOiJFUzI1NiJ9.invalid.invalid",
         "com.savagesbydesign.CathedralOS",
+      ),
+  );
+});
+
+Deno.test("official verifier exposes the Production path without accepting decoded data", async () => {
+  await assertRejects(
+    () =>
+      verifySignedTransaction(
+        "eyJhbGciOiJFUzI1NiJ9.invalid.invalid",
+        "com.savagesbydesign.CathedralOS",
+        "Production",
       ),
   );
 });

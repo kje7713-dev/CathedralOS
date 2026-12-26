@@ -24,17 +24,19 @@ export function embeddedAppleRootCertificates(): Buffer[] {
 }
 
 /**
- * Verifies a StoreKit 2 transaction locally with Web Crypto and Apple's payload checks.
- * This is deliberately Sandbox-only and never accepts decoded client data.
+ * Verifies a StoreKit 2 transaction locally with Apple's certificate and
+ * payload checks. The caller supplies the expected environment; no decoded
+ * client data is accepted.
  */
-export async function verifySandboxSignedTransaction(
+export async function verifySignedTransaction(
   signedTransactionInfo: string,
   bundleId: string,
+  environment: "Sandbox" | "Production",
 ): Promise<AppleTransactionPayload> {
   const roots = embeddedAppleRootCertificates();
   const verifier = new AppleWebCryptoVerifier(
     roots,
-    Environment.SANDBOX,
+    environment === "Sandbox" ? Environment.SANDBOX : Environment.PRODUCTION,
     bundleId,
   );
   const decoded = await verifier.verifyAndDecodeTransaction(
@@ -60,5 +62,51 @@ export async function verifySandboxSignedTransaction(
     revocationDate: decoded.revocationDate,
     revocationReason: decoded.revocationReason,
     appAccountToken: decoded.appAccountToken,
+  };
+}
+
+export async function verifySandboxSignedTransaction(
+  signedTransactionInfo: string,
+  bundleId: string,
+): Promise<AppleTransactionPayload> {
+  return verifySignedTransaction(signedTransactionInfo, bundleId, "Sandbox");
+}
+
+/**
+ * Merge the two Apple-signed views of one transaction. The App Store Server
+ * API remains authoritative for the transaction, while the StoreKit JWS is
+ * independently verified and supplies appAccountToken when Apple's API
+ * response omits that optional field.
+ */
+export function reconcileVerifiedTransactionPayloads(
+  server: AppleTransactionPayload,
+  storeKit: AppleTransactionPayload,
+): AppleTransactionPayload {
+  const fields: Array<keyof AppleTransactionPayload> = [
+    "transactionId",
+    "originalTransactionId",
+    "bundleId",
+    "productId",
+    "type",
+    "quantity",
+    "environment",
+  ];
+  for (const field of fields) {
+    if (server[field] !== storeKit[field]) {
+      throw new Error(`Apple transaction mismatch: ${String(field)}`);
+    }
+  }
+
+  if (
+    server.appAccountToken && storeKit.appAccountToken &&
+    server.appAccountToken.toLowerCase() !==
+      storeKit.appAccountToken.toLowerCase()
+  ) {
+    throw new Error("Apple transaction mismatch: appAccountToken");
+  }
+
+  return {
+    ...server,
+    appAccountToken: server.appAccountToken ?? storeKit.appAccountToken,
   };
 }

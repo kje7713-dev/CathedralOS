@@ -56,7 +56,9 @@ import {
 } from "./_apple_api.ts";
 import {
   isSandboxFallbackEligible,
+  reconcileVerifiedTransactionPayloads,
   verifySandboxSignedTransaction,
+  verifySignedTransaction,
 } from "./_apple_signed_data_verifier.ts";
 import {
   type UserEntitlement,
@@ -286,10 +288,28 @@ async function handleValidateTransaction(
 
   if (appleConfig) {
     try {
-      applePayload = await verifyTransactionWithApple(
+      const appleServerTransaction = await verifyTransactionWithApple(
         transactionId,
         appleConfig,
       );
+      applePayload = appleServerTransaction.payload;
+
+      // Apple can omit the optional appAccountToken in its server response
+      // even when it is present in the StoreKit transaction returned by the
+      // device. Verify that device JWS independently, compare the same
+      // transaction fields, and use only its Apple-signed token as the
+      // ownership binding. Never use the unverified request payload here.
+      if (body.signedTransactionInfo) {
+        const storeKitPayload = await verifySignedTransaction(
+          body.signedTransactionInfo,
+          appleConfig.bundleId,
+          appleConfig.environment as "Sandbox" | "Production",
+        );
+        applePayload = reconcileVerifiedTransactionPayloads(
+          applePayload,
+          storeKitPayload,
+        );
+      }
     } catch (e) {
       if (
         e instanceof AppleApiUnauthorizedError &&
