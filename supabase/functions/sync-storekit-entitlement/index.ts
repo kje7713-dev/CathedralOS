@@ -112,6 +112,11 @@ type SyncRequest = ValidateTransactionRequest | ManualGrantRequest;
 
 type StoreKitVerificationDiagnostics = {
   runtimeVerifierRevision: string;
+  transactionIdSuffix?: string | null;
+  originalTransactionIdSuffix?: string | null;
+  productId?: string | null;
+  purchaseDateMs?: number | null;
+  signedDateMs?: number | null;
   deviceJwsSupplied: boolean;
   deviceJwsSignatureVerified: boolean;
   appleServerApiVerified: boolean;
@@ -140,6 +145,11 @@ type StoreKitVerificationDiagnostics = {
   finalRejectionReason: string | null;
   fulfillmentResult: string;
 };
+
+function safeTransactionSuffix(value: string | undefined): string | null {
+  if (!value) return null;
+  return value.slice(-6);
+}
 
 export function classifyStoreKitRejection(
   diagnostics: StoreKitVerificationDiagnostics,
@@ -345,6 +355,11 @@ async function handleValidateTransaction(
   const appleConfig = loadAppleApiConfig();
   const diagnostics: StoreKitVerificationDiagnostics = {
     runtimeVerifierRevision: STOREKIT_VERIFIER_REVISION,
+    transactionIdSuffix: safeTransactionSuffix(transactionId),
+    originalTransactionIdSuffix: null,
+    productId: null,
+    purchaseDateMs: null,
+    signedDateMs: null,
     deviceJwsSupplied: Boolean(body.signedTransactionInfo),
     deviceJwsSignatureVerified: false,
     appleServerApiVerified: false,
@@ -381,6 +396,12 @@ async function handleValidateTransaction(
         appleConfig,
       );
       applePayload = appleServerTransaction.payload;
+      diagnostics.originalTransactionIdSuffix = safeTransactionSuffix(
+        applePayload.originalTransactionId,
+      );
+      diagnostics.productId = applePayload.productId || null;
+      diagnostics.purchaseDateMs = applePayload.purchaseDate || null;
+      diagnostics.signedDateMs = applePayload.signedDate || null;
       diagnostics.appleServerApiVerified = true;
       diagnostics.serverAccountTokenPresent = Boolean(
         applePayload.appAccountToken,
