@@ -146,9 +146,10 @@ export function classifyStoreKitRejection(
 ): string {
   return !diagnostics.transactionIdMatches
     ? "transaction_id_mismatch"
-    : !diagnostics.originalTransactionIdMatches && diagnostics.deviceJwsSupplied
+    : diagnostics.originalTransactionIdComparisonAvailable &&
+        !diagnostics.originalTransactionIdMatches
     ? "original_transaction_id_mismatch"
-    : !diagnostics.productIdMatches && diagnostics.deviceJwsSupplied
+    : diagnostics.productIdComparisonAvailable && !diagnostics.productIdMatches
     ? "product_id_mismatch"
     : !diagnostics.bundleIdMatches
     ? "bundle_id_mismatch"
@@ -435,8 +436,7 @@ async function handleValidateTransaction(
           diagnostics.transactionIdMatches =
             diagnostics.serverTransactionIdMatches &&
             diagnostics.deviceTransactionIdMatches;
-          diagnostics.bundleIdMatches =
-            diagnostics.serverBundleIdMatches &&
+          diagnostics.bundleIdMatches = diagnostics.serverBundleIdMatches &&
             diagnostics.deviceBundleIdMatches;
           diagnostics.environmentMatches =
             diagnostics.serverEnvironmentMatches &&
@@ -510,9 +510,14 @@ async function handleValidateTransaction(
             applePayload.bundleId === appleConfig.bundleId;
           diagnostics.environmentMatches =
             applePayload.environment === appleConfig.environment;
-          diagnostics.deviceTransactionIdMatches = diagnostics.transactionIdMatches;
+          diagnostics.deviceTransactionIdMatches =
+            diagnostics.transactionIdMatches;
           diagnostics.deviceBundleIdMatches = diagnostics.bundleIdMatches;
           diagnostics.deviceEnvironmentMatches = diagnostics.environmentMatches;
+          // The fallback has only one independently verified payload; there is
+          // no second Apple payload against which product/original IDs can be
+          // compared. Keep these comparisons explicitly unavailable rather
+          // than misreporting presence as a match or a mismatch.
         } catch (fallbackError) {
           diagnostics.finalRejectionReason =
             "sandbox_signed_jws_verification_failed";

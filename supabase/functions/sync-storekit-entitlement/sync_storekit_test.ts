@@ -354,7 +354,7 @@ Deno.test("SECURITY: unverified fixtures require explicit localhost opt-in", () 
 });
 
 Deno.test("DIAGNOSTICS: classify verified evidence failures without sensitive values", () => {
-  const diagnostics = {
+  const diagnostics: Parameters<typeof classifyStoreKitRejection>[0] = {
     runtimeVerifierRevision: "pr989-pr990-r1",
     deviceJwsSupplied: true,
     deviceJwsSignatureVerified: true,
@@ -390,7 +390,9 @@ Deno.test("DIAGNOSTICS: classify verified evidence failures without sensitive va
     "account_token_mismatch",
   );
   assertEquals(
-    Object.values(diagnostics).some((value) => value !== null && typeof value === "object"),
+    Object.values(diagnostics).some((value) =>
+      value !== null && typeof value === "object"
+    ),
     false,
   );
   for (const [key, value] of Object.entries(diagnostics)) {
@@ -438,4 +440,41 @@ Deno.test("DIAGNOSTICS: distinguish device JWS failure from Apple API failure", 
     "device_jws_verification_failed",
   );
   assertEquals(diagnostics.appleServerApiVerified, true);
+});
+
+Deno.test("DIAGNOSTICS: Sandbox fallback leaves uncomparared IDs unavailable", () => {
+  const diagnostics: Parameters<typeof classifyStoreKitRejection>[0] = {
+    runtimeVerifierRevision: "pr989-pr990-r1",
+    deviceJwsSupplied: true,
+    deviceJwsSignatureVerified: true,
+    appleServerApiVerified: false,
+    deviceAccountTokenPresent: false,
+    serverAccountTokenPresent: false,
+    deviceTokenMatchesAuthenticatedUser: false,
+    serverTokenMatchesAuthenticatedUser: false,
+    bothTokensAgree: false,
+    transactionIdMatches: true,
+    originalTransactionIdMatches: false,
+    productIdMatches: false,
+    originalTransactionIdComparisonAvailable: false,
+    productIdComparisonAvailable: false,
+    serverTransactionIdMatches: false,
+    serverOriginalTransactionIdMatches: false,
+    serverProductIdMatches: false,
+    serverBundleIdMatches: false,
+    serverEnvironmentMatches: false,
+    deviceTransactionIdMatches: true,
+    deviceOriginalTransactionIdMatches: false,
+    deviceProductIdMatches: false,
+    deviceBundleIdMatches: true,
+    deviceEnvironmentMatches: true,
+    bundleIdMatches: true,
+    environmentMatches: true,
+    finalRejectionReason: null,
+    fulfillmentResult: "not_attempted",
+  };
+  assertEquals(
+    classifyStoreKitRejection(diagnostics),
+    "both_account_tokens_absent",
+  );
 });
