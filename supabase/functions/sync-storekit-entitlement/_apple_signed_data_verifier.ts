@@ -4,7 +4,7 @@ import { Buffer } from "node:buffer";
 import type { AppleTransactionPayload } from "./_apple_api.ts";
 
 /** Non-sensitive marker for proving which verifier implementation is active. */
-export const STOREKIT_VERIFIER_REVISION = "pr989-pr990-r2";
+export const STOREKIT_VERIFIER_REVISION = "pr989-pr990-r3";
 
 export function isSandboxFallbackEligible(
   environment: string,
