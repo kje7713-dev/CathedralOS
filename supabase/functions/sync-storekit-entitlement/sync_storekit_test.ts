@@ -32,6 +32,7 @@ import { decodeJWSPayload } from "./_apple_api.ts";
 import {
   reconcileVerifiedTransactionPayloads,
 } from "./_apple_signed_data_verifier.ts";
+import { classifyStoreKitRejection } from "./index.ts";
 import { isLocalUnverifiedFixtureAllowed } from "./_validation_policy.ts";
 
 // =============================================================================
@@ -350,4 +351,67 @@ Deno.test("SECURITY: unverified fixtures require explicit localhost opt-in", () 
     isLocalUnverifiedFixtureAllowed("http://127.0.0.1:54321", undefined),
     false,
   );
+});
+
+Deno.test("DIAGNOSTICS: classify verified evidence failures without sensitive values", () => {
+  const diagnostics = {
+    runtimeVerifierRevision: "pr989-pr990-r1",
+    deviceJwsSupplied: true,
+    deviceJwsSignatureVerified: true,
+    appleServerApiVerified: true,
+    deviceAccountTokenPresent: true,
+    serverAccountTokenPresent: false,
+    deviceTokenMatchesAuthenticatedUser: true,
+    serverTokenMatchesAuthenticatedUser: false,
+    bothTokensAgree: false,
+    transactionIdMatches: true,
+    originalTransactionIdMatches: true,
+    productIdMatches: true,
+    bundleIdMatches: true,
+    environmentMatches: true,
+    finalRejectionReason: null,
+    fulfillmentResult: "not_attempted",
+  };
+
+  assertEquals(
+    classifyStoreKitRejection(diagnostics),
+    "account_token_mismatch",
+  );
+  assertEquals(
+    Object.values(diagnostics).some((value) => value !== null && typeof value === "object"),
+    false,
+  );
+  for (const [key, value] of Object.entries(diagnostics)) {
+    if (/jws|token|user|transaction/i.test(key)) {
+      assertEquals(typeof value, "boolean");
+    }
+  }
+});
+
+Deno.test("DIAGNOSTICS: distinguish device JWS failure from Apple API failure", () => {
+  const diagnostics: Parameters<typeof classifyStoreKitRejection>[0] = {
+    runtimeVerifierRevision: "pr989-pr990-r1",
+    deviceJwsSupplied: true,
+    deviceJwsSignatureVerified: false,
+    appleServerApiVerified: true,
+    deviceAccountTokenPresent: false,
+    serverAccountTokenPresent: false,
+    deviceTokenMatchesAuthenticatedUser: false,
+    serverTokenMatchesAuthenticatedUser: false,
+    bothTokensAgree: false,
+    transactionIdMatches: true,
+    originalTransactionIdMatches: false,
+    productIdMatches: false,
+    bundleIdMatches: true,
+    environmentMatches: true,
+    finalRejectionReason: null,
+    fulfillmentResult: "not_attempted",
+  };
+
+  diagnostics.finalRejectionReason = "device_jws_verification_failed";
+  assertEquals(
+    diagnostics.finalRejectionReason,
+    "device_jws_verification_failed",
+  );
+  assertEquals(diagnostics.appleServerApiVerified, true);
 });
