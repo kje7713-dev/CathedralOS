@@ -3,6 +3,9 @@ import { AppleWebCryptoVerifier } from "../_shared/apple_webcrypto_verifier.ts";
 import { Buffer } from "node:buffer";
 import type { AppleTransactionPayload } from "./_apple_api.ts";
 
+/** Non-sensitive marker for proving which verifier implementation is active. */
+export const STOREKIT_VERIFIER_REVISION = "pr989-pr990-r1";
+
 export function isSandboxFallbackEligible(
   environment: string,
   hasSignedTransactionInfo: boolean,
