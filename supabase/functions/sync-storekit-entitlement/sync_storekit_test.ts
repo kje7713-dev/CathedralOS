@@ -29,6 +29,9 @@ import {
   SUBSCRIPTION_PRODUCT_IDS,
 } from "./_product_map.ts";
 import { decodeJWSPayload } from "./_apple_api.ts";
+import {
+  reconcileVerifiedTransactionPayloads,
+} from "./_apple_signed_data_verifier.ts";
 import { isLocalUnverifiedFixtureAllowed } from "./_validation_policy.ts";
 
 // =============================================================================
@@ -191,6 +194,75 @@ Deno.test("decodeJWSPayload: handles base64url padding correctly", () => {
     const key = Object.keys(payload)[0];
     assertEquals(decoded[key], (payload as Record<string, unknown>)[key]);
   }
+});
+
+Deno.test("ownership: recovers a missing API appAccountToken from verified StoreKit JWS", () => {
+  const server = {
+    transactionId: "txn-production-001",
+    originalTransactionId: "txn-production-001",
+    bundleId: "com.savagesbydesign.CathedralOS",
+    productId: "cathedralos.credits.small",
+    purchaseDate: 1,
+    originalPurchaseDate: 1,
+    quantity: 1,
+    type: "Consumable",
+    inAppOwnershipType: "PURCHASED",
+    signedDate: 2,
+    environment: "Production",
+  };
+  const storeKit = {
+    ...server,
+    appAccountToken: "C0013D11-A708-41D0-8590-AFBEAB3708CB",
+  };
+  assertEquals(
+    reconcileVerifiedTransactionPayloads(server, storeKit).appAccountToken,
+    storeKit.appAccountToken,
+  );
+});
+
+Deno.test("ownership: rejects mismatched signed StoreKit transaction fields", () => {
+  const server = {
+    transactionId: "txn-001",
+    originalTransactionId: "txn-001",
+    bundleId: "com.savagesbydesign.CathedralOS",
+    productId: "cathedralos.credits.small",
+    purchaseDate: 1,
+    originalPurchaseDate: 1,
+    quantity: 1,
+    type: "Consumable",
+    inAppOwnershipType: "PURCHASED",
+    signedDate: 2,
+    environment: "Production",
+  };
+  assertThrows(() =>
+    reconcileVerifiedTransactionPayloads(server, {
+      ...server,
+      transactionId: "txn-002",
+    })
+  );
+});
+
+Deno.test("ownership: rejects conflicting signed appAccountToken values", () => {
+  const server = {
+    transactionId: "txn-001",
+    originalTransactionId: "txn-001",
+    bundleId: "com.savagesbydesign.CathedralOS",
+    productId: "cathedralos.credits.small",
+    purchaseDate: 1,
+    originalPurchaseDate: 1,
+    quantity: 1,
+    type: "Consumable",
+    inAppOwnershipType: "PURCHASED",
+    signedDate: 2,
+    environment: "Production",
+    appAccountToken: "11111111-1111-4111-8111-111111111111",
+  };
+  assertThrows(() =>
+    reconcileVerifiedTransactionPayloads(server, {
+      ...server,
+      appAccountToken: "22222222-2222-4222-8222-222222222222",
+    })
+  );
 });
 
 // =============================================================================

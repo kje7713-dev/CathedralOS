@@ -63,6 +63,11 @@ export class AppleApiUnauthorizedError extends Error {
   }
 }
 
+export interface AppleServerTransaction {
+  payload: AppleTransactionPayload;
+  signedTransactionInfo: string;
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -184,7 +189,7 @@ export async function createAppleApiJWT(
 export async function verifyTransactionWithApple(
   transactionId: string,
   config: AppleApiConfig,
-): Promise<AppleTransactionPayload> {
+): Promise<AppleServerTransaction> {
   const jwt = await createAppleApiJWT(config);
 
   const baseUrl = config.environment === "Sandbox"
@@ -219,7 +224,10 @@ export async function verifyTransactionWithApple(
 
   // Decode the Apple-returned JWS (Apple signed this, not the client).
   const payload = decodeJWSPayload(json.signedTransactionInfo);
-  return payload as unknown as AppleTransactionPayload;
+  return {
+    payload: payload as unknown as AppleTransactionPayload,
+    signedTransactionInfo: json.signedTransactionInfo,
+  };
 }
 
 // ---------------------------------------------------------------------------
