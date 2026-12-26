@@ -59,6 +59,7 @@ import {
   reconcileVerifiedTransactionPayloads,
   verifySandboxSignedTransaction,
   verifySignedTransaction,
+  STOREKIT_VERIFIER_REVISION,
 } from "./_apple_signed_data_verifier.ts";
 import {
   type UserEntitlement,
@@ -113,6 +114,33 @@ interface ManualGrantRequest {
 }
 
 type SyncRequest = ValidateTransactionRequest | ManualGrantRequest;
+
+type StoreKitVerificationDiagnostics = {
+  runtimeVerifierRevision: string;
+  deviceJwsSupplied: boolean;
+  deviceJwsSignatureVerified: boolean;
+  appleServerApiVerified: boolean;
+  deviceAccountTokenPresent: boolean;
+  serverAccountTokenPresent: boolean;
+  deviceTokenMatchesAuthenticatedUser: boolean;
+  serverTokenMatchesAuthenticatedUser: boolean;
+  bothTokensAgree: boolean;
+  transactionIdMatches: boolean;
+  originalTransactionIdMatches: boolean;
+  productIdMatches: boolean;
+  bundleIdMatches: boolean;
+  environmentMatches: boolean;
+  finalRejectionReason: string | null;
+  fulfillmentResult: string;
+};
+
+function emitStoreKitDiagnostics(
+  diagnostics: StoreKitVerificationDiagnostics,
+): void {
+  // Deliberately emit only booleans and fixed reason codes. Never include JWS,
+  // credentials, complete transaction IDs, account tokens, or user IDs.
+  console.log("storekit_verification_diagnostics", diagnostics);
+}
 
 // ---------------------------------------------------------------------------
 // Main handler
@@ -285,6 +313,24 @@ async function handleValidateTransaction(
   // 3. Validate transaction with Apple's App Store Server API.
   let applePayload: AppleTransactionPayload;
   const appleConfig = loadAppleApiConfig();
+  const diagnostics: StoreKitVerificationDiagnostics = {
+    runtimeVerifierRevision: STOREKIT_VERIFIER_REVISION,
+    deviceJwsSupplied: Boolean(body.signedTransactionInfo),
+    deviceJwsSignatureVerified: false,
+    appleServerApiVerified: false,
+    deviceAccountTokenPresent: false,
+    serverAccountTokenPresent: false,
+    deviceTokenMatchesAuthenticatedUser: false,
+    serverTokenMatchesAuthenticatedUser: false,
+    bothTokensAgree: false,
+    transactionIdMatches: false,
+    originalTransactionIdMatches: false,
+    productIdMatches: false,
+    bundleIdMatches: false,
+    environmentMatches: false,
+    finalRejectionReason: null,
+    fulfillmentResult: "not_attempted",
+  };
 
   if (appleConfig) {
     try {
@@ -293,6 +339,13 @@ async function handleValidateTransaction(
         appleConfig,
       );
       applePayload = appleServerTransaction.payload;
+      diagnostics.appleServerApiVerified = true;
+      diagnostics.serverAccountTokenPresent = Boolean(applePayload.appAccountToken);
+      diagnostics.serverTokenMatchesAuthenticatedUser =
+        applePayload.appAccountToken?.toLowerCase() === userId.toLowerCase();
+      diagnostics.transactionIdMatches = applePayload.transactionId === transactionId;
+      diagnostics.bundleIdMatches = applePayload.bundleId === appleConfig.bundleId;
+      diagnostics.environmentMatches = applePayload.environment === appleConfig.environment;
 
       // Apple can omit the optional appAccountToken in its server response
       // even when it is present in the StoreKit transaction returned by the
@@ -304,6 +357,18 @@ async function handleValidateTransaction(
           body.signedTransactionInfo,
           appleConfig.bundleId,
           appleConfig.environment as "Sandbox" | "Production",
+        );
+        diagnostics.deviceJwsSignatureVerified = true;
+        diagnostics.deviceAccountTokenPresent = Boolean(storeKitPayload.appAccountToken);
+        diagnostics.deviceTokenMatchesAuthenticatedUser =
+          storeKitPayload.appAccountToken?.toLowerCase() === userId.toLowerCase();
+        diagnostics.originalTransactionIdMatches =
+          applePayload.originalTransactionId === storeKitPayload.originalTransactionId;
+        diagnostics.productIdMatches = applePayload.productId === storeKitPayload.productId;
+        diagnostics.bothTokensAgree = Boolean(
+          applePayload.appAccountToken && storeKitPayload.appAccountToken &&
+            applePayload.appAccountToken.toLowerCase() ===
+              storeKitPayload.appAccountToken.toLowerCase(),
         );
         applePayload = reconcileVerifiedTransactionPayloads(
           applePayload,
@@ -329,6 +394,8 @@ async function handleValidateTransaction(
             appleConfig.bundleId,
           );
         } catch (fallbackError) {
+          diagnostics.finalRejectionReason = "sandbox_signed_jws_verification_failed";
+          emitStoreKitDiagnostics(diagnostics);
           console.error(
             "Sandbox signed-data fallback verification failed:",
             fallbackError,
@@ -343,6 +410,8 @@ async function handleValidateTransaction(
           );
         }
       } else {
+        diagnostics.finalRejectionReason = "apple_api_verification_failed";
+        emitStoreKitDiagnostics(diagnostics);
         console.error("Apple API verification failed:", e);
         return corsResponse(
           JSON.stringify({
@@ -392,6 +461,9 @@ async function handleValidateTransaction(
     expectedBundleId && applePayload.bundleId &&
     applePayload.bundleId !== expectedBundleId
   ) {
+    diagnostics.finalRejectionReason = "bundle_id_mismatch";
+    diagnostics.bundleIdMatches = false;
+    emitStoreKitDiagnostics(diagnostics);
     console.error(
       `Bundle ID mismatch: expected ${expectedBundleId}, got ${applePayload.bundleId}`,
     );
@@ -412,6 +484,23 @@ async function handleValidateTransaction(
     applePayload.environment !== appleConfig.environment ||
     applePayload.appAccountToken?.toLowerCase() !== userId.toLowerCase()
   )) {
+    diagnostics.finalRejectionReason = !diagnostics.transactionIdMatches
+      ? "transaction_id_mismatch"
+      : !diagnostics.originalTransactionIdMatches && diagnostics.deviceJwsSupplied
+      ? "original_transaction_id_mismatch"
+      : !diagnostics.productIdMatches && diagnostics.deviceJwsSupplied
+      ? "product_id_mismatch"
+      : !diagnostics.bundleIdMatches
+      ? "bundle_id_mismatch"
+      : !diagnostics.environmentMatches
+      ? "environment_mismatch"
+      : !diagnostics.serverAccountTokenPresent && !diagnostics.deviceAccountTokenPresent
+      ? "both_account_tokens_absent"
+      : !diagnostics.serverTokenMatchesAuthenticatedUser &&
+          !diagnostics.deviceTokenMatchesAuthenticatedUser
+      ? "account_token_wrong_user"
+      : "account_token_mismatch";
+    emitStoreKitDiagnostics(diagnostics);
     // Record only booleans and the expected/verified environment, never a
     // receipt, account token or user identifier. Preserve the fail-closed gate.
     console.warn("StoreKit verified transaction rejected", {
@@ -481,6 +570,9 @@ async function handleValidateTransaction(
       signedTransactionInfo: body.signedTransactionInfo,
     });
   } catch (error) {
+    diagnostics.finalRejectionReason = "fulfillment_failed";
+    diagnostics.fulfillmentResult = "failed";
+    emitStoreKitDiagnostics(diagnostics);
     console.error("StoreKit entitlement fulfillment failed:", error);
     return corsResponse(
       JSON.stringify({
@@ -491,6 +583,9 @@ async function handleValidateTransaction(
       { status: 503 },
     );
   }
+
+  diagnostics.fulfillmentResult = "applied";
+  emitStoreKitDiagnostics(diagnostics);
 
   return corsResponse(
     JSON.stringify({
