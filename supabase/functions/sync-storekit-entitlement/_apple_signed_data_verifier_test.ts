@@ -24,14 +24,50 @@ Deno.test("official verifier rejects an invalid transaction signature", async ()
 });
 
 Deno.test("official verifier exposes the Production path without accepting decoded data", async () => {
-  await assertRejects(
-    () =>
-      verifySignedTransaction(
-        "eyJhbGciOiJFUzI1NiJ9.invalid.invalid",
-        "com.savagesbydesign.CathedralOS",
-        "Production",
-      ),
-  );
+  const previous = Deno.env.get("APP_STORE_APPLE_ID");
+  Deno.env.set("APP_STORE_APPLE_ID", "6761960007");
+  try {
+    const error = await assertRejects(
+      () =>
+        verifySignedTransaction(
+          "eyJhbGciOiJFUzI1NiJ9.invalid.invalid",
+          "com.savagesbydesign.CathedralOS",
+          "Production",
+        ),
+    );
+    assert(
+      !String(error).includes("APP_STORE_APPLE_ID is required"),
+      "the valid app ID must allow construction to reach signature verification",
+    );
+  } finally {
+    if (previous === undefined) Deno.env.delete("APP_STORE_APPLE_ID");
+    else Deno.env.set("APP_STORE_APPLE_ID", previous);
+  }
+});
+
+Deno.test("Production verifier rejects missing or invalid app ID before verification", async () => {
+  const previous = Deno.env.get("APP_STORE_APPLE_ID");
+  try {
+    for (
+      const value of [undefined, "0", "-1", "not-a-number", "9007199254740992"]
+    ) {
+      if (value === undefined) Deno.env.delete("APP_STORE_APPLE_ID");
+      else Deno.env.set("APP_STORE_APPLE_ID", value);
+      await assertRejects(
+        () =>
+          verifySignedTransaction(
+            "eyJhbGciOiJFUzI1NiJ9.invalid.invalid",
+            "com.savagesbydesign.CathedralOS",
+            "Production",
+          ),
+        Error,
+        "APP_STORE_APPLE_ID is required",
+      );
+    }
+  } finally {
+    if (previous === undefined) Deno.env.delete("APP_STORE_APPLE_ID");
+    else Deno.env.set("APP_STORE_APPLE_ID", previous);
+  }
 });
 
 Deno.test("Apple root certificates are present beside the deployed function", async () => {

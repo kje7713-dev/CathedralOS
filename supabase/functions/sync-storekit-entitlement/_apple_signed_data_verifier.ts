@@ -23,6 +23,16 @@ export function embeddedAppleRootCertificates(): Buffer[] {
   );
 }
 
+function configuredProductionAppAppleId(): number {
+  const value = Number(Deno.env.get("APP_STORE_APPLE_ID"));
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(
+      "APP_STORE_APPLE_ID is required as a positive safe integer for production verification",
+    );
+  }
+  return value;
+}
+
 /**
  * Verifies a StoreKit 2 transaction locally with Apple's certificate and
  * payload checks. The caller supplies the expected environment; no decoded
@@ -34,10 +44,14 @@ export async function verifySignedTransaction(
   environment: "Sandbox" | "Production",
 ): Promise<AppleTransactionPayload> {
   const roots = embeddedAppleRootCertificates();
+  const appAppleId = environment === "Production"
+    ? configuredProductionAppAppleId()
+    : undefined;
   const verifier = new AppleWebCryptoVerifier(
     roots,
     environment === "Sandbox" ? Environment.SANDBOX : Environment.PRODUCTION,
     bundleId,
+    appAppleId,
   );
   const decoded = await verifier.verifyAndDecodeTransaction(
     signedTransactionInfo,
