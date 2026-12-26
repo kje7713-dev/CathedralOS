@@ -32,7 +32,11 @@ import { decodeJWSPayload } from "./_apple_api.ts";
 import {
   reconcileVerifiedTransactionPayloads,
 } from "./_apple_signed_data_verifier.ts";
-import { classifyStoreKitRejection } from "./index.ts";
+import {
+  classifyStoreKitRejection,
+  formatStoreKitDiagnosticsForLog,
+  keyedIdentifierFingerprint,
+} from "./index.ts";
 import { isLocalUnverifiedFixtureAllowed } from "./_validation_policy.ts";
 
 // =============================================================================
@@ -477,4 +481,63 @@ Deno.test("DIAGNOSTICS: Sandbox fallback leaves uncomparared IDs unavailable", (
     classifyStoreKitRejection(diagnostics),
     "both_account_tokens_absent",
   );
+});
+
+Deno.test("DIAGNOSTICS: keyed transaction fingerprints are stable and distinct", async () => {
+  const key = "test-only-diagnostic-key";
+  const first = await keyedIdentifierFingerprint("2000009999000001", key);
+  const repeat = await keyedIdentifierFingerprint("2000009999000001", key);
+  const other = await keyedIdentifierFingerprint("2000009999000002", key);
+  assertEquals(first, repeat);
+  assertExists(first);
+  assertEquals(first === other, false);
+  assertEquals(first?.includes("2000009999000001"), false);
+});
+
+Deno.test("DIAGNOSTICS: malformed correlation input is omitted", async () => {
+  assertEquals(await keyedIdentifierFingerprint("", "key"), null);
+  assertEquals(await keyedIdentifierFingerprint(undefined, "key"), null);
+  assertEquals(await keyedIdentifierFingerprint("2000009999000001", undefined), null);
+});
+
+Deno.test("DIAGNOSTICS: formatted logs never contain raw Apple identifiers", async () => {
+  const rawTransactionId = "2000009999000001";
+  const rawOriginalId = "2000009999000000";
+  const formatted = await formatStoreKitDiagnosticsForLog({
+    runtimeVerifierRevision: "test",
+    appleVerifiedTransactionId: rawTransactionId,
+    appleVerifiedOriginalTransactionId: rawOriginalId,
+    deviceJwsSupplied: true,
+    deviceJwsSignatureVerified: true,
+    appleServerApiVerified: true,
+    deviceAccountTokenPresent: false,
+    serverAccountTokenPresent: false,
+    deviceTokenMatchesAuthenticatedUser: false,
+    serverTokenMatchesAuthenticatedUser: false,
+    bothTokensAgree: false,
+    transactionIdMatches: true,
+    originalTransactionIdMatches: true,
+    productIdMatches: true,
+    originalTransactionIdComparisonAvailable: true,
+    productIdComparisonAvailable: true,
+    serverTransactionIdMatches: true,
+    serverOriginalTransactionIdMatches: true,
+    serverProductIdMatches: true,
+    serverBundleIdMatches: true,
+    serverEnvironmentMatches: true,
+    deviceTransactionIdMatches: true,
+    deviceOriginalTransactionIdMatches: true,
+    deviceProductIdMatches: true,
+    deviceBundleIdMatches: true,
+    deviceEnvironmentMatches: true,
+    bundleIdMatches: true,
+    environmentMatches: true,
+    finalRejectionReason: null,
+    fulfillmentResult: "not_attempted",
+  }, "test-only-diagnostic-key");
+  const serialized = JSON.stringify(formatted);
+  assertEquals(serialized.includes(rawTransactionId), false);
+  assertEquals(serialized.includes(rawOriginalId), false);
+  assertExists(formatted.transactionFingerprint);
+  assertExists(formatted.originalTransactionFingerprint);
 });
